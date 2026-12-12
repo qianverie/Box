@@ -9,6 +9,7 @@ import {
   Upload,
   FolderOpen,
   SlidersHorizontal,
+  AppWindow,
 } from 'lucide-react';
 
 function Toggle({ active, accentClass = 'bg-emerald-500', onClick }) {
@@ -164,6 +165,24 @@ export default function SettingsModal({
               active={settings.enableMovieSources !== false}
               accentClass="bg-emerald-500"
               onClick={() => onUpdate({ enableMovieSources: settings.enableMovieSources === false })}
+            />
+          </div>
+
+          {/* Minimize to Tray */}
+          <div className="flex items-center justify-between gap-4">
+            <div className="space-y-0.5">
+              <div className="font-medium text-white flex items-center gap-2">
+                <AppWindow className="w-4 h-4 text-zinc-300" />
+                关闭窗口时最小化到系统托盘
+              </div>
+              <div className="text-xs text-zinc-400">
+                点击右上角关闭按钮后隐藏至右下角托盘并暂停播放；从托盘右键菜单可随时恢复或彻底退出
+              </div>
+            </div>
+            <Toggle
+              active={settings.minimizeToTray !== false}
+              accentClass="bg-emerald-500"
+              onClick={() => onUpdate({ minimizeToTray: settings.minimizeToTray === false })}
             />
           </div>
 

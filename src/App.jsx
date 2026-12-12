@@ -29,6 +29,7 @@ export default function App() {
     customBlockDomains: [],
     enableMovieSources: true,
     autoSelectBestSource: true,
+    minimizeToTray: true,
   });
   const [adblockStats, setAdblockStats] = useState({ blockedCount: 0, recentBlocked: [] });
   const [adblockOpen, setAdblockOpen] = useState(false);
@@ -86,6 +87,25 @@ export default function App() {
       setDownloads(tasks || []);
     });
 
+    const unsubNav = api.appEvents?.onNavigate((nextPage) => {
+      setActiveAnime(null);
+      setPage(nextPage);
+    });
+
+    const unsubHidden = api.appEvents?.onHiddenToTray(() => {
+      document.querySelectorAll('video').forEach((v) => {
+        try {
+          v.pause();
+        } catch {
+          // ignore
+        }
+      });
+    });
+
+    const unsubCfg = api.settings?.onUpdated((cfg) => {
+      if (cfg) setSettings(cfg);
+    });
+
     const timer = setInterval(() => {
       api.settings
         .adblockStats()
@@ -95,6 +115,9 @@ export default function App() {
     return () => {
       clearInterval(timer);
       unsubDl?.();
+      unsubNav?.();
+      unsubHidden?.();
+      unsubCfg?.();
     };
   }, []);
 

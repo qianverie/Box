@@ -69,6 +69,23 @@ contextBridge.exposeInMainWorld('animeBox', {
     update: (patch) => ipcRenderer.invoke('settings:update', patch),
     adblockStats: () => ipcRenderer.invoke('adblock:stats'),
     adblockClear: () => ipcRenderer.invoke('adblock:clear'),
+    onUpdated: (cb) => {
+      const handler = (_, cfg) => cb(cfg);
+      ipcRenderer.on('settings:updated', handler);
+      return () => ipcRenderer.removeListener('settings:updated', handler);
+    },
+  },
+  appEvents: {
+    onNavigate: (cb) => {
+      const handler = (_, page) => cb(page);
+      ipcRenderer.on('app:navigate', handler);
+      return () => ipcRenderer.removeListener('app:navigate', handler);
+    },
+    onHiddenToTray: (cb) => {
+      const handler = () => cb();
+      ipcRenderer.on('app:hiddenToTray', handler);
+      return () => ipcRenderer.removeListener('app:hiddenToTray', handler);
+    },
   },
   browser: {
     openSiteWindow: (url, title) => ipcRenderer.invoke('app:openSiteWindow', { url, title }),

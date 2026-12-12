@@ -15,6 +15,7 @@ const DEFAULT_SETTINGS = {
   customBlockDomains: [],
   enableMovieSources: true,
   autoSelectBestSource: true,
+  minimizeToTray: true,
   downloadDir: path.join(os.homedir(), 'Downloads', 'AnimeBox'),
 };
 

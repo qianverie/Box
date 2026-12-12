@@ -1,6 +1,6 @@
 const path = require('path');
 const fs = require('fs');
-const { app, BrowserWindow, ipcMain, session, shell, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, session, shell, dialog, Tray, Menu, nativeImage } = require('electron');
 const { AppStore } = require('./services/store.cjs');
 const {
   attachAdBlocker,
@@ -26,21 +26,123 @@ const { DownloadManager } = require('./services/downloader.cjs');
 const { pickBestPlayableSource } = require('./services/bestSource.cjs');
 
 let mainWindow = null;
+let tray = null;
+let isQuitting = false;
 let store = null;
 let streamProxy = null;
 let downloadManager = null;
+
+const isSmokeTest = process.argv.includes('--smoke-test');
+const hasInstanceLock = isSmokeTest ? true : app.requestSingleInstanceLock();
+
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.animebox.app');
+}
+
+if (!hasInstanceLock) {
+  app.quit();
+} else if (!isSmokeTest) {
+  app.on('second-instance', () => {
+    showMainWindow();
+  });
+}
+
+function getAppIconPath() {
+  const ico = path.join(__dirname, '..', 'build', 'icon.ico');
+  const png = path.join(__dirname, '..', 'build', 'icon.png');
+  if (process.platform === 'win32' && fs.existsSync(ico)) return ico;
+  if (fs.existsSync(png)) return png;
+  return undefined;
+}
+
+function getTrayImage() {
+  const png = path.join(__dirname, '..', 'build', 'icon.png');
+  const ico = path.join(__dirname, '..', 'build', 'icon.ico');
+  const target = fs.existsSync(png) ? png : ico;
+  const img = nativeImage.createFromPath(target);
+  if (img.isEmpty()) return img;
+  return process.platform === 'win32' ? img.resize({ width: 16, height: 16 }) : img;
+}
+
+function showMainWindow(targetPage = null) {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createMainWindow();
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+  if (targetPage) {
+    mainWindow.webContents.send('app:navigate', targetPage);
+  }
+}
+
+function refreshTrayMenu() {
+  if (!tray) return;
+  const minToTray = store?.getSettings()?.minimizeToTray !== false;
+  const menu = Menu.buildFromTemplate([
+    { label: '显示主界面', click: () => showMainWindow() },
+    { type: 'separator' },
+    { label: '发现推荐', click: () => showMainWindow('discover') },
+    { label: '片库索引', click: () => showMainWindow('index') },
+    { label: '每周新番', click: () => showMainWindow('schedule') },
+    { label: '追番与历史', click: () => showMainWindow('library') },
+    { label: '离线缓存', click: () => showMainWindow('downloads') },
+    { type: 'separator' },
+    {
+      label: '关闭窗口时最小化到托盘',
+      type: 'checkbox',
+      checked: minToTray,
+      click: (menuItem) => {
+        const updated = store.updateSettings({ minimizeToTray: Boolean(menuItem.checked) });
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('settings:updated', updated);
+        }
+        refreshTrayMenu();
+      },
+    },
+    { type: 'separator' },
+    {
+      label: '完全退出',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+  tray.setContextMenu(menu);
+}
+
+function createTray() {
+  if (tray || isSmokeTest) return;
+  const img = getTrayImage();
+  tray = new Tray(img);
+  tray.setToolTip('追番盒 · Anime Box');
+  refreshTrayMenu();
+
+  tray.on('click', () => {
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && mainWindow.isFocused()) {
+      mainWindow.hide();
+      mainWindow.webContents.send('app:hiddenToTray');
+    } else {
+      showMainWindow();
+    }
+  });
+  tray.on('double-click', () => showMainWindow());
+}
 
 function isDev() {
   return !app.isPackaged && process.env.VITE_DEV_SERVER !== 'false';
 }
 
 function createMainWindow() {
+  const iconPath = getAppIconPath();
   mainWindow = new BrowserWindow({
     width: 1320,
     height: 840,
     minWidth: 1020,
     minHeight: 680,
     frame: false,
+    icon: iconPath,
     backgroundColor: '#090b12',
     show: false,
     webPreferences: {
@@ -49,6 +151,15 @@ function createMainWindow() {
       nodeIntegration: false,
       webviewTag: true,
     },
+  });
+
+  mainWindow.on('close', (e) => {
+    if (isQuitting || isSmokeTest) return;
+    if (store?.getSettings()?.minimizeToTray !== false) {
+      e.preventDefault();
+      mainWindow.hide();
+      mainWindow.webContents.send('app:hiddenToTray');
+    }
   });
 
   mainWindow.once('ready-to-show', () => {
@@ -282,7 +393,11 @@ function registerIpc() {
 
   // Settings & Stats
   ipcMain.handle('settings:get', () => store.getSettings());
-  ipcMain.handle('settings:update', (_, patch) => store.updateSettings(patch));
+  ipcMain.handle('settings:update', (_, patch) => {
+    const next = store.updateSettings(patch);
+    if (patch && 'minimizeToTray' in patch) refreshTrayMenu();
+    return next;
+  });
   ipcMain.handle('adblock:stats', () => getBlockedStats());
   ipcMain.handle('adblock:clear', () => {
     resetBlockedCount();
@@ -295,6 +410,7 @@ function registerIpc() {
     const siteWin = new BrowserWindow({
       width: 1180,
       height: 760,
+      icon: getAppIconPath(),
       title: title || '原站浏览器（已开启去广告拦截）',
       backgroundColor: '#090b12',
       webPreferences: {
@@ -316,7 +432,8 @@ function registerIpc() {
   });
 }
 
-app.whenReady().then(async () => {
+if (hasInstanceLock) {
+  app.whenReady().then(async () => {
   store = new AppStore(app.getPath('userData'));
   setCustomDomainsGetter(() => store.getSettings().customBlockDomains || []);
 
@@ -351,6 +468,7 @@ app.whenReady().then(async () => {
 
   registerIpc();
   createMainWindow();
+  createTray();
 
   if (process.argv.includes('--smoke-test')) {
     mainWindow.webContents.once('did-finish-load', async () => {
@@ -381,10 +499,23 @@ app.whenReady().then(async () => {
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
+    else showMainWindow();
   });
+});
+}
+
+app.on('before-quit', () => {
+  isQuitting = true;
+  if (tray) {
+    tray.destroy();
+    tray = null;
+  }
 });
 
 app.on('window-all-closed', () => {
+  if (!isQuitting && store?.getSettings()?.minimizeToTray !== false && tray) {
+    return;
+  }
   cancelActiveSniff();
   streamProxy?.stop();
   if (process.platform !== 'darwin') app.quit();
