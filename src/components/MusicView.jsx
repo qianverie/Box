@@ -5,6 +5,7 @@ import {
   Crown,
   Disc3,
   Download,
+  Globe,
   Heart,
   KeyRound,
   Link2,
@@ -69,7 +70,9 @@ export default function MusicView({
 
   // Login modal state
   const [loginModalOpen, setLoginModalOpen] = useState(false);
-  const [loginTab, setLoginTab] = useState('qr'); // 'qr' | 'cookie'
+  const [loginTab, setLoginTab] = useState('web'); // 'web' | 'qr' | 'cookie'
+  const [webLoginPending, setWebLoginPending] = useState(false);
+  const [webLoginError, setWebLoginError] = useState('');
   const [qrState, setQrState] = useState({ loading: false, unikey: '', qrDataUrl: '', status: '', message: '', nickname: '' });
   const [cookieInput, setCookieInput] = useState('');
   const [cookieError, setCookieError] = useState('');
@@ -163,9 +166,13 @@ export default function MusicView({
               loadAccountAndUserPlaylists();
               loadDiscover(true);
             }, 600);
-          } else if (chk.status === 'expired') {
+          } else if (chk.status === 'expired' || chk.status === 'risk_blocked') {
             stopQrPolling();
-            setQrState((prev) => ({ ...prev, status: 'expired', message: '二维码已过期，请点击刷新' }));
+            setQrState((prev) => ({
+              ...prev,
+              status: chk.status,
+              message: chk.message || (chk.status === 'expired' ? '二维码已过期，请点击刷新' : '风控拦截，请改用官方窗口登录'),
+            }));
           } else {
             setQrState((prev) => ({
               ...prev,
@@ -191,6 +198,26 @@ export default function MusicView({
     }
     return () => stopQrPolling();
   }, [loginModalOpen, loginTab]);
+
+  const handleOpenWebLogin = async () => {
+    setWebLoginPending(true);
+    setWebLoginError('');
+    try {
+      const res = await window.animeBox.music.neteaseOpenWebLogin();
+      if (res?.ok && res?.profile) {
+        setNeteaseStatus({ loggedIn: true, profile: res.profile });
+        setLoginModalOpen(false);
+        await loadAccountAndUserPlaylists();
+        await loadDiscover(true);
+      } else if (!res?.cancelled) {
+        setWebLoginError('未检测到有效登录 Cookie，请重试或尝试 Cookie 粘贴');
+      }
+    } catch (err) {
+      setWebLoginError(err.message || '打开网易云登录窗失败');
+    } finally {
+      setWebLoginPending(false);
+    }
+  };
 
   const handleCookieLogin = async (e) => {
     e.preventDefault();
@@ -340,28 +367,58 @@ export default function MusicView({
             </button>
           </div>
 
-          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-white/[0.04] border border-white/[0.06]">
+          <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-white/[0.04] border border-white/[0.06]">
+            <button
+              onClick={() => setLoginTab('web')}
+              className={`py-2 rounded-xl text-xs font-medium inline-flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                loginTab === 'web' ? 'bg-white text-black font-semibold' : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5" />
+              官方窗口
+            </button>
             <button
               onClick={() => setLoginTab('qr')}
-              className={`py-2 rounded-xl text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+              className={`py-2 rounded-xl text-xs font-medium inline-flex items-center justify-center gap-1 cursor-pointer transition-colors ${
                 loginTab === 'qr' ? 'bg-white text-black font-semibold' : 'text-zinc-400 hover:text-white'
               }`}
             >
               <QrCode className="w-3.5 h-3.5" />
-              App 扫码登录
+              内置扫码
             </button>
             <button
               onClick={() => setLoginTab('cookie')}
-              className={`py-2 rounded-xl text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+              className={`py-2 rounded-xl text-xs font-medium inline-flex items-center justify-center gap-1 cursor-pointer transition-colors ${
                 loginTab === 'cookie' ? 'bg-white text-black font-semibold' : 'text-zinc-400 hover:text-white'
               }`}
             >
               <KeyRound className="w-3.5 h-3.5" />
-              Cookie 粘贴
+              Cookie
             </button>
           </div>
 
-          {loginTab === 'qr' ? (
+          {loginTab === 'web' ? (
+            <div className="rounded-2xl border border-white/[0.08] bg-white/[0.03] p-5 text-center space-y-4">
+              <div className="w-12 h-12 rounded-2xl bg-white/[0.07] border border-white/[0.1] mx-auto flex items-center justify-center">
+                <Globe className="w-6 h-6 text-white" />
+              </div>
+              <div className="space-y-1.5">
+                <div className="text-sm font-semibold text-white">打开网易云官方登录页</div>
+                <p className="text-xs text-zinc-400 leading-relaxed">
+                  直接走官方完整网页端（避免无头扫码触发「升级新版本」风控），支持 App 扫码、手机号验证码或密码登录；成功后自动提取 Cookie 并关闭窗口。
+                </p>
+              </div>
+              {webLoginError && <p className="text-xs text-rose-400">{webLoginError}</p>}
+              <button
+                onClick={handleOpenWebLogin}
+                disabled={webLoginPending}
+                className="w-full h-10 rounded-xl bg-white text-black hover:bg-zinc-200 text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                {webLoginPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Globe className="w-4 h-4" />}
+                {webLoginPending ? '请在弹出的网易云窗口完成登录...' : '打开网易云官方登录窗'}
+              </button>
+            </div>
+          ) : loginTab === 'qr' ? (
             <div className="flex flex-col items-center text-center space-y-4 py-2">
               <div className="relative w-48 h-48 rounded-2xl bg-white p-2.5 flex items-center justify-center shadow-lg">
                 {qrState.loading ? (
@@ -371,8 +428,11 @@ export default function MusicView({
                 ) : (
                   <span className="text-xs text-zinc-500">二维码加载失败</span>
                 )}
-                {(qrState.status === 'expired' || qrState.status === 'scanned' || qrState.status === 'authorized') && (
-                  <div className="absolute inset-0 rounded-2xl bg-[#0b0c12]/88 backdrop-blur-xs flex flex-col items-center justify-center p-4 gap-2">
+                {(qrState.status === 'expired' ||
+                  qrState.status === 'risk_blocked' ||
+                  qrState.status === 'scanned' ||
+                  qrState.status === 'authorized') && (
+                  <div className="absolute inset-0 rounded-2xl bg-[#0b0c12]/90 backdrop-blur-xs flex flex-col items-center justify-center p-4 gap-2">
                     {qrState.status === 'authorized' ? (
                       <CheckCircle2 className="w-8 h-8 text-emerald-400" />
                     ) : qrState.status === 'scanned' ? (
@@ -389,13 +449,24 @@ export default function MusicView({
                         刷新二维码
                       </button>
                     )}
+                    {qrState.status === 'risk_blocked' && (
+                      <button
+                        onClick={() => {
+                          setLoginTab('web');
+                          handleOpenWebLogin();
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-white text-black text-xs font-semibold cursor-pointer"
+                      >
+                        改用官方窗口登录
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
               <div className="space-y-1">
                 <p className="text-xs text-zinc-300">{qrState.message}</p>
                 <p className="text-[11px] text-zinc-500">
-                  绑定后自动同步私人「每日推荐」、账号歌单与 VIP/无损通道，Cookie 仅保存在本地设备。
+                  如手机端提示「请切换其他登录方式或升级新版本」，请切换到左侧「官方窗口」登录。
                 </p>
               </div>
             </div>

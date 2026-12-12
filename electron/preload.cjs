@@ -145,6 +145,7 @@ contextBridge.exposeInMainWorld('animeBox', {
     neteaseQrCreate: () => ipcRenderer.invoke('music:neteaseQrCreate'),
     neteaseQrCheck: (unikey) => ipcRenderer.invoke('music:neteaseQrCheck', unikey),
     neteaseLoginCookie: (cookie) => ipcRenderer.invoke('music:neteaseLoginCookie', cookie),
+    neteaseOpenWebLogin: () => ipcRenderer.invoke('music:neteaseOpenWebLogin'),
     neteaseLogout: () => ipcRenderer.invoke('music:neteaseLogout'),
     neteaseUserPlaylists: () => ipcRenderer.invoke('music:neteaseUserPlaylists'),
     neteasePlaylistDetail: (idOrUrl) => ipcRenderer.invoke('music:neteasePlaylistDetail', idOrUrl),

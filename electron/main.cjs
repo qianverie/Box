@@ -644,6 +644,71 @@ function registerIpc() {
     store.saveNeteaseAuth({ cookie: res.cookie, profile: res.profile, updatedAt: Date.now() });
     return { ok: true, profile: res.profile };
   });
+  ipcMain.handle('music:neteaseOpenWebLogin', async () => {
+    const loginSession = session.fromPartition('persist:netease-login');
+    await loginSession.clearStorageData({ storages: ['cookies'] }).catch(() => {});
+
+    return new Promise((resolve) => {
+      let finished = false;
+      let pollTimer = null;
+      const loginWin = new BrowserWindow({
+        width: 980,
+        height: 680,
+        parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
+        modal: false,
+        icon: getAppIconPath(),
+        title: '网易云音乐官方登录（登录成功后将自动同步并关闭）',
+        backgroundColor: '#ffffff',
+        webPreferences: {
+          partition: 'persist:netease-login',
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true,
+        },
+      });
+      loginWin.setMenuBarVisibility(false);
+      loginWin.webContents.setUserAgent(
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+      );
+
+      const cleanup = () => {
+        if (pollTimer) {
+          clearInterval(pollTimer);
+          pollTimer = null;
+        }
+      };
+
+      const checkCookies = async () => {
+        if (finished || loginWin.isDestroyed()) return;
+        try {
+          const allCookies = await loginSession.cookies.get({ domain: 'music.163.com' });
+          const musicU = allCookies.find((c) => c.name === 'MUSIC_U' && c.value && c.value.length > 10);
+          if (!musicU) return;
+          const cookieHeader = allCookies.map((c) => `${c.name}=${c.value}`).join('; ');
+          const profile = await getNeteaseAccountProfile(cookieHeader);
+          if (!profile) return;
+          finished = true;
+          cleanup();
+          store.saveNeteaseAuth({ cookie: cookieHeader, profile, updatedAt: Date.now() });
+          if (!loginWin.isDestroyed()) loginWin.close();
+          resolve({ ok: true, profile });
+        } catch {
+          // wait for login completion
+        }
+      };
+
+      pollTimer = setInterval(checkCookies, 900);
+      loginWin.on('closed', () => {
+        cleanup();
+        if (!finished) {
+          finished = true;
+          resolve({ ok: false, cancelled: true });
+        }
+      });
+
+      loginWin.loadURL('https://music.163.com/#/login');
+    });
+  });
   ipcMain.handle('music:neteaseLogout', () => {
     store.clearNeteaseAuth();
     return { ok: true };

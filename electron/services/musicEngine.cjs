@@ -65,16 +65,15 @@ function weapiEncrypt(obj) {
 
 function buildCookieHeader(rawCookie = '') {
   const trimmed = String(rawCookie || '').trim();
-  if (!trimmed) return 'os=pc; appver=2.9.7';
-  const normalized = trimmed.includes('MUSIC_U=') ? trimmed : `MUSIC_U=${trimmed}`;
-  return normalized.includes('os=') ? normalized : `${normalized}; os=pc; appver=2.9.7`;
+  if (!trimmed) return 'os=pc; appver=3.1.3.203419; channel=netease';
+  const normalized = trimmed.includes('=') ? trimmed : `MUSIC_U=${trimmed}`;
+  return normalized.includes('os=') ? normalized : `${normalized}; os=pc; appver=3.1.3.203419; channel=netease`;
 }
 
 function extractMusicU(rawCookie = '') {
   const s = String(rawCookie || '').trim();
   if (!s) return '';
-  const m = s.match(/MUSIC_U=([^;\s]+)/i);
-  if (m) return `MUSIC_U=${m[1]}`;
+  if (s.includes('MUSIC_U=')) return s;
   if (/^[a-zA-Z0-9._-]{20,}$/.test(s)) return `MUSIC_U=${s}`;
   return s;
 }
@@ -179,25 +178,48 @@ async function getNeteaseAccountProfile(cookie) {
   }
 }
 
+const qrSessionCookies = new Map();
+
 async function createNeteaseQrLogin() {
-  const data = await fetchJson(`${NETEASE_BASE}/api/login/qrcode/unikey?type=1`, {
-    Referer: `${NETEASE_BASE}/`,
-  });
-  if (data?.code !== 200 || !data?.unikey) {
-    throw new Error('无法获取网易云登录二维码');
+  const initCookie = 'os=pc; appver=3.1.3.203419; channel=netease';
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 9500);
+  try {
+    const resp = await fetch(`${NETEASE_BASE}/weapi/login/qrcode/unikey`, {
+      method: 'POST',
+      headers: {
+        'User-Agent': DEFAULT_UA,
+        Referer: `${NETEASE_BASE}/`,
+        Origin: NETEASE_BASE,
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Cookie: initCookie,
+      },
+      body: weapiEncrypt({ type: 1 }),
+      signal: ac.signal,
+    });
+    const data = await resp.json();
+    if (data?.code !== 200 || !data?.unikey) {
+      throw new Error('无法获取网易云登录二维码');
+    }
+    const setCookies = typeof resp.headers.getSetCookie === 'function' ? resp.headers.getSetCookie() : [];
+    const extra = setCookies.map((c) => c.split(';')[0]).filter(Boolean).join('; ');
+    qrSessionCookies.set(data.unikey, extra ? `${initCookie}; ${extra}` : initCookie);
+
+    const qrUrl = `${NETEASE_BASE}/login?codekey=${data.unikey}`;
+    const qrDataUrl = await QRCode.toDataURL(qrUrl, {
+      width: 220,
+      margin: 2,
+      color: { dark: '#0c0d12', light: '#ffffff' },
+    });
+    return {
+      ok: true,
+      unikey: data.unikey,
+      qrUrl,
+      qrDataUrl,
+    };
+  } finally {
+    clearTimeout(timer);
   }
-  const qrUrl = `${NETEASE_BASE}/login?codekey=${data.unikey}`;
-  const qrDataUrl = await QRCode.toDataURL(qrUrl, {
-    width: 220,
-    margin: 2,
-    color: { dark: '#0c0d12', light: '#ffffff' },
-  });
-  return {
-    ok: true,
-    unikey: data.unikey,
-    qrUrl,
-    qrDataUrl,
-  };
 }
 
 async function checkNeteaseQrLogin(unikey) {
@@ -205,17 +227,24 @@ async function checkNeteaseQrLogin(unikey) {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), 9000);
   try {
-    const resp = await fetch(
-      `${NETEASE_BASE}/api/login/qrcode/client/login?key=${encodeURIComponent(unikey)}&type=1`,
-      {
-        headers: { 'User-Agent': DEFAULT_UA, Referer: `${NETEASE_BASE}/` },
-        signal: ac.signal,
-      }
-    );
+    const sessCookie = qrSessionCookies.get(unikey) || 'os=pc; appver=3.1.3.203419; channel=netease';
+    const resp = await fetch(`${NETEASE_BASE}/weapi/login/qrcode/client/login`, {
+      method: 'POST',
+      headers: {
+        'User-Agent': DEFAULT_UA,
+        Referer: `${NETEASE_BASE}/`,
+        Origin: NETEASE_BASE,
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Cookie: sessCookie,
+      },
+      body: weapiEncrypt({ key: unikey, type: 1 }),
+      signal: ac.signal,
+    });
     const data = await resp.json();
     const code = Number(data?.code || 0);
 
     if (code === 800) {
+      qrSessionCookies.delete(unikey);
       return { code, status: 'expired', message: '二维码已过期，请刷新' };
     }
     if (code === 801) {
@@ -235,7 +264,9 @@ async function checkNeteaseQrLogin(unikey) {
         ? resp.headers.getSetCookie()
         : [];
       const joined = setCookies.map((c) => c.split(';')[0]).filter(Boolean).join('; ');
-      const cookie = extractMusicU(joined || data?.cookie || '');
+      const merged = [qrSessionCookies.get(unikey), joined].filter(Boolean).join('; ');
+      qrSessionCookies.delete(unikey);
+      const cookie = extractMusicU(merged || data?.cookie || '');
       if (!cookie) {
         return { code: 500, status: 'error', message: '登录成功但未拿到有效 Cookie' };
       }
@@ -248,7 +279,12 @@ async function checkNeteaseQrLogin(unikey) {
         message: '登录成功',
       };
     }
-    return { code, status: 'waiting', message: data?.message || '等待确认' };
+    qrSessionCookies.delete(unikey);
+    return {
+      code,
+      status: 'risk_blocked',
+      message: data?.message || '网易云风控拦截了无头扫码，请改用官方登录窗',
+    };
   } finally {
     clearTimeout(timer);
   }
