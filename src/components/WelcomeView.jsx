@@ -510,25 +510,31 @@ export default function WelcomeView({
             </div>
 
             {todayBangumi.length > 0 ? (
-              <div className="flex-1 min-h-0 grid grid-cols-2 gap-2.5 content-stretch">
+              <div className="flex-1 min-h-0 grid grid-cols-3 grid-rows-2 gap-2.5">
                 {todayBangumi.map((bgm) => {
                   const title = bgm.nameCn || bgm.name;
                   return (
                     <button
                       key={bgm.id}
                       onClick={() => onQuickSearch?.('video', title)}
-                      className="rounded-xl border border-white/[0.07] bg-white/[0.025] hover:bg-white/[0.08] hover:border-white/[0.2] p-2 flex items-center gap-2.5 text-left cursor-pointer transition-all min-w-0"
+                      className="group relative h-full min-h-[120px] rounded-xl overflow-hidden border border-white/[0.08] hover:border-white/30 bg-[#12141e] text-left cursor-pointer transition-all"
+                      title={title}
                     >
                       <PosterImg
                         src={bgm.cover}
                         alt={title}
                         fallbackLabel={title}
-                        className="w-11 h-14 rounded-lg object-cover shrink-0 border border-white/10"
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                       />
-                      <div className="min-w-0 flex-1">
-                        <div className="text-xs font-semibold text-white line-clamp-2 leading-snug">{title}</div>
-                        <div className="text-[10px] text-zinc-400 mt-1">
-                          {bgm.score ? `★ ${bgm.score}` : '点击聚合搜'}
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-transparent pointer-events-none" />
+                      {bgm.score && (
+                        <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-black/65 backdrop-blur-md border border-white/10 text-[10px] font-mono text-amber-300">
+                          ★ {bgm.score}
+                        </span>
+                      )}
+                      <div className="absolute bottom-2 left-2 right-2">
+                        <div className="text-[11px] font-semibold text-white line-clamp-2 leading-snug drop-shadow">
+                          {title}
                         </div>
                       </div>
                     </button>
