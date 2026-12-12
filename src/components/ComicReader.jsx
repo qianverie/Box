@@ -36,6 +36,8 @@ export default function ComicReader({
   const [loadingPages, setLoadingPages] = useState(false);
   const [pageError, setPageError] = useState('');
   const [reverseOrder, setReverseOrder] = useState(false);
+  const [tocQuery, setTocQuery] = useState('');
+  const [tocRangeIdx, setTocRangeIdx] = useState(0);
   const [dlToast, setDlToast] = useState('');
 
   const [readMode, setReadMode] = useState(settings?.comicReadMode || 'strip'); // strip | page
@@ -60,12 +62,15 @@ export default function ComicReader({
       .then((res) => {
         if (cancelled) return;
         setDetail(res);
+        setTocQuery('');
         if (typeof initialContext?.chapterIndex === 'number' && res?.chapters?.[initialContext.chapterIndex]) {
           setChapterIndex(initialContext.chapterIndex);
           setPageIndex(initialContext.pageIndex || 0);
+          setTocRangeIdx(Math.floor(initialContext.chapterIndex / 200));
         } else {
           setChapterIndex(0);
           setPageIndex(0);
+          setTocRangeIdx(0);
         }
       })
       .catch((err) => {
@@ -83,10 +88,21 @@ export default function ComicReader({
   const chapters = detail?.chapters || [];
   const currentChapter = chapters[chapterIndex] || null;
 
+  const TOC_CHUNK = 200;
+  const totalTocRanges = Math.max(1, Math.ceil(chapters.length / TOC_CHUNK));
+
   const displayedChapters = useMemo(() => {
+    const q = tocQuery.trim().toLowerCase();
     const indexed = chapters.map((ch, idx) => ({ ch, idx }));
-    return reverseOrder ? [...indexed].reverse() : indexed;
-  }, [chapters, reverseOrder]);
+    if (q) {
+      const matched = indexed.filter(({ ch }) => (ch.name || '').toLowerCase().includes(q));
+      return reverseOrder ? [...matched].reverse() : matched;
+    }
+    const base = reverseOrder ? [...indexed].reverse() : indexed;
+    if (base.length <= TOC_CHUNK) return base;
+    const safeRange = Math.min(tocRangeIdx, Math.max(0, Math.ceil(base.length / TOC_CHUNK) - 1));
+    return base.slice(safeRange * TOC_CHUNK, (safeRange + 1) * TOC_CHUNK);
+  }, [chapters, reverseOrder, tocQuery, tocRangeIdx]);
 
   useEffect(() => {
     if (!currentChapter) return undefined;
@@ -444,7 +460,10 @@ export default function ComicReader({
                 下一话
               </button>
               <button
-                onClick={() => setReverseOrder((r) => !r)}
+                onClick={() => {
+                  setReverseOrder((r) => !r);
+                  setTocRangeIdx(0);
+                }}
                 className="px-2.5 py-1.5 rounded-xl bg-white/[0.05] text-xs text-zinc-300 inline-flex items-center gap-1 cursor-pointer"
               >
                 <ArrowUpDown className="w-3.5 h-3.5" />
@@ -452,6 +471,41 @@ export default function ComicReader({
               </button>
             </div>
           </div>
+
+          {chapters.length > 24 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                value={tocQuery}
+                onChange={(e) => setTocQuery(e.target.value)}
+                placeholder="筛选话数/卷名（如 第100話）..."
+                className="flex-1 min-w-[180px] max-w-xs h-8 px-3 rounded-xl bg-black/40 border border-white/[0.08] text-xs text-white placeholder-zinc-500 outline-none focus:border-white/30"
+              />
+              {!tocQuery.trim() && totalTocRanges > 1 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {Array.from({ length: totalTocRanges }, (_, i) => {
+                    const startNum = i * TOC_CHUNK + 1;
+                    const endNum = Math.min(chapters.length, (i + 1) * TOC_CHUNK);
+                    const label = reverseOrder
+                      ? `${chapters.length - i * TOC_CHUNK}-${Math.max(1, chapters.length - (i + 1) * TOC_CHUNK + 1)}`
+                      : `${startNum}-${endNum}`;
+                    return (
+                      <button
+                        key={i}
+                        onClick={() => setTocRangeIdx(i)}
+                        className={`px-2 py-1 rounded-lg text-[11px] border cursor-pointer transition-colors ${
+                          tocRangeIdx === i
+                            ? 'bg-white text-black border-white font-semibold'
+                            : 'bg-white/[0.03] border-white/[0.07] text-zinc-400 hover:text-white'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 gap-2 max-h-60 overflow-y-auto pr-1">
             {displayedChapters.map(({ ch, idx }) => (

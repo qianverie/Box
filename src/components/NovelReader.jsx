@@ -40,6 +40,9 @@ export default function NovelReader({
   const [loadingText, setLoadingText] = useState(false);
   const [textError, setTextError] = useState('');
   const [tocOpen, setTocOpen] = useState(false);
+  const [tocQuery, setTocQuery] = useState('');
+  const [tocReverse, setTocReverse] = useState(false);
+  const [tocRangeIdx, setTocRangeIdx] = useState(0);
   const [typOpen, setTypOpen] = useState(false);
   const [exportMsg, setExportMsg] = useState('');
 
@@ -444,28 +447,87 @@ export default function NovelReader({
       )}
 
       {/* TOC Drawer */}
-      {tocOpen && (
-        <div className="rounded-2xl border border-white/[0.1] bg-[#111218] p-4 max-h-72 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
-          {chapters.map((ch, idx) => (
-            <button
-              key={`${ch.url}-${idx}`}
-              onClick={() => {
-                if (ttsSpeaking) setActiveParaIdx(-1);
-                setChapterIndex(idx);
-                setTocOpen(false);
-                topRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-              }}
-              className={`px-3 py-2 rounded-xl text-left text-xs truncate border cursor-pointer ${
-                idx === chapterIndex
-                  ? 'bg-white text-black border-white font-semibold'
-                  : 'bg-white/[0.03] border-white/[0.07] text-zinc-300 hover:bg-white/[0.08]'
-              }`}
-            >
-              {ch.name}
-            </button>
-          ))}
-        </div>
-      )}
+      {tocOpen && (() => {
+        const CHUNK = 200;
+        const indexed = chapters.map((ch, idx) => ({ ch, idx }));
+        const q = tocQuery.trim().toLowerCase();
+        const filtered = q
+          ? indexed.filter(({ ch, idx }) => (ch.name || '').toLowerCase().includes(q) || String(idx + 1) === q)
+          : indexed;
+        const ordered = tocReverse ? [...filtered].reverse() : filtered;
+        const rangeCount = Math.max(1, Math.ceil(ordered.length / CHUNK));
+        const safeRange = Math.min(tocRangeIdx, rangeCount - 1);
+        const visible = q ? ordered.slice(0, 200) : ordered.slice(safeRange * CHUNK, (safeRange + 1) * CHUNK);
+
+        return (
+          <div className="rounded-2xl border border-white/[0.1] bg-[#111218] p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <input
+                type="text"
+                value={tocQuery}
+                onChange={(e) => {
+                  setTocQuery(e.target.value);
+                  setTocRangeIdx(0);
+                }}
+                placeholder="筛选章节名或输入章号..."
+                className="h-8 w-56 px-3 rounded-xl bg-[#07080c] border border-white/[0.08] text-xs text-white focus:outline-none focus:border-white/25"
+              />
+              <div className="flex items-center gap-2 text-xs">
+                <button
+                  onClick={() => {
+                    setTocReverse((r) => !r);
+                    setTocRangeIdx(0);
+                  }}
+                  className="px-3 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 cursor-pointer"
+                >
+                  {tocReverse ? '倒序排列' : '正序排列'}
+                </button>
+                <span className="text-zinc-500 font-mono">共 {chapters.length} 章</span>
+              </div>
+            </div>
+
+            {!q && rangeCount > 1 && (
+              <div className="flex flex-wrap gap-1.5">
+                {Array.from({ length: rangeCount }).map((_, ri) => (
+                  <button
+                    key={ri}
+                    onClick={() => setTocRangeIdx(ri)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-mono cursor-pointer ${
+                      safeRange === ri
+                        ? 'bg-white text-black font-semibold'
+                        : 'bg-white/[0.04] text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {ri * CHUNK + 1}-{Math.min((ri + 1) * CHUNK, ordered.length)}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="max-h-72 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 pr-1">
+              {visible.map(({ ch, idx }) => (
+                <button
+                  key={`${ch.url}-${idx}`}
+                  onClick={() => {
+                    if (ttsSpeaking) setActiveParaIdx(-1);
+                    setChapterIndex(idx);
+                    setTocOpen(false);
+                    topRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }}
+                  className={`px-3 py-2 rounded-xl text-left text-xs truncate border cursor-pointer ${
+                    idx === chapterIndex
+                      ? 'bg-white text-black border-white font-semibold'
+                      : 'bg-white/[0.03] border-white/[0.07] text-zinc-300 hover:bg-white/[0.08]'
+                  }`}
+                  title={ch.name}
+                >
+                  {ch.name}
+                </button>
+              ))}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Reading Canvas */}
       {loadingDetail || loadingText ? (

@@ -6,6 +6,16 @@ const DEFAULT_UA =
 
 const DEFAULT_COMIC_SOURCES = [
   {
+    id: 'xmanhua',
+    name: 'XManhua (全本热漫)',
+    tag: '日漫 · 完整全集',
+    baseURL: 'https://www.xmanhua.com',
+    category: 'comic',
+    mode: 'xmanhua',
+    enabled: true,
+    priority: 1,
+  },
+  {
     id: 'manhuaren',
     name: '漫画人 (高清直连)',
     tag: '日漫 · 国漫',
@@ -13,7 +23,7 @@ const DEFAULT_COMIC_SOURCES = [
     category: 'comic',
     mode: 'manhuaren',
     enabled: true,
-    priority: 1,
+    priority: 2,
   },
   {
     id: 'dm5',
@@ -23,7 +33,7 @@ const DEFAULT_COMIC_SOURCES = [
     category: 'comic',
     mode: 'dm5',
     enabled: true,
-    priority: 2,
+    priority: 3,
   },
   {
     id: 'copymanga',
@@ -33,7 +43,7 @@ const DEFAULT_COMIC_SOURCES = [
     category: 'comic',
     mode: 'copymanga',
     enabled: true,
-    priority: 3,
+    priority: 4,
   },
 ];
 
@@ -94,6 +104,44 @@ async function searchSingleComicSource(source, keyword, streamProxy) {
   if (!kw) return { sourceId: source.id, sourceName: source.name, items: [] };
 
   try {
+    if (source.mode === 'xmanhua') {
+      const base = source.baseURL.replace(/\/+$/, '');
+      const html = await fetchText(`${base}/search?title=${encodeURIComponent(kw)}`, { Referer: `${base}/` });
+      const doc = new JSDOM(html, { url: base }).window.document;
+      const items = [];
+      const seen = new Set();
+
+      for (const a of doc.querySelectorAll('a[href]')) {
+        if (!a.href || !/\/\d+xm\/?$/i.test(a.href) || seen.has(a.href)) continue;
+        const card = a.closest('.mh-item, li, div');
+        const title = (
+          card?.querySelector('.title a, .title')?.textContent ||
+          a.getAttribute('title') ||
+          a.textContent ||
+          ''
+        )
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (!title) continue;
+        seen.add(a.href);
+        const img = card?.querySelector('img');
+        const coverRaw = img?.getAttribute('data-src') || img?.src || '';
+        const remarks = (card?.querySelector('.chapter, .mh-item-tip-detali, .zl')?.textContent || '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        items.push({
+          title,
+          cover: wrapCover(resolveAbsUrl(coverRaw, base), `${base}/`, streamProxy),
+          detailUrl: a.href,
+          remarks: remarks || 'XManhua 全集',
+          sourceId: source.id,
+          sourceName: source.name,
+          category: 'comic',
+        });
+      }
+      return { sourceId: source.id, sourceName: source.name, items: items.slice(0, 24) };
+    }
+
     if (source.mode === 'manhuaren' || source.mode === 'dm5') {
       const base = source.baseURL.replace(/\/+$/, '');
       const html = await fetchText(`${base}/search?title=${encodeURIComponent(kw)}`, { Referer: `${base}/` });
@@ -283,6 +331,40 @@ async function fetchComicDiscover({ streamProxy } = {}) {
 
 async function fetchComicDetails(source, comicItem, streamProxy) {
   const mode = source.mode || source.id;
+  if (mode === 'xmanhua') {
+    const base = source.baseURL.replace(/\/+$/, '');
+    const targetUrl = comicItem.detailUrl.startsWith('http')
+      ? comicItem.detailUrl
+      : `${base}/${comicItem.detailUrl.replace(/^\/+/, '')}`;
+    const html = await fetchText(targetUrl, { Referer: `${base}/` });
+    const doc = new JSDOM(html, { url: targetUrl }).window.document;
+
+    const coverRaw = doc.querySelector('.detail-info-cover, .cover img')?.src || '';
+    const desc = (doc.querySelector('.detail-info-content, .content')?.textContent || '').trim();
+    const chapters = [];
+    const seen = new Set();
+    let listNodes = Array.from(doc.querySelectorAll('#chapterlistload a.detail-list-form-item, .detail-list-form-item'));
+    if (listNodes.length === 0) {
+      listNodes = Array.from(doc.querySelectorAll('#chapterlistload a'));
+    }
+    for (const a of listNodes) {
+      if (!a.href || !/\/m\d+\/?$/i.test(a.href) || seen.has(a.href)) continue;
+      const name = (a.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!name || /^(開始閱讀|开始阅读|繼續閱讀|继续阅读)$/i.test(name)) continue;
+      seen.add(a.href);
+      chapters.push({
+        name: name || `第${chapters.length + 1}话`,
+        url: a.href,
+      });
+    }
+    return {
+      title: comicItem.title,
+      cover: coverRaw ? wrapCover(resolveAbsUrl(coverRaw, targetUrl), targetUrl, streamProxy) : comicItem.cover,
+      description: desc,
+      chapters: chapters.reverse(),
+    };
+  }
+
   if (mode === 'manhuaren' || mode === 'dm5') {
     const base = source.baseURL.replace(/\/+$/, '');
     const targetUrl = comicItem.detailUrl.startsWith('http')
@@ -346,6 +428,63 @@ async function fetchComicDetails(source, comicItem, streamProxy) {
 
 async function fetchComicPages(source, chapter, streamProxy) {
   const mode = source.mode || source.id;
+  if (mode === 'xmanhua') {
+    const html = await fetchText(chapter.url, { Referer: 'https://www.xmanhua.com/' });
+    const cid = html.match(/XMANHUA_CID\s*=\s*(\d+)/)?.[1];
+    const mid = html.match(/XMANHUA_MID\s*=\s*(\d+)/)?.[1] || '0';
+    const sign = html.match(/XMANHUA_VIEWSIGN\s*=\s*"([^"]+)"/)?.[1] || '';
+    const dt = html.match(/XMANHUA_VIEWSIGN_DT\s*=\s*"([^"]+)"/)?.[1] || '';
+    const count = Math.min(250, Number(html.match(/XMANHUA_IMAGE_COUNT\s*=\s*(\d+)/)?.[1] || 0));
+
+    const urls = [];
+    const seen = new Set();
+    if (cid && count > 0) {
+      let page = 1;
+      let guard = 0;
+      while (urls.length < count && page <= count && guard < 150) {
+        guard += 1;
+        const ashxUrl = `https://www.xmanhua.com/m${cid}/chapterimage.ashx?cid=${cid}&page=${page}&key=&_cid=${cid}&_mid=${mid}&_dt=${encodeURIComponent(dt)}&_sign=${encodeURIComponent(sign)}`;
+        const packed = await fetchText(ashxUrl, { Referer: chapter.url });
+        let batch = [];
+        if (packed.startsWith('eval(')) {
+          try {
+            const inner = packed.replace(/^eval\(/, '').replace(/\);?\s*$/, '');
+            const decoded = vm.runInNewContext(`(${inner})`, {}, { timeout: 500 });
+            batch = vm.runInNewContext(
+              `(function(){ ${decoded}; return typeof d !== 'undefined' ? d : []; })()`,
+              {},
+              { timeout: 500 }
+            );
+          } catch {
+            batch = [];
+          }
+        }
+        if (!Array.isArray(batch) || batch.length === 0) break;
+        let added = 0;
+        for (const u of batch) {
+          if (u && !seen.has(u)) {
+            seen.add(u);
+            urls.push(u);
+            added += 1;
+          }
+        }
+        if (added === 0) break;
+        page = urls.length + 1;
+      }
+    }
+
+    return {
+      ok: urls.length > 0,
+      referer: chapter.url,
+      rawUrls: urls,
+      pages: urls.map((u, idx) => ({
+        index: idx,
+        rawUrl: u,
+        url: wrapCover(u, chapter.url, streamProxy),
+      })),
+    };
+  }
+
   if (mode === 'manhuaren' || mode === 'dm5') {
     let targetUrl = chapter.url;
     if (mode === 'dm5' && targetUrl.includes('dm5.com')) {

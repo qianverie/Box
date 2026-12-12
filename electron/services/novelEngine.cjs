@@ -4,6 +4,13 @@ const { JSDOM } = require('jsdom');
 const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
+const NSFW_BLOCKED_RE = /(萝莉|幼女|童|小学生|初中生|高中生|未成年|loli|shota|underage|child)/i;
+
+function isSafeNovel(category, title = '', intro = '') {
+  if (category !== 'nsfw') return true;
+  return !NSFW_BLOCKED_RE.test(`${title} ${intro}`);
+}
+
 const DEFAULT_NOVEL_SOURCES = [
   {
     id: 'quanben',
@@ -262,7 +269,7 @@ async function searchSingleNovelSource(source, keyword, streamProxy) {
         const author = evalLegadoRule(row, leg.ruleSearch?.author, fullSearchUrl);
         const cover = evalLegadoRule(row, leg.ruleSearch?.coverUrl, fullSearchUrl);
         const intro = evalLegadoRule(row, leg.ruleSearch?.intro, fullSearchUrl);
-        if (!title || !bookUrl) continue;
+        if (!title || !bookUrl || !isSafeNovel(source.category, title, intro)) continue;
         items.push({
           title,
           author,
@@ -283,10 +290,14 @@ async function searchSingleNovelSource(source, keyword, streamProxy) {
   }
 }
 
-async function searchNovelsAll(sources, keyword, { streamProxy } = {}) {
-  const list = (sources || DEFAULT_NOVEL_SOURCES).filter(
-    (s) => s.enabled !== false && s.category !== 'nsfw'
-  );
+async function searchNovelsAll(sources, keyword, { scope = 'all', includeNsfw = false, streamProxy } = {}) {
+  const list = (sources || DEFAULT_NOVEL_SOURCES).filter((s) => {
+    if (s.enabled === false) return false;
+    const isNsfw = s.category === 'nsfw';
+    if (isNsfw) return includeNsfw && scope === 'nsfw';
+    if (scope === 'nsfw') return false;
+    return true;
+  });
   return Promise.all(list.map((s) => searchSingleNovelSource(s, keyword, streamProxy)));
 }
 
@@ -320,6 +331,19 @@ async function fetchNovelDiscover(streamProxy) {
   return { items: items.slice(0, 18) };
 }
 
+function quanbenBase64(str) {
+  const s = 'PXhw7UT1B0a9kQDKZsjIASmOezxYG4CHo5Jyfg2b8FLpEvRr3WtVnlqMidu6cN';
+  let out = '';
+  for (let i = 0; i < str.length; i += 1) {
+    const idx = s.indexOf(str[i]);
+    const code = idx === -1 ? str[i] : s[(idx + 3) % 62];
+    const n1 = Math.floor(Math.random() * 62);
+    const n2 = Math.floor(Math.random() * 62);
+    out += s[n1] + code + s[n2];
+  }
+  return out;
+}
+
 async function fetchNovelDetails(source, novelItem, streamProxy) {
   const mode = source.mode || source.id;
   if (mode === 'quanben') {
@@ -341,15 +365,48 @@ async function fetchNovelDetails(source, novelItem, streamProxy) {
       }
     }
 
+    // Expand middle chapters via quanben list.jsonp if load_more('bookId') is present
+    let extraHtml = '';
+    const cbMatch = listHtml.match(/var\s+callback\s*=\s*['"]([^'"]+)['"]/);
+    const lmMatch = listHtml.match(/load_more\(['"](\d+)['"]\)/);
+    if (cbMatch && lmMatch) {
+      try {
+        const jsonpUrl = `https://www.quanben.io/index.php?c=book&a=list.jsonp&callback=${cbMatch[1]}&book_id=${lmMatch[1]}&b=${quanbenBase64(cbMatch[1])}`;
+        const jp = await fetchHtml(jsonpUrl, { headers: { Referer: listUrl } });
+        const jsonText = jp.replace(/^[a-z0-9_]+\(/i, '').replace(/\);?\s*$/, '');
+        const parsed = JSON.parse(jsonText);
+        if (parsed?.content) extraHtml = parsed.content;
+      } catch {
+        // fallback to initial chapters if expand endpoint fails
+      }
+    }
+
     const ldoc = new JSDOM(listHtml, { url: listUrl }).window.document;
+    const edoc = extraHtml ? new JSDOM(extraHtml, { url: listUrl }).window.document : null;
     const chapters = [];
     const seen = new Set();
-    for (const a of ldoc.querySelectorAll('a[href$=".html"]')) {
-      if (!a.href || !/\/\d+\.html$/.test(a.href) || seen.has(a.href)) continue;
-      seen.add(a.href);
-      chapters.push({ name: (a.textContent || '').trim() || `第${chapters.length + 1}章`, url: a.href });
+
+    for (const doc of [ldoc, edoc].filter(Boolean)) {
+      for (const a of doc.querySelectorAll('a[href$=".html"]')) {
+        const m = a.href && a.href.match(/\/(\d+)\.html$/);
+        if (!m || seen.has(a.href)) continue;
+        seen.add(a.href);
+        chapters.push({
+          num: Number(m[1]),
+          name: (a.textContent || '').trim() || `第${chapters.length + 1}章`,
+          url: a.href,
+        });
+      }
     }
-    return { title: novelItem.title, author: novelItem.author || '', cover, description: intro, chapters };
+
+    chapters.sort((a, b) => a.num - b.num);
+    return {
+      title: novelItem.title,
+      author: novelItem.author || '',
+      cover,
+      description: intro,
+      chapters: chapters.map(({ name, url }) => ({ name, url })),
+    };
   }
 
   if (mode === 'biquge-gbk') {
