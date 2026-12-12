@@ -652,6 +652,7 @@ export default function App() {
         queue={audioQueue}
         currentIndex={audioIndex}
         resolvedTrack={resolvedTrack}
+        isMusicDomain={domain === 'music'}
         onSelectIndex={(i) => audioQueue[i] && playMusicTrack(audioQueue[i], audioQueue, i)}
         onPrev={(loop) => stepAudioQueue(-1, loop)}
         onNext={(loop) => stepAudioQueue(1, loop)}

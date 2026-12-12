@@ -46,6 +46,7 @@ export default function GlobalAudioBar({
   queue,
   currentIndex,
   resolvedTrack,
+  isMusicDomain = true,
   onSelectIndex,
   onPrev,
   onNext,
@@ -64,6 +65,33 @@ export default function GlobalAudioBar({
   const [queueOpen, setQueueOpen] = useState(false);
   const [sleepMin, setSleepMin] = useState(0);
   const [sleepRemainingSec, setSleepRemainingSec] = useState(0);
+  const [floatPos, setFloatPos] = useState(null); // { x, y } when dragged
+  const dragRef = useRef(null);
+
+  const useFloatingMode = !isMusicDomain || collapsed;
+
+  useEffect(() => {
+    setQueueOpen(false);
+  }, [isMusicDomain]);
+
+  useEffect(() => {
+    const onMove = (e) => {
+      if (!dragRef.current) return;
+      const { startX, startY, origX, origY, width, height } = dragRef.current;
+      const nextX = Math.max(12, Math.min(window.innerWidth - width - 12, origX + (e.clientX - startX)));
+      const nextY = Math.max(48, Math.min(window.innerHeight - height - 12, origY + (e.clientY - startY)));
+      setFloatPos({ x: nextX, y: nextY });
+    };
+    const onUp = () => {
+      dragRef.current = null;
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, []);
 
   const track = queue[currentIndex] || null;
   const playUrl = resolvedTrack?.playUrl || '';
@@ -173,6 +201,38 @@ export default function GlobalAudioBar({
   };
 
   const coverSrc = resolvedTrack?.cover || track.cover || '';
+  const progressPct = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
+
+  const renderQueuePopover = (alignClass = 'bottom-16 right-5') =>
+    queueOpen ? (
+      <div className={`fixed ${alignClass} z-50 w-80 max-h-80 rounded-2xl bg-[#111218]/95 backdrop-blur-2xl border border-white/[0.12] shadow-2xl overflow-hidden flex flex-col`}>
+        <div className="px-4 py-2.5 border-b border-white/[0.08] flex items-center justify-between">
+          <span className="text-xs font-semibold text-white">播放队列 ({queue.length})</span>
+          <button
+            onClick={() => setQueueOpen(false)}
+            className="text-zinc-400 hover:text-white cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+        <div className="overflow-y-auto p-2 space-y-1">
+          {queue.map((item, idx) => (
+            <button
+              key={`${item.sourceId}-${item.id}-${idx}`}
+              onClick={() => onSelectIndex(idx)}
+              className={`w-full px-3 py-2 rounded-xl text-left flex items-center justify-between gap-2 text-xs cursor-pointer transition-colors ${
+                idx === currentIndex
+                  ? 'bg-white/[0.12] text-white font-medium'
+                  : 'text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-200'
+              }`}
+            >
+              <span className="truncate">{item.title}</span>
+              <span className="text-[10px] text-zinc-500 shrink-0">{item.artist}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+    ) : null;
 
   return (
     <>
@@ -197,61 +257,110 @@ export default function GlobalAudioBar({
         }}
       />
 
-      {collapsed ? (
-        <div className="fixed bottom-4 right-5 z-40 flex items-center gap-2 px-3 py-2 rounded-full bg-[#111218]/92 backdrop-blur-2xl border border-white/[0.12] shadow-2xl">
-          <button
-            onClick={() => setCollapsed(false)}
-            className="flex items-center gap-2 cursor-pointer"
-            title="展开播放器"
+      {useFloatingMode ? (
+        <>
+          {renderQueuePopover('bottom-24 right-5')}
+          <div
+            style={floatPos ? { left: `${floatPos.x}px`, top: `${floatPos.y}px` } : undefined}
+            className={`fixed ${
+              floatPos ? '' : 'bottom-5 right-5'
+            } z-40 w-[330px] max-w-[calc(100vw-24px)] rounded-2xl bg-[#0e1017]/90 backdrop-blur-2xl border border-white/[0.13] shadow-[0_16px_48px_rgba(0,0,0,0.65)] overflow-hidden select-none`}
           >
-            <Disc3 className={`w-4 h-4 text-zinc-200 ${playing ? 'animate-spin' : ''}`} />
-            <span className="text-xs text-white max-w-[120px] truncate">{track.title}</span>
-          </button>
-          <button
-            onClick={togglePlay}
-            className="w-7 h-7 rounded-full bg-white text-black flex items-center justify-center cursor-pointer"
-          >
-            {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 fill-black ml-0.5" />}
-          </button>
-          <button
-            onClick={() => setCollapsed(false)}
-            className="text-zinc-400 hover:text-white cursor-pointer"
-          >
-            <ChevronUp className="w-4 h-4" />
-          </button>
-        </div>
-      ) : (
-        <div className="shrink-0 relative z-40 h-16 bg-[#0b0c12]/92 backdrop-blur-2xl border-t border-white/[0.08] px-5 flex items-center justify-between gap-4">
-          {/* Queue Drawer */}
-          {queueOpen && (
-            <div className="absolute bottom-16 right-5 w-80 max-h-80 rounded-2xl bg-[#111218] border border-white/[0.12] shadow-2xl overflow-hidden flex flex-col">
-              <div className="px-4 py-2.5 border-b border-white/[0.08] flex items-center justify-between">
-                <span className="text-xs font-semibold text-white">播放队列 ({queue.length})</span>
+            <div
+              onMouseDown={(e) => {
+                if (e.target.closest('button')) return;
+                const rect = e.currentTarget.parentElement.getBoundingClientRect();
+                dragRef.current = {
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  origX: rect.left,
+                  origY: rect.top,
+                  width: rect.width,
+                  height: rect.height,
+                };
+              }}
+              className="px-3 py-2.5 flex items-center justify-between gap-2.5 cursor-grab active:cursor-grabbing"
+              title="按住空白处可拖动浮窗位置"
+            >
+              <button
+                onClick={onOpenFullMusic}
+                className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer group"
+                title="打开音乐歌词舞台"
+              >
+                {coverSrc ? (
+                  <img
+                    src={coverSrc}
+                    alt=""
+                    className="w-10 h-10 rounded-xl object-cover border border-white/15 shrink-0"
+                  />
+                ) : (
+                  <div className="w-10 h-10 rounded-xl bg-white/[0.06] border border-white/10 flex items-center justify-center shrink-0">
+                    <Disc3 className={`w-5 h-5 text-zinc-300 ${playing ? 'animate-spin' : ''}`} />
+                  </div>
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-semibold text-white truncate group-hover:underline">
+                    {track.title}
+                  </div>
+                  <div className="text-[11px] text-zinc-400 truncate">
+                    {activeLyricText || track.artist}
+                  </div>
+                </div>
+              </button>
+
+              <div className="flex items-center gap-1 shrink-0">
                 <button
-                  onClick={() => setQueueOpen(false)}
-                  className="text-zinc-400 hover:text-white cursor-pointer"
+                  onClick={() => onPrev?.(loopMode)}
+                  className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] cursor-pointer"
+                  title="上一首"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <SkipBack className="w-3.5 h-3.5" />
                 </button>
-              </div>
-              <div className="overflow-y-auto p-2 space-y-1">
-                {queue.map((item, idx) => (
+                <button
+                  onClick={togglePlay}
+                  className="w-8 h-8 rounded-full bg-white hover:bg-zinc-200 text-black flex items-center justify-center cursor-pointer transition-colors"
+                  title={playing ? '暂停' : '播放'}
+                >
+                  {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 fill-black ml-0.5" />}
+                </button>
+                <button
+                  onClick={() => onNext?.(loopMode)}
+                  className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] cursor-pointer"
+                  title="下一首"
+                >
+                  <SkipForward className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={() => setQueueOpen((q) => !q)}
+                  className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] cursor-pointer"
+                  title="播放队列"
+                >
+                  <ListMusic className="w-3.5 h-3.5" />
+                </button>
+                {isMusicDomain && (
                   <button
-                    key={`${item.sourceId}-${item.id}-${idx}`}
-                    onClick={() => onSelectIndex(idx)}
-                    className={`w-full px-3 py-2 rounded-xl text-left flex items-center justify-between gap-2 text-xs cursor-pointer transition-colors ${
-                      idx === currentIndex
-                        ? 'bg-white/[0.12] text-white font-medium'
-                        : 'text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-200'
-                    }`}
+                    onClick={() => setCollapsed(false)}
+                    className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] cursor-pointer"
+                    title="展开完整控制栏"
                   >
-                    <span className="truncate">{item.title}</span>
-                    <span className="text-[10px] text-zinc-500 shrink-0">{item.artist}</span>
+                    <ChevronUp className="w-3.5 h-3.5" />
                   </button>
-                ))}
+                )}
               </div>
             </div>
-          )}
+
+            {/* Thin progress bar at bottom of floating card */}
+            <div className="h-[2px] w-full bg-white/[0.06]">
+              <div
+                className="h-full bg-white/80 transition-[width] duration-200"
+                style={{ width: `${progressPct}%` }}
+              />
+            </div>
+          </div>
+        </>
+      ) : (
+        <div className="shrink-0 relative z-40 h-16 bg-[#0b0c12]/92 backdrop-blur-2xl border-t border-white/[0.08] px-5 flex items-center justify-between gap-4">
+          {renderQueuePopover('bottom-16 right-5')}
 
           {/* Left: Track Info */}
           <button
