@@ -151,7 +151,7 @@ export default function TitleBar({
             <span
               className={`w-6 h-6 rounded-lg border text-[11px] flex items-center justify-center group-hover:border-white/40 group-hover:rotate-12 transition-all duration-300 ${
                 domain === 'welcome'
-                  ? 'bg-white text-black border-white shadow-sm'
+                  ? 'bg-white text-black border-white shadow-[0_0_12px_rgba(255,255,255,0.25)]'
                   : 'bg-gradient-to-br from-white/25 to-white/5 border-white/15 text-white'
               }`}
             >

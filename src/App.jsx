@@ -135,7 +135,7 @@ export default function App() {
 
     reloadAllState();
     loadCalendar(false);
-    loadFeeds(1, false);
+    const feedBootTimer = setTimeout(() => loadFeeds(1, false), 700);
     api.usage?.sessionStart?.().then((st) => st && setUsageStats(st)).catch(() => {});
 
     const secTimer = setInterval(() => {
@@ -191,6 +191,7 @@ export default function App() {
     }, 3000);
 
     return () => {
+      clearTimeout(feedBootTimer);
       clearInterval(timer);
       clearInterval(secTimer);
       clearInterval(usageTickTimer);

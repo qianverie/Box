@@ -402,7 +402,22 @@ function registerIpc() {
   });
 
   // Favorites & History
-  const filterClean = (items) => (items || []).filter((item) => item.category !== 'nsfw');
+  const rewriteProxyPort = (url) => {
+    if (!url || typeof url !== 'string' || !streamProxy?.port) return url;
+    return url.replace(
+      /^http:\/\/127\.0\.0\.1:\d+\/(proxy-image|proxy-audio|proxy)\?/i,
+      `http://127.0.0.1:${streamProxy.port}/$1?`
+    );
+  };
+
+  const filterClean = (items) =>
+    (items || [])
+      .filter((item) => item.category !== 'nsfw')
+      .map((item) =>
+        item && typeof item.cover === 'string' && item.cover.includes('127.0.0.1:')
+          ? { ...item, cover: rewriteProxyPort(item.cover) }
+          : item
+      );
 
   ipcMain.handle('favorites:list', () => filterClean(store.getFavorites()));
   ipcMain.handle('favorites:upsert', (_, item) => filterClean(store.upsertFavorite(item)));
@@ -424,9 +439,9 @@ function registerIpc() {
     const src = store.getSources().find((s) => s.id === sourceId);
     return downloadManager.enqueue({ animeTitle, episode, source: src, streamInfo });
   });
-  ipcMain.handle('downloads:cancel', (_, id) => filterByPrivacy(downloadManager.cancel(id)));
+  ipcMain.handle('downloads:cancel', (_, id) => filterClean(downloadManager.cancel(id)));
   ipcMain.handle('downloads:remove', (_, { id, deleteFile }) =>
-    filterByPrivacy(downloadManager.remove(id, deleteFile))
+    filterClean(downloadManager.remove(id, deleteFile))
   );
   ipcMain.handle('downloads:showInFolder', (_, filePath) => {
     if (filePath && fs.existsSync(filePath)) {
@@ -613,9 +628,12 @@ function registerIpc() {
   ipcMain.handle('music:playlistsList', () => store.getJsonList('musicPlaylists', []));
   ipcMain.handle('music:playlistsSave', (_, lists) => store.saveJsonList('musicPlaylists', lists || []));
 
-  ipcMain.handle('music:neteaseStatus', async () => {
+  ipcMain.handle('music:neteaseStatus', async (_, { forceRefresh = false } = {}) => {
     const auth = store.getNeteaseAuth();
     if (!auth?.cookie) return { loggedIn: false, profile: null };
+    if (!forceRefresh && auth.profile && auth.updatedAt && Date.now() - auth.updatedAt < 10 * 60 * 1000) {
+      return { loggedIn: true, profile: auth.profile };
+    }
     const profile = await getNeteaseAccountProfile(auth.cookie);
     if (!profile) {
       return { loggedIn: Boolean(auth.profile), profile: auth.profile || null, stale: true };
