@@ -17,6 +17,7 @@ import {
   Zap,
 } from 'lucide-react';
 import VideoPlayer from './VideoPlayer.jsx';
+import CrossMediaBar from './CrossMediaBar.jsx';
 import { buildAnimeGroupInfo } from '../utils/animeGrouping.js';
 
 export default function PlayerDetailView({
@@ -28,6 +29,8 @@ export default function PlayerDetailView({
   onToggleFavorite,
   onSaveHistory,
   onSwitchAnimeSource,
+  onJumpCrossMedia,
+  onPlaybackStarted,
 }) {
   const [loadingDetail, setLoadingDetail] = useState(true);
   const [loadingHint, setLoadingHint] = useState('正在加载线路与选集列表...');
@@ -255,6 +258,7 @@ export default function PlayerDetailView({
 
   const startResolveStream = async (ep) => {
     if (!ep) return;
+    onPlaybackStarted?.();
     triedRoadsRef.current.add(roadIndex);
     setSniffing(true);
     setStreamInfo(null);
@@ -836,6 +840,12 @@ export default function PlayerDetailView({
             )}
           </div>
         </div>
+
+        <CrossMediaBar
+          title={detail?.title || animeItem.title}
+          currentDomain="video"
+          onJump={onJumpCrossMedia}
+        />
       </div>
     </div>
   );

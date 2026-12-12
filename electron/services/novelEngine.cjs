@@ -1,0 +1,608 @@
+const zlib = require('zlib');
+const { JSDOM } = require('jsdom');
+
+const DEFAULT_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+const DEFAULT_NOVEL_SOURCES = [
+  {
+    id: 'quanben',
+    name: '全本小说网',
+    tag: '网文 · 纯净直连',
+    baseURL: 'https://www.quanben.io',
+    category: 'novel',
+    mode: 'quanben',
+    enabled: true,
+    priority: 1,
+  },
+  {
+    id: 'biqugetv',
+    name: '笔趣阁精选',
+    tag: '热门 · 全本',
+    baseURL: 'https://www.biquge.tv',
+    category: 'novel',
+    mode: 'biquge-gbk',
+    enabled: true,
+    priority: 2,
+  },
+  {
+    id: 'linovelib',
+    name: '哔哩轻小说',
+    tag: '轻小说 · 日轻',
+    baseURL: 'https://www.linovelib.com',
+    category: 'novel',
+    mode: 'linovelib',
+    enabled: true,
+    priority: 3,
+  },
+];
+
+async function fetchHtml(url, { charset = 'utf-8', headers = {}, timeoutMs = 10000 } = {}) {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
+  try {
+    const resp = await fetch(url, {
+      headers: { 'User-Agent': DEFAULT_UA, ...headers },
+      redirect: 'follow',
+      signal: ac.signal,
+    });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const ab = await resp.arrayBuffer();
+    const decoder = new TextDecoder(charset);
+    return decoder.decode(ab);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function resolveUrl(raw, base) {
+  if (!raw) return '';
+  try {
+    return new URL(raw, base).toString();
+  } catch {
+    return raw;
+  }
+}
+
+function sanitizeChapterText(rawText = '', extraRegexes = []) {
+  let txt = String(rawText || '')
+    .replace(/\u00a0/g, ' ')
+    .replace(/\r/g, '')
+    .replace(/请记住本站域名[:：]?[^\n]*/g, '')
+    .replace(/天才一秒记住[^\n]*/g, '')
+    .replace(/手机用户请浏览[^\n]*/g, '')
+    .replace(/最新章节请访问[^\n]*/g, '')
+    .replace(/本章未完[^\n]*/g, '')
+    .replace(/https?:\/\/[^\s\u4e00-\u9fa5]+/gi, '');
+
+  for (const pat of extraRegexes) {
+    try {
+      const re = new RegExp(pat, 'gi');
+      txt = txt.replace(re, '');
+    } catch {
+      // ignore bad rule regex
+    }
+  }
+
+  return txt
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .join('\n\n');
+}
+
+// Lightweight Legado BookSource rule evaluator
+function evalLegadoRule(rootEl, ruleStr, baseUrl = '') {
+  if (!ruleStr || !rootEl) return '';
+  const [rawChain, regexPart] = String(ruleStr).split('##');
+  const segments = rawChain.split('@');
+  let cur = [rootEl];
+
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i].trim();
+    if (!seg) continue;
+
+    if (i === segments.length - 1 && ['text', 'html', 'href', 'src', 'ownText'].includes(seg)) {
+      const el = cur[0];
+      if (!el) return '';
+      let val = '';
+      if (seg === 'text' || seg === 'ownText') val = el.textContent || '';
+      else if (seg === 'html') val = el.innerHTML || '';
+      else if (seg === 'href') val = resolveUrl(el.getAttribute('href') || '', baseUrl);
+      else if (seg === 'src') val = resolveUrl(el.getAttribute('src') || el.getAttribute('data-src') || '', baseUrl);
+      if (regexPart) {
+        try {
+          val = val.replace(new RegExp(regexPart, 'gi'), '');
+        } catch {}
+      }
+      return val.trim();
+    }
+
+    // Legado shortcuts: class.x.0 / id.x / tag.a.0 or standard CSS selector
+    let css = seg;
+    let pickIdx = null;
+    if (/^(class|tag|id)\./i.test(seg)) {
+      const parts = seg.split('.');
+      const kind = parts[0].toLowerCase();
+      const name = parts[1];
+      if (parts[2] !== undefined && /^\d+$/.test(parts[2])) pickIdx = Number(parts[2]);
+      css = kind === 'class' ? `.${name}` : kind === 'id' ? `#${name}` : name;
+    }
+
+    const next = [];
+    for (const node of cur) {
+      const matched = Array.from(node.querySelectorAll(css));
+      if (pickIdx !== null) {
+        if (matched[pickIdx]) next.push(matched[pickIdx]);
+      } else {
+        next.push(...matched);
+      }
+    }
+    cur = next;
+    if (cur.length === 0) return '';
+  }
+
+  return (cur[0]?.textContent || '').trim();
+}
+
+function evalLegadoList(doc, ruleStr) {
+  if (!ruleStr) return [];
+  let css = ruleStr.trim();
+  if (/^(class|tag|id)\./i.test(css)) {
+    const parts = css.split('.');
+    const kind = parts[0].toLowerCase();
+    const name = parts[1];
+    css = kind === 'class' ? `.${name}` : kind === 'id' ? `#${name}` : name;
+  }
+  return Array.from(doc.querySelectorAll(css));
+}
+
+async function searchSingleNovelSource(source, keyword, streamProxy) {
+  const kw = String(keyword || '').trim();
+  if (!kw) return { sourceId: source.id, sourceName: source.name, items: [] };
+
+  try {
+    if (source.mode === 'quanben') {
+      const html = await fetchHtml(
+        `${source.baseURL}/index.php?c=book&a=search&keywords=${encodeURIComponent(kw)}`,
+        { headers: { Referer: `${source.baseURL}/` } }
+      );
+      const doc = new JSDOM(html, { url: source.baseURL }).window.document;
+      const items = [];
+      const seen = new Set();
+      for (const a of doc.querySelectorAll('a[href*="/n/"]')) {
+        if (!a.href || seen.has(a.href)) continue;
+        const m = a.href.match(/\/n\/([^/]+)\/?$/);
+        if (!m) continue;
+        seen.add(a.href);
+        const title = (a.textContent || '').trim();
+        if (!title) continue;
+        const card = a.closest('div, li, tr');
+        const img = card?.querySelector('img')?.src || '';
+        const author = (card?.querySelector('.author, span')?.textContent || '').trim();
+        items.push({
+          title,
+          author,
+          cover: img && streamProxy ? streamProxy.buildImageProxyUrl(resolveUrl(img, source.baseURL), source.baseURL) : img,
+          detailUrl: a.href,
+          remarks: author || '全本小说网',
+          sourceId: source.id,
+          sourceName: source.name,
+          category: 'novel',
+        });
+      }
+      return { sourceId: source.id, sourceName: source.name, items: items.slice(0, 24) };
+    }
+
+    if (source.mode === 'biquge-gbk') {
+      const html = await fetchHtml(
+        `${source.baseURL}/modules/article/search.php?searchkey=${encodeURIComponent(kw)}`,
+        { charset: 'gbk', headers: { Referer: `${source.baseURL}/` } }
+      );
+      const doc = new JSDOM(html, { url: source.baseURL }).window.document;
+      const items = [];
+      for (const tr of doc.querySelectorAll('table tr, .grid tr, .item')) {
+        const a = tr.querySelector('td a, dl dt a, a[href*="/book/"]');
+        if (!a?.href) continue;
+        const title = (a.textContent || '').trim();
+        if (!title) continue;
+        const tds = tr.querySelectorAll('td');
+        const author = (tds[2]?.textContent || tr.querySelector('.btm')?.textContent || '').trim();
+        items.push({
+          title,
+          author,
+          cover: '',
+          detailUrl: a.href,
+          remarks: author || '笔趣阁',
+          sourceId: source.id,
+          sourceName: source.name,
+          category: 'novel',
+        });
+      }
+      return { sourceId: source.id, sourceName: source.name, items: items.slice(0, 24) };
+    }
+
+    if (source.mode === 'linovelib') {
+      const html = await fetchHtml(`${source.baseURL}/`, { headers: { Referer: `${source.baseURL}/` } });
+      const doc = new JSDOM(html, { url: source.baseURL }).window.document;
+      const items = [];
+      const seen = new Set();
+      const kwLower = kw.toLowerCase();
+      for (const el of doc.querySelectorAll('a[href*="/novel/"]')) {
+        if (!el.href || seen.has(el.href) || !/\/novel\/\d+\.html$/i.test(el.href)) continue;
+        const title = (el.getAttribute('title') || el.querySelector('img')?.getAttribute('alt') || el.textContent || '').trim();
+        if (!title || !title.toLowerCase().includes(kwLower)) continue;
+        seen.add(el.href);
+        const img = el.querySelector('img')?.getAttribute('data-original') || el.querySelector('img')?.src || '';
+        items.push({
+          title,
+          author: '',
+          cover: img && streamProxy ? streamProxy.buildImageProxyUrl(resolveUrl(img, source.baseURL), source.baseURL) : '',
+          detailUrl: el.href,
+          remarks: '哔哩轻小说',
+          sourceId: source.id,
+          sourceName: source.name,
+          category: 'novel',
+        });
+      }
+      return { sourceId: source.id, sourceName: source.name, items: items.slice(0, 20) };
+    }
+
+    if (source.mode === 'legado' && source.legado) {
+      const leg = source.legado;
+      const searchUrl = String(leg.searchUrl || '').replace(/\{\{key\}\}|@keyword/gi, encodeURIComponent(kw));
+      const fullSearchUrl = resolveUrl(searchUrl, leg.bookSourceUrl || source.baseURL);
+      const html = await fetchHtml(fullSearchUrl, { headers: { Referer: source.baseURL } });
+      const doc = new JSDOM(html, { url: fullSearchUrl }).window.document;
+      const rows = evalLegadoList(doc, leg.ruleSearch?.bookList);
+      const items = [];
+      for (const row of rows) {
+        const title = evalLegadoRule(row, leg.ruleSearch?.name, fullSearchUrl);
+        const bookUrl = evalLegadoRule(row, leg.ruleSearch?.bookUrl, fullSearchUrl);
+        const author = evalLegadoRule(row, leg.ruleSearch?.author, fullSearchUrl);
+        const cover = evalLegadoRule(row, leg.ruleSearch?.coverUrl, fullSearchUrl);
+        const intro = evalLegadoRule(row, leg.ruleSearch?.intro, fullSearchUrl);
+        if (!title || !bookUrl) continue;
+        items.push({
+          title,
+          author,
+          cover: cover && streamProxy ? streamProxy.buildImageProxyUrl(cover, source.baseURL) : cover,
+          detailUrl: bookUrl,
+          remarks: author || source.name,
+          sourceId: source.id,
+          sourceName: source.name,
+          category: source.category || 'novel',
+        });
+      }
+      return { sourceId: source.id, sourceName: source.name, items: items.slice(0, 24) };
+    }
+
+    return { sourceId: source.id, sourceName: source.name, items: [] };
+  } catch (err) {
+    return { sourceId: source.id, sourceName: source.name, items: [], error: err.message };
+  }
+}
+
+async function searchNovelsAll(sources, keyword, { streamProxy } = {}) {
+  const list = (sources || DEFAULT_NOVEL_SOURCES).filter(
+    (s) => s.enabled !== false && s.category !== 'nsfw'
+  );
+  return Promise.all(list.map((s) => searchSingleNovelSource(s, keyword, streamProxy)));
+}
+
+async function fetchNovelDiscover(streamProxy) {
+  const items = [];
+  try {
+    const html = await fetchHtml('https://www.quanben.io/', { headers: { Referer: 'https://www.quanben.io/' } });
+    const doc = new JSDOM(html, { url: 'https://www.quanben.io/' }).window.document;
+    const seen = new Set();
+    for (const a of doc.querySelectorAll('a[href*="/n/"]')) {
+      if (!a.href || seen.has(a.href)) continue;
+      if (!/\/n\/[^/]+\/?$/.test(a.href)) continue;
+      const title = (a.textContent || '').trim();
+      if (!title || title.length < 2) continue;
+      seen.add(a.href);
+      const card = a.closest('.list2, li, div');
+      const img = card?.querySelector('img')?.src || '';
+      items.push({
+        title,
+        cover: img && streamProxy ? streamProxy.buildImageProxyUrl(resolveUrl(img, 'https://www.quanben.io/'), 'https://www.quanben.io/') : '',
+        detailUrl: a.href,
+        remarks: '全本精选',
+        sourceId: 'quanben',
+        sourceName: '全本小说网',
+        category: 'novel',
+      });
+    }
+  } catch {
+    // ignore
+  }
+  return { items: items.slice(0, 18) };
+}
+
+async function fetchNovelDetails(source, novelItem, streamProxy) {
+  const mode = source.mode || source.id;
+  if (mode === 'quanben') {
+    const baseBookUrl = novelItem.detailUrl.replace(/\/$/, '');
+    const listUrl = `${baseBookUrl}/list.html`;
+    const [infoHtml, listHtml] = await Promise.all([
+      fetchHtml(`${baseBookUrl}/`, { headers: { Referer: 'https://www.quanben.io/' } }).catch(() => ''),
+      fetchHtml(listUrl, { headers: { Referer: `${baseBookUrl}/` } }),
+    ]);
+
+    let intro = '';
+    let cover = novelItem.cover || '';
+    if (infoHtml) {
+      const idoc = new JSDOM(infoHtml, { url: baseBookUrl }).window.document;
+      intro = (idoc.querySelector('.description, .intro, p')?.textContent || '').trim();
+      const img = idoc.querySelector('.list2 img, img')?.src || '';
+      if (!cover && img) {
+        cover = streamProxy ? streamProxy.buildImageProxyUrl(resolveUrl(img, baseBookUrl), baseBookUrl) : img;
+      }
+    }
+
+    const ldoc = new JSDOM(listHtml, { url: listUrl }).window.document;
+    const chapters = [];
+    const seen = new Set();
+    for (const a of ldoc.querySelectorAll('a[href$=".html"]')) {
+      if (!a.href || !/\/\d+\.html$/.test(a.href) || seen.has(a.href)) continue;
+      seen.add(a.href);
+      chapters.push({ name: (a.textContent || '').trim() || `第${chapters.length + 1}章`, url: a.href });
+    }
+    return { title: novelItem.title, author: novelItem.author || '', cover, description: intro, chapters };
+  }
+
+  if (mode === 'biquge-gbk') {
+    const html = await fetchHtml(novelItem.detailUrl, { charset: 'gbk', headers: { Referer: source.baseURL } });
+    const doc = new JSDOM(html, { url: novelItem.detailUrl }).window.document;
+    const intro = (doc.querySelector('#intro')?.textContent || '').trim();
+    const chapters = [];
+    for (const a of doc.querySelectorAll('#list dd a')) {
+      if (!a.href) continue;
+      chapters.push({ name: (a.textContent || '').trim(), url: a.href });
+    }
+    return { title: novelItem.title, author: novelItem.author || '', cover: novelItem.cover, description: intro, chapters };
+  }
+
+  if (mode === 'linovelib') {
+    const catalogUrl = novelItem.detailUrl.replace(/\.html$/i, '/catalog');
+    const html = await fetchHtml(catalogUrl, { headers: { Referer: source.baseURL } });
+    const doc = new JSDOM(html, { url: catalogUrl }).window.document;
+    const chapters = [];
+    for (const a of doc.querySelectorAll('a[href*=".html"]')) {
+      if (!a.href || !/\/novel\/\d+\/\d+\.html$/i.test(a.href)) continue;
+      chapters.push({ name: (a.textContent || '').trim(), url: a.href });
+    }
+    return { title: novelItem.title, author: novelItem.author || '', cover: novelItem.cover, description: '', chapters };
+  }
+
+  if (mode === 'legado' && source.legado) {
+    const leg = source.legado;
+    const html = await fetchHtml(novelItem.detailUrl, { headers: { Referer: source.baseURL } });
+    const doc = new JSDOM(html, { url: novelItem.detailUrl }).window.document;
+    const tocUrl = leg.ruleBookInfo?.tocUrl
+      ? resolveUrl(evalLegadoRule(doc.documentElement, leg.ruleBookInfo.tocUrl, novelItem.detailUrl), novelItem.detailUrl)
+      : novelItem.detailUrl;
+    const tocHtml = tocUrl === novelItem.detailUrl ? html : await fetchHtml(tocUrl, { headers: { Referer: novelItem.detailUrl } });
+    const tdoc = new JSDOM(tocHtml, { url: tocUrl }).window.document;
+    const rows = evalLegadoList(tdoc, leg.ruleToc?.chapterList);
+    const chapters = rows
+      .map((r) => ({
+        name: evalLegadoRule(r, leg.ruleToc?.chapterName, tocUrl),
+        url: evalLegadoRule(r, leg.ruleToc?.chapterUrl, tocUrl),
+      }))
+      .filter((c) => c.name && c.url);
+    return { title: novelItem.title, author: novelItem.author || '', cover: novelItem.cover, description: '', chapters };
+  }
+
+  return { title: novelItem.title, author: '', cover: novelItem.cover, description: '', chapters: [] };
+}
+
+async function fetchNovelChapterContent(source, chapter) {
+  const mode = source.mode || source.id;
+  if (mode === 'quanben') {
+    const html = await fetchHtml(chapter.url, { headers: { Referer: 'https://www.quanben.io/' } });
+    const doc = new JSDOM(html, { url: chapter.url }).window.document;
+    const box = doc.querySelector('#content, .content, article');
+    if (box) {
+      box.querySelectorAll('script, style, ins, .ads').forEach((el) => el.remove());
+      box.innerHTML = box.innerHTML.replace(/<br\s*\/?>/gi, '\n').replace(/<\/p>/gi, '\n');
+    }
+    const text = sanitizeChapterText(box?.textContent || '');
+    return { ok: Boolean(text), title: chapter.name, text };
+  }
+
+  if (mode === 'biquge-gbk') {
+    const html = await fetchHtml(chapter.url, { charset: 'gbk', headers: { Referer: source.baseURL } });
+    const doc = new JSDOM(html, { url: chapter.url }).window.document;
+    const box = doc.querySelector('#content');
+    if (box) box.innerHTML = box.innerHTML.replace(/<br\s*\/?>/gi, '\n').replace(/<\/p>/gi, '\n');
+    const text = sanitizeChapterText(box?.textContent || '');
+    return { ok: Boolean(text), title: chapter.name, text };
+  }
+
+  if (mode === 'linovelib') {
+    const html = await fetchHtml(chapter.url, { headers: { Referer: source.baseURL } });
+    const doc = new JSDOM(html, { url: chapter.url }).window.document;
+    const box = doc.querySelector('#TextContent, .TextContent, #acontent');
+    if (box) {
+      box.querySelectorAll('script, style').forEach((el) => el.remove());
+      box.innerHTML = box.innerHTML.replace(/<br\s*\/?>/gi, '\n').replace(/<\/p>/gi, '\n');
+    }
+    const text = sanitizeChapterText(box?.textContent || '');
+    return { ok: Boolean(text), title: chapter.name, text };
+  }
+
+  if (mode === 'legado' && source.legado) {
+    const html = await fetchHtml(chapter.url, { headers: { Referer: source.baseURL } });
+    const doc = new JSDOM(html, { url: chapter.url }).window.document;
+    const raw = evalLegadoRule(doc.documentElement, source.legado.ruleContent?.content || '#content@html', chapter.url);
+    const cleanedHtml = raw.replace(/<br\s*\/?>/gi, '\n').replace(/<\/p>/gi, '\n').replace(/<[^>]+>/g, '');
+    const text = sanitizeChapterText(cleanedHtml);
+    return { ok: Boolean(text), title: chapter.name, text };
+  }
+
+  return { ok: false, title: chapter.name, text: '' };
+}
+
+function parseLegadoBookSources(rawJson) {
+  const parsed = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
+  const arr = Array.isArray(parsed) ? parsed : [parsed];
+  return arr
+    .filter((b) => b && b.bookSourceName && b.bookSourceUrl && b.searchUrl)
+    .map((b, idx) => ({
+      id: `legado-${Buffer.from(b.bookSourceUrl).toString('hex').slice(0, 10)}-${idx}`,
+      name: b.bookSourceName,
+      tag: 'Legado 书源',
+      baseURL: b.bookSourceUrl,
+      category: 'novel',
+      mode: 'legado',
+      enabled: b.enabled !== false,
+      priority: 30 + idx,
+      legado: b,
+    }));
+}
+
+// Pure-Node minimal PKZIP builder for valid standard .epub files (Store mode for zero dependencies)
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) {
+    c ^= buf[i];
+    for (let k = 0; k < 8; k += 1) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function buildZipBuffer(entries) {
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+
+  for (const { name, data, storeOnly = false } of entries) {
+    const raw = Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8');
+    const nameBuf = Buffer.from(name, 'utf8');
+    const crc = crc32(raw);
+    const compressed = storeOnly ? raw : zlib.deflateRawSync(raw);
+    const method = storeOnly ? 0 : 8;
+
+    const local = Buffer.alloc(30 + nameBuf.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0, 6);
+    local.writeUInt16LE(method, 8);
+    local.writeUInt16LE(0, 10);
+    local.writeUInt16LE(0, 12);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(compressed.length, 18);
+    local.writeUInt32LE(raw.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    local.writeUInt16LE(0, 28);
+    nameBuf.copy(local, 30);
+
+    const central = Buffer.alloc(46 + nameBuf.length);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0, 8);
+    central.writeUInt16LE(method, 10);
+    central.writeUInt16LE(0, 12);
+    central.writeUInt16LE(0, 14);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(compressed.length, 20);
+    central.writeUInt32LE(raw.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt16LE(0, 30);
+    central.writeUInt16LE(0, 32);
+    central.writeUInt16LE(0, 34);
+    central.writeUInt16LE(0, 36);
+    central.writeUInt32LE(0, 38);
+    central.writeUInt32LE(offset, 42);
+    nameBuf.copy(central, 46);
+
+    locals.push(local, compressed);
+    centrals.push(central);
+    offset += local.length + compressed.length;
+  }
+
+  const centralBuf = Buffer.concat(centrals);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...locals, centralBuf, eocd]);
+}
+
+function escapeHtml(s) {
+  return String(s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function buildEpubBuffer({ title, author = '未知作者', chapters = [] }) {
+  const uid = `urn:uuid:${Date.now()}`;
+  const entries = [
+    { name: 'mimetype', data: 'application/epub+zip', storeOnly: true },
+    {
+      name: 'META-INF/container.xml',
+      data: `<?xml version="1.0" encoding="UTF-8"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`,
+    },
+  ];
+
+  const manifestItems = [`<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>`];
+  const spineItems = [];
+  const navPoints = [];
+
+  chapters.forEach((ch, idx) => {
+    const id = `ch${idx + 1}`;
+    const fname = `${id}.xhtml`;
+    manifestItems.push(`<item id="${id}" href="${fname}" media-type="application/xhtml+xml"/>`);
+    spineItems.push(`<itemref idref="${id}"/>`);
+    navPoints.push(
+      `<navPoint id="nav-${idx + 1}" playOrder="${idx + 1}"><navLabel><text>${escapeHtml(ch.title)}</text></navLabel><content src="${fname}"/></navPoint>`
+    );
+
+    const paragraphs = String(ch.text || '')
+      .split(/\n+/)
+      .map((p) => p.trim())
+      .filter(Boolean)
+      .map((p) => `<p>${escapeHtml(p)}</p>`)
+      .join('\n');
+
+    entries.push({
+      name: `OEBPS/${fname}`,
+      data: `<?xml version="1.0" encoding="utf-8"?><!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml" xml:lang="zh-CN"><head><meta charset="utf-8"/><title>${escapeHtml(ch.title)}</title><style>body{line-height:1.8;padding:1em;}p{text-indent:2em;margin:0.6em 0;}</style></head><body><h2>${escapeHtml(ch.title)}</h2>${paragraphs}</body></html>`,
+    });
+  });
+
+  entries.push({
+    name: 'OEBPS/toc.ncx',
+    data: `<?xml version="1.0" encoding="UTF-8"?><ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><head><meta name="dtb:uid" content="${uid}"/></head><docTitle><text>${escapeHtml(title)}</text></docTitle><navMap>${navPoints.join('')}</navMap></ncx>`,
+  });
+
+  entries.push({
+    name: 'OEBPS/content.opf',
+    data: `<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" unique-identifier="BookId" version="2.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>${escapeHtml(title)}</dc:title><dc:creator>${escapeHtml(author)}</dc:creator><dc:language>zh-CN</dc:language><dc:identifier id="BookId">${uid}</dc:identifier></metadata><manifest>${manifestItems.join('')}</manifest><spine toc="ncx">${spineItems.join('')}</spine></package>`,
+  });
+
+  return buildZipBuffer(entries);
+}
+
+module.exports = {
+  DEFAULT_NOVEL_SOURCES,
+  searchNovelsAll,
+  fetchNovelDiscover,
+  fetchNovelDetails,
+  fetchNovelChapterContent,
+  parseLegadoBookSources,
+  buildZipBuffer,
+  buildEpubBuffer,
+};

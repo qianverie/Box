@@ -10,6 +10,8 @@ class StreamProxyServer {
     this.server = null;
     this.port = 0;
     this.shouldFilterM3u8Ads = options.shouldFilterM3u8Ads || (() => true);
+    this.imageCache = new Map();
+    this.maxImageCacheEntries = 180;
   }
 
   async start() {
@@ -56,6 +58,109 @@ class StreamProxyServer {
     return `http://127.0.0.1:${this.port}/proxy?${params.toString()}`;
   }
 
+  buildImageProxyUrl(targetUrl, referer = '', ua = '') {
+    if (!this.port || !targetUrl) return targetUrl;
+    if (targetUrl.startsWith('data:') || targetUrl.startsWith(`http://127.0.0.1:${this.port}`)) {
+      return targetUrl;
+    }
+    const params = new URLSearchParams();
+    params.set('url', targetUrl);
+    if (referer) params.set('referer', referer);
+    if (ua) params.set('ua', ua);
+    return `http://127.0.0.1:${this.port}/proxy-image?${params.toString()}`;
+  }
+
+  buildAudioProxyUrl(targetUrl, referer = '', ua = '') {
+    if (!this.port || !targetUrl) return targetUrl;
+    const params = new URLSearchParams();
+    params.set('url', targetUrl);
+    if (referer) params.set('referer', referer);
+    if (ua) params.set('ua', ua);
+    return `http://127.0.0.1:${this.port}/proxy-audio?${params.toString()}`;
+  }
+
+  async _handleImageProxy(req, res, reqUrl) {
+    const target = reqUrl.searchParams.get('url');
+    const referer = reqUrl.searchParams.get('referer') || '';
+    const ua = reqUrl.searchParams.get('ua') || DEFAULT_UA;
+    if (!target || !/^https?:\/\//i.test(target)) {
+      res.writeHead(400, { 'Access-Control-Allow-Origin': '*' });
+      res.end('Invalid image URL');
+      return;
+    }
+
+    const cacheKey = `${target}::${referer}`;
+    const cached = this.imageCache.get(cacheKey);
+    if (cached) {
+      this.imageCache.delete(cacheKey);
+      this.imageCache.set(cacheKey, cached);
+      res.writeHead(200, {
+        'Content-Type': cached.contentType,
+        'Content-Length': cached.buf.length,
+        'Access-Control-Allow-Origin': '*',
+        'Cache-Control': 'public, max-age=86400',
+      });
+      res.end(cached.buf);
+      return;
+    }
+
+    let refUrl = referer;
+    if (!refUrl) {
+      try {
+        refUrl = new URL(target).origin + '/';
+      } catch {
+        refUrl = '';
+      }
+    }
+
+    const headers = {
+      'User-Agent': ua,
+      Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+    };
+    if (refUrl) {
+      headers.Referer = refUrl;
+      try {
+        headers.Origin = new URL(refUrl).origin;
+      } catch {
+        // ignore
+      }
+    }
+
+    const controller = new AbortController();
+    req.on('close', () => controller.abort());
+
+    const upstream = await fetch(target, {
+      headers,
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+    if (!upstream.ok) {
+      res.writeHead(upstream.status, { 'Access-Control-Allow-Origin': '*' });
+      res.end(`Image HTTP ${upstream.status}`);
+      return;
+    }
+
+    const ab = await upstream.arrayBuffer();
+    const buf = Buffer.from(ab);
+    const contentType = upstream.headers.get('content-type') || 'image/jpeg';
+
+    if (buf.length > 0 && buf.length <= 6 * 1024 * 1024) {
+      if (this.imageCache.size >= this.maxImageCacheEntries) {
+        const oldestKey = this.imageCache.keys().next().value;
+        this.imageCache.delete(oldestKey);
+      }
+      this.imageCache.set(cacheKey, { buf, contentType });
+    }
+
+    res.writeHead(200, {
+      'Content-Type': contentType,
+      'Content-Length': buf.length,
+      'Access-Control-Allow-Origin': '*',
+      'Cache-Control': 'public, max-age=86400',
+    });
+    res.end(buf);
+  }
+
   async _handleRequest(req, res) {
     if (req.method === 'OPTIONS') {
       res.writeHead(204, {
@@ -68,7 +173,10 @@ class StreamProxyServer {
     }
 
     const reqUrl = new URL(req.url, `http://127.0.0.1:${this.port}`);
-    if (reqUrl.pathname !== '/proxy') {
+    if (reqUrl.pathname === '/proxy-image') {
+      return this._handleImageProxy(req, res, reqUrl);
+    }
+    if (reqUrl.pathname !== '/proxy' && reqUrl.pathname !== '/proxy-audio') {
       res.writeHead(404, { 'Access-Control-Allow-Origin': '*' });
       res.end('Not found');
       return;

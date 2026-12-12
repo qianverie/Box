@@ -24,8 +24,8 @@ function formatTime(sec) {
 }
 
 export default function LibraryView({
-  favorites,
-  history,
+  favorites: rawFavorites,
+  history: rawHistory,
   checkingUpdates,
   updateSummary,
   onCheckUpdates,
@@ -36,6 +36,15 @@ export default function LibraryView({
   onClearHistory,
 }) {
   const [tab, setTab] = useState('history');
+
+  const favorites = useMemo(
+    () => (rawFavorites || []).filter((f) => !f.mediaType || f.mediaType === 'video'),
+    [rawFavorites]
+  );
+  const history = useMemo(
+    () => (rawHistory || []).filter((h) => !h.mediaType || h.mediaType === 'video'),
+    [rawHistory]
+  );
 
   const filteredFavorites = useMemo(() => {
     if (tab === 'all') return favorites;

@@ -44,6 +44,9 @@ contextBridge.exposeInMainWorld('animeBox', {
   downloads: {
     list: () => ipcRenderer.invoke('downloads:list'),
     start: (payload) => ipcRenderer.invoke('downloads:start', payload),
+    comicChapter: (payload) => ipcRenderer.invoke('downloads:comicChapter', payload),
+    novelExport: (payload) => ipcRenderer.invoke('downloads:novelExport', payload),
+    musicTrack: (payload) => ipcRenderer.invoke('downloads:musicTrack', payload),
     cancel: (id) => ipcRenderer.invoke('downloads:cancel', id),
     remove: (id, deleteFile = false) => ipcRenderer.invoke('downloads:remove', { id, deleteFile }),
     showInFolder: (filePath) => ipcRenderer.invoke('downloads:showInFolder', filePath),
@@ -86,9 +89,67 @@ contextBridge.exposeInMainWorld('animeBox', {
       ipcRenderer.on('app:hiddenToTray', handler);
       return () => ipcRenderer.removeListener('app:hiddenToTray', handler);
     },
+    onBossHide: (cb) => {
+      const handler = () => cb();
+      ipcRenderer.on('app:bossHide', handler);
+      return () => ipcRenderer.removeListener('app:bossHide', handler);
+    },
+    onAudioAction: (cb) => {
+      const handler = (_, action) => cb(action);
+      ipcRenderer.on('app:audioAction', handler);
+      return () => ipcRenderer.removeListener('app:audioAction', handler);
+    },
   },
   browser: {
     openSiteWindow: (url, title) => ipcRenderer.invoke('app:openSiteWindow', { url, title }),
     openExternal: (url) => ipcRenderer.invoke('app:openExternal', url),
+    bossHide: () => ipcRenderer.invoke('app:bossHide'),
+  },
+  proxy: {
+    imageUrl: (url, referer = '') => ipcRenderer.invoke('proxy:imageUrl', { url, referer }),
+    audioUrl: (url, referer = '') => ipcRenderer.invoke('proxy:audioUrl', { url, referer }),
+  },
+  audio: {
+    syncState: (state) => ipcRenderer.invoke('audio:syncState', state),
+  },
+  comic: {
+    sourcesList: () => ipcRenderer.invoke('comic:sourcesList'),
+    sourcesSave: (list) => ipcRenderer.invoke('comic:sourcesSave', list),
+    discover: () => ipcRenderer.invoke('comic:discover'),
+    searchAll: (keyword, scope = 'all') => ipcRenderer.invoke('comic:searchAll', { keyword, scope }),
+    details: (sourceId, comicItem) => ipcRenderer.invoke('comic:details', { sourceId, comicItem }),
+    pages: (sourceId, chapter) => ipcRenderer.invoke('comic:pages', { sourceId, chapter }),
+  },
+  novel: {
+    sourcesList: () => ipcRenderer.invoke('novel:sourcesList'),
+    sourcesSave: (list) => ipcRenderer.invoke('novel:sourcesSave', list),
+    importLegado: (rawJson) => ipcRenderer.invoke('novel:importLegado', rawJson),
+    discover: () => ipcRenderer.invoke('novel:discover'),
+    searchAll: (keyword, scope = 'all') => ipcRenderer.invoke('novel:searchAll', { keyword, scope }),
+    details: (sourceId, novelItem) => ipcRenderer.invoke('novel:details', { sourceId, novelItem }),
+    chapterContent: (sourceId, chapter) => ipcRenderer.invoke('novel:chapterContent', { sourceId, chapter }),
+  },
+  tts: {
+    voices: () => ipcRenderer.invoke('tts:voices'),
+    synthesize: (payload) => ipcRenderer.invoke('tts:synthesize', payload),
+  },
+  music: {
+    sourcesList: () => ipcRenderer.invoke('music:sourcesList'),
+    sourcesSave: (list) => ipcRenderer.invoke('music:sourcesSave', list),
+    discover: () => ipcRenderer.invoke('music:discover'),
+    searchAll: (keyword) => ipcRenderer.invoke('music:searchAll', keyword),
+    resolveTrack: (track) => ipcRenderer.invoke('music:resolveTrack', track),
+    playlistsList: () => ipcRenderer.invoke('music:playlistsList'),
+    playlistsSave: (lists) => ipcRenderer.invoke('music:playlistsSave', lists),
+  },
+  platforms: {
+    list: () => ipcRenderer.invoke('platforms:list'),
+    save: (list) => ipcRenderer.invoke('platforms:save', list),
+  },
+  iptv: {
+    subsList: () => ipcRenderer.invoke('iptv:subsList'),
+    subsSave: (list) => ipcRenderer.invoke('iptv:subsSave', list),
+    channels: () => ipcRenderer.invoke('iptv:channels'),
+    importFile: () => ipcRenderer.invoke('iptv:importFile'),
   },
 });

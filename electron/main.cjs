@@ -1,6 +1,6 @@
 const path = require('path');
 const fs = require('fs');
-const { app, BrowserWindow, ipcMain, session, shell, dialog, Tray, Menu, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, session, shell, dialog, Tray, Menu, nativeImage, globalShortcut } = require('electron');
 const { AppStore } = require('./services/store.cjs');
 const {
   attachAdBlocker,
@@ -24,6 +24,32 @@ const { fetchDiscoverFeeds, fetchIndexCatalog } = require('./services/discoverFe
 const { checkFavoritesUpdates } = require('./services/updater.cjs');
 const { DownloadManager } = require('./services/downloader.cjs');
 const { pickBestPlayableSource } = require('./services/bestSource.cjs');
+const {
+  DEFAULT_COMIC_SOURCES,
+  searchComicsAll,
+  fetchComicDiscover,
+  fetchComicDetails,
+  fetchComicPages,
+} = require('./services/comicEngine.cjs');
+const {
+  DEFAULT_NOVEL_SOURCES,
+  searchNovelsAll,
+  fetchNovelDiscover,
+  fetchNovelDetails,
+  fetchNovelChapterContent,
+  parseLegadoBookSources,
+} = require('./services/novelEngine.cjs');
+const { TTS_VOICES, synthesizeTts } = require('./services/ttsEngine.cjs');
+const {
+  DEFAULT_MUSIC_SOURCES,
+  searchMusicAll,
+  resolveMusicTrack,
+  fetchMusicDiscover,
+} = require('./services/musicEngine.cjs');
+const {
+  DEFAULT_IPTV_SUBSCRIPTIONS,
+  loadIptvChannels,
+} = require('./services/iptvEngine.cjs');
 
 let mainWindow = null;
 let tray = null;
@@ -31,6 +57,7 @@ let isQuitting = false;
 let store = null;
 let streamProxy = null;
 let downloadManager = null;
+let audioStatus = { hasTrack: false, playing: false, title: '', artist: '' };
 
 const isSmokeTest = process.argv.includes('--smoke-test');
 const hasInstanceLock = isSmokeTest ? true : app.requestSingleInstanceLock();
@@ -76,18 +103,44 @@ function showMainWindow(targetPage = null) {
   }
 }
 
+function sendAudioAction(action) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('app:audioAction', action);
+  }
+}
+
 function refreshTrayMenu() {
   if (!tray) return;
   const minToTray = store?.getSettings()?.minimizeToTray !== false;
+  const audioSection = audioStatus.hasTrack
+    ? [
+        {
+          label: `♪ ${audioStatus.title || '未知曲目'}${audioStatus.artist ? ` - ${audioStatus.artist}` : ''}`,
+          enabled: false,
+        },
+        {
+          label: audioStatus.playing ? '⏸ 暂停音乐' : '▶ 继续播放',
+          click: () => sendAudioAction('toggle'),
+        },
+        { label: '⏮ 上一曲', click: () => sendAudioAction('prev') },
+        { label: '⏭ 下一曲', click: () => sendAudioAction('next') },
+        { type: 'separator' },
+      ]
+    : [];
+
   const menu = Menu.buildFromTemplate([
     { label: '显示主界面', click: () => showMainWindow() },
     { type: 'separator' },
+    ...audioSection,
     { label: '发现推荐', click: () => showMainWindow('discover') },
     { label: '片库索引', click: () => showMainWindow('index') },
-    { label: '每周新番', click: () => showMainWindow('schedule') },
-    { label: '追番与历史', click: () => showMainWindow('library') },
+    { label: '追番 / 书架', click: () => showMainWindow('library') },
     { label: '离线缓存', click: () => showMainWindow('downloads') },
     { type: 'separator' },
+    {
+      label: '一键隐身老板键 (Ctrl+Shift+H)',
+      click: () => triggerBossKey(),
+    },
     {
       label: '关闭窗口时最小化到托盘',
       type: 'checkbox',
@@ -110,6 +163,37 @@ function refreshTrayMenu() {
     },
   ]);
   tray.setContextMenu(menu);
+}
+
+function triggerBossKey() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isVisible()) {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed() && win.isVisible()) {
+        if (win === mainWindow) {
+          win.hide();
+        } else {
+          win.close();
+        }
+      }
+    }
+    mainWindow.webContents.send('app:bossHide');
+  } else {
+    showMainWindow();
+  }
+}
+
+function registerBossShortcut() {
+  if (isSmokeTest) return;
+  try {
+    globalShortcut.unregisterAll();
+    const cfg = store?.getSettings();
+    if (cfg?.bossKeyEnabled === false) return;
+    const key = cfg?.bossKey || 'CommandOrControl+Shift+H';
+    globalShortcut.register(key, () => triggerBossKey());
+  } catch {
+    // ignore invalid shortcut binding
+  }
 }
 
 function createTray() {
@@ -396,7 +480,169 @@ function registerIpc() {
   ipcMain.handle('settings:update', (_, patch) => {
     const next = store.updateSettings(patch);
     if (patch && 'minimizeToTray' in patch) refreshTrayMenu();
+    if (patch && ('bossKeyEnabled' in patch || 'bossKey' in patch)) registerBossShortcut();
     return next;
+  });
+
+  // Proxy helper URLs
+  ipcMain.handle('proxy:imageUrl', (_, { url, referer }) =>
+    streamProxy ? streamProxy.buildImageProxyUrl(url, referer || '') : url
+  );
+  ipcMain.handle('proxy:audioUrl', (_, { url, referer }) =>
+    streamProxy ? streamProxy.buildAudioProxyUrl(url, referer || '') : url
+  );
+
+  // Audio Tray sync
+  ipcMain.handle('audio:syncState', (_, nextState) => {
+    audioStatus = { ...audioStatus, ...(nextState || {}) };
+    if (tray && audioStatus.hasTrack) {
+      tray.setToolTip(`♪ ${audioStatus.title || '播放中'} - 追番盒全能视听`);
+    } else if (tray) {
+      tray.setToolTip('追番盒 · Anime Box');
+    }
+    refreshTrayMenu();
+    return true;
+  });
+
+  // ======================== Comic Domain ========================
+  const getComicSourcesFiltered = () => {
+    const stored = store.getJsonList('comicSources', []);
+    const merged = stored.length ? stored : DEFAULT_COMIC_SOURCES;
+    const defMap = new Map(DEFAULT_COMIC_SOURCES.map((d) => [d.id, d]));
+    const out = merged.map((s) => (defMap.has(s.id) ? { ...defMap.get(s.id), enabled: s.enabled, priority: s.priority } : s));
+    const existingIds = new Set(out.map((s) => s.id));
+    for (const d of DEFAULT_COMIC_SOURCES) {
+      if (!existingIds.has(d.id)) out.push(d);
+    }
+    return out
+      .filter((s) => s.category !== 'nsfw')
+      .sort((a, b) => (a.priority ?? 99) - (b.priority ?? 99));
+  };
+
+  ipcMain.handle('comic:sourcesList', () => getComicSourcesFiltered());
+  ipcMain.handle('comic:sourcesSave', (_, incoming) => {
+    store.saveJsonList('comicSources', (incoming || []).filter((s) => s.category !== 'nsfw'));
+    return getComicSourcesFiltered();
+  });
+  ipcMain.handle('comic:discover', () => fetchComicDiscover({ streamProxy }));
+  ipcMain.handle('comic:searchAll', (_, { keyword }) =>
+    searchComicsAll(getComicSourcesFiltered(), keyword, { streamProxy })
+  );
+  ipcMain.handle('comic:details', (_, { sourceId, comicItem }) => {
+    const src = getComicSourcesFiltered().find((s) => s.id === sourceId) || DEFAULT_COMIC_SOURCES[0];
+    return fetchComicDetails(src, comicItem, streamProxy);
+  });
+  ipcMain.handle('comic:pages', (_, { sourceId, chapter }) => {
+    const src = getComicSourcesFiltered().find((s) => s.id === sourceId) || DEFAULT_COMIC_SOURCES[0];
+    return fetchComicPages(src, chapter, streamProxy);
+  });
+  ipcMain.handle('downloads:comicChapter', (_, { comicTitle, chapter, sourceId, format }) => {
+    const src = getComicSourcesFiltered().find((s) => s.id === sourceId) || DEFAULT_COMIC_SOURCES[0];
+    return downloadManager.enqueueComicChapter({ comicTitle, chapter, source: src, format });
+  });
+
+  // ======================== Novel + TTS Domain ========================
+  const getNovelSourcesFiltered = () => {
+    const stored = store.getJsonList('novelSources', []);
+    const merged = stored.length ? stored : DEFAULT_NOVEL_SOURCES;
+    const existingIds = new Set(merged.map((s) => s.id));
+    const full = [...merged];
+    for (const d of DEFAULT_NOVEL_SOURCES) {
+      if (!existingIds.has(d.id)) full.push(d);
+    }
+    return full
+      .filter((s) => s.category !== 'nsfw')
+      .sort((a, b) => (a.priority ?? 99) - (b.priority ?? 99));
+  };
+
+  ipcMain.handle('novel:sourcesList', () => getNovelSourcesFiltered());
+  ipcMain.handle('novel:sourcesSave', (_, incoming) => {
+    store.saveJsonList('novelSources', (incoming || []).filter((s) => s.category !== 'nsfw'));
+    return getNovelSourcesFiltered();
+  });
+  ipcMain.handle('novel:importLegado', (_, rawJson) => {
+    const imported = parseLegadoBookSources(rawJson);
+    if (!imported.length) throw new Error('未解析出有效 Legado 书源（需包含 bookSourceName、bookSourceUrl、searchUrl）');
+    const cur = store.getJsonList('novelSources', DEFAULT_NOVEL_SOURCES);
+    const byId = new Map(cur.map((s) => [s.id, s]));
+    for (const item of imported) byId.set(item.id, item);
+    store.saveJsonList('novelSources', Array.from(byId.values()));
+    return { importedCount: imported.length, sources: getNovelSourcesFiltered() };
+  });
+  ipcMain.handle('novel:discover', () => fetchNovelDiscover(streamProxy));
+  ipcMain.handle('novel:searchAll', (_, { keyword }) =>
+    searchNovelsAll(getNovelSourcesFiltered(), keyword, { streamProxy })
+  );
+  ipcMain.handle('novel:details', (_, { sourceId, novelItem }) => {
+    const src = getNovelSourcesFiltered().find((s) => s.id === sourceId) || DEFAULT_NOVEL_SOURCES[0];
+    return fetchNovelDetails(src, novelItem, streamProxy);
+  });
+  ipcMain.handle('novel:chapterContent', (_, { sourceId, chapter }) => {
+    const src = getNovelSourcesFiltered().find((s) => s.id === sourceId) || DEFAULT_NOVEL_SOURCES[0];
+    return fetchNovelChapterContent(src, chapter);
+  });
+  ipcMain.handle('downloads:novelExport', (_, { novelTitle, author, chapters, sourceId, format }) => {
+    const src = getNovelSourcesFiltered().find((s) => s.id === sourceId) || DEFAULT_NOVEL_SOURCES[0];
+    return downloadManager.enqueueNovelExport({ novelTitle, author, chapters, source: src, format });
+  });
+  ipcMain.handle('tts:voices', () => TTS_VOICES);
+  ipcMain.handle('tts:synthesize', (_, payload) => synthesizeTts(payload || {}));
+
+  // ======================== Music Domain ========================
+  const getMusicSources = () => {
+    const stored = store.getJsonList('musicSources', []);
+    return (stored.length ? stored : DEFAULT_MUSIC_SOURCES).sort((a, b) => (a.priority ?? 99) - (b.priority ?? 99));
+  };
+  ipcMain.handle('music:sourcesList', () => getMusicSources());
+  ipcMain.handle('music:sourcesSave', (_, next) => store.saveJsonList('musicSources', next || DEFAULT_MUSIC_SOURCES));
+  ipcMain.handle('music:discover', () => fetchMusicDiscover(streamProxy));
+  ipcMain.handle('music:searchAll', (_, keyword) => searchMusicAll(getMusicSources(), keyword));
+  ipcMain.handle('music:resolveTrack', (_, track) => resolveMusicTrack(track, streamProxy));
+  ipcMain.handle('music:playlistsList', () => store.getJsonList('musicPlaylists', []));
+  ipcMain.handle('music:playlistsSave', (_, lists) => store.saveJsonList('musicPlaylists', lists || []));
+  ipcMain.handle('downloads:musicTrack', (_, { track, resolved }) =>
+    downloadManager.enqueueMusicTrack({ track, resolved })
+  );
+
+  // ======================== Platforms & IPTV ========================
+  const DEFAULT_PLATFORMS = [
+    { id: 'bilibili', name: '哔哩哔哩', url: 'https://www.bilibili.com/', kind: 'video', cssClean: true, builtin: true },
+    { id: 'douyin', name: '抖音', url: 'https://www.douyin.com/', kind: 'short', cssClean: true, builtin: true },
+    { id: 'bili-live', name: 'B站直播', url: 'https://live.bilibili.com/', kind: 'live', cssClean: true, builtin: true },
+    { id: 'huya', name: '虎牙直播', url: 'https://www.huya.com/', kind: 'live', cssClean: true, builtin: true },
+    { id: 'douyu', name: '斗鱼直播', url: 'https://www.douyu.com/', kind: 'live', cssClean: true, builtin: true },
+  ];
+  ipcMain.handle('platforms:list', () => {
+    const stored = store.getJsonList('platforms', []);
+    return stored.length ? stored : DEFAULT_PLATFORMS;
+  });
+  ipcMain.handle('platforms:save', (_, list) => store.saveJsonList('platforms', list || DEFAULT_PLATFORMS));
+  ipcMain.handle('iptv:subsList', () => {
+    const stored = store.getJsonList('iptvSources', []);
+    return stored.length ? stored : DEFAULT_IPTV_SUBSCRIPTIONS;
+  });
+  ipcMain.handle('iptv:subsSave', (_, list) => store.saveJsonList('iptvSources', list || DEFAULT_IPTV_SUBSCRIPTIONS));
+  ipcMain.handle('iptv:channels', () => {
+    const stored = store.getJsonList('iptvSources', []);
+    return loadIptvChannels(stored.length ? stored : DEFAULT_IPTV_SUBSCRIPTIONS);
+  });
+  ipcMain.handle('iptv:importFile', async () => {
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: '导入本地 M3U / M3U8 直播源',
+      filters: [{ name: 'M3U Playlist', extensions: ['m3u', 'm3u8', 'txt'] }],
+      properties: ['openFile'],
+    });
+    if (res.canceled || !res.filePaths?.[0]) return null;
+    const rawContent = fs.readFileSync(res.filePaths[0], 'utf8');
+    const name = path.basename(res.filePaths[0]);
+    const subs = store.getJsonList('iptvSources', DEFAULT_IPTV_SUBSCRIPTIONS);
+    const next = [...(subs.length ? subs : DEFAULT_IPTV_SUBSCRIPTIONS), { id: `local-${Date.now()}`, name, url: res.filePaths[0], rawContent, enabled: true }];
+    store.saveJsonList('iptvSources', next);
+    return next;
+  });
+  ipcMain.handle('app:bossHide', () => {
+    triggerBossKey();
+    return true;
   });
   ipcMain.handle('adblock:stats', () => getBlockedStats());
   ipcMain.handle('adblock:clear', () => {
@@ -445,6 +691,8 @@ if (hasInstanceLock) {
 
   const animeSession = session.fromPartition('persist:anime-browser');
   attachAdBlocker(animeSession, () => store.getSettings().adBlockEnabled !== false);
+  const platformSession = session.fromPartition('persist:media-platforms');
+  attachAdBlocker(platformSession, () => store.getSettings().adBlockEnabled !== false);
 
   downloadManager = new DownloadManager(store, streamProxy, {
     adBlockEnabledFn: () => store.getSettings().adBlockEnabled !== false,
@@ -469,16 +717,40 @@ if (hasInstanceLock) {
   registerIpc();
   createMainWindow();
   createTray();
+  registerBossShortcut();
 
   if (process.argv.includes('--smoke-test')) {
     mainWindow.webContents.once('did-finish-load', async () => {
       try {
-        await new Promise((r) => setTimeout(r, 800));
-        const uiCheck = await mainWindow.webContents.executeJavaScript(`(() => ({
-          rootChildren: document.getElementById('root')?.children?.length || 0,
-          hasApi: Boolean(window.animeBox && window.animeBox.sources && window.animeBox.anime),
-          title: document.title
-        }))()`);
+        await new Promise((r) => setTimeout(r, 900));
+        const uiCheck = await mainWindow.webContents.executeJavaScript(`(async () => {
+          const errs = [];
+          window.addEventListener('error', (e) => errs.push(e.message));
+          window.addEventListener('unhandledrejection', (e) => errs.push(String(e.reason)));
+          const api = window.animeBox;
+          const apisOk = Boolean(
+            api && api.sources && api.anime && api.comic && api.novel && api.music &&
+            api.tts && api.iptv && api.platforms && api.proxy && api.audio
+          );
+          const tabNames = ['漫画', '小说', '音乐', '分栏', '影视'];
+          const visited = [];
+          for (const label of tabNames) {
+            const btn = Array.from(document.querySelectorAll('header button')).find((b) => b.textContent.trim() === label);
+            if (btn) {
+              btn.click();
+              await new Promise((r) => setTimeout(r, 150));
+              visited.push(label);
+            }
+          }
+          return {
+            rootChildren: document.getElementById('root')?.children?.length || 0,
+            hasApi: apisOk,
+            visited,
+            errCount: errs.length,
+            errs,
+            title: document.title
+          };
+        })()`);
         console.log('SMOKE_UI:', JSON.stringify(uiCheck));
 
         const moonciSrc = store.getSources().find((s) => s.id === 'moonci');
@@ -489,7 +761,8 @@ if (hasInstanceLock) {
           timeoutMs: 12000,
         });
         console.log('SMOKE_SNIFF_MOONCI:', JSON.stringify({ ok: sniffRes.ok, format: sniffRes.format, method: sniffRes.method, hasUrl: Boolean(sniffRes.streamUrl), reason: sniffRes.reason }));
-        app.exit(uiCheck.rootChildren > 0 && uiCheck.hasApi ? 0 : 1);
+        const pass = uiCheck.rootChildren > 0 && uiCheck.hasApi && uiCheck.visited.length === 5 && uiCheck.errCount === 0;
+        app.exit(pass ? 0 : 1);
       } catch (err) {
         console.error('SMOKE_ERR:', err);
         app.exit(1);
@@ -506,6 +779,7 @@ if (hasInstanceLock) {
 
 app.on('before-quit', () => {
   isQuitting = true;
+  try { globalShortcut.unregisterAll(); } catch {}
   if (tray) {
     tray.destroy();
     tray = null;

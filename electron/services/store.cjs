@@ -16,6 +16,15 @@ const DEFAULT_SETTINGS = {
   enableMovieSources: true,
   autoSelectBestSource: true,
   minimizeToTray: true,
+  bossKeyEnabled: true,
+  bossKey: 'CommandOrControl+Shift+H',
+  readerTheme: 'obsidian',
+  readerFontSize: 18,
+  readerLineHeight: 1.85,
+  comicReadMode: 'strip',
+  comicDoublePage: false,
+  ttsVoice: 'zh-CN-XiaoxiaoNeural',
+  ttsRate: '+0%',
   downloadDir: path.join(os.homedir(), 'Downloads', 'AnimeBox'),
 };
 
@@ -31,6 +40,12 @@ class AppStore {
       animePrefs: path.join(this.dataDir, 'anime-prefs.json'),
       downloads: path.join(this.dataDir, 'downloads.json'),
       calendar: path.join(this.dataDir, 'calendar-cache.json'),
+      comicSources: path.join(this.dataDir, 'comic-sources.json'),
+      novelSources: path.join(this.dataDir, 'novel-sources.json'),
+      musicSources: path.join(this.dataDir, 'music-sources.json'),
+      platforms: path.join(this.dataDir, 'platforms.json'),
+      iptvSources: path.join(this.dataDir, 'iptv-sources.json'),
+      musicPlaylists: path.join(this.dataDir, 'music-playlists.json'),
     };
     this._initDefaults();
   }
@@ -209,16 +224,33 @@ class AppStore {
     this._writeJson(this.files.calendar, payload);
   }
 
+  getJsonList(key, fallback = []) {
+    if (!this.files[key]) return fallback;
+    return this._readJson(this.files[key], fallback);
+  }
+
+  saveJsonList(key, list) {
+    if (!this.files[key]) return list;
+    this._writeJson(this.files[key], list);
+    return list;
+  }
+
   exportBackup() {
     return {
       app: 'anime-box',
-      version: 1,
+      version: 2,
       exportedAt: Date.now(),
       sources: this.getSources(),
       favorites: this.getFavorites(),
       history: this.getHistory(),
       settings: this.getSettings(),
       animePrefs: this.getAllAnimePrefs(),
+      comicSources: this.getJsonList('comicSources', []),
+      novelSources: this.getJsonList('novelSources', []),
+      musicSources: this.getJsonList('musicSources', []),
+      platforms: this.getJsonList('platforms', []),
+      iptvSources: this.getJsonList('iptvSources', []),
+      musicPlaylists: this.getJsonList('musicPlaylists', []),
     };
   }
 
@@ -240,6 +272,11 @@ class AppStore {
     }
     if (bundle.animePrefs && typeof bundle.animePrefs === 'object') {
       this._writeJson(this.files.animePrefs, bundle.animePrefs);
+    }
+    for (const k of ['comicSources', 'novelSources', 'musicSources', 'platforms', 'iptvSources', 'musicPlaylists']) {
+      if (Array.isArray(bundle[k])) {
+        this.saveJsonList(k, bundle[k]);
+      }
     }
     return true;
   }

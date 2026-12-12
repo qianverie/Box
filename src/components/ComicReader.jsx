@@ -1,0 +1,486 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  BookOpen,
+  Bookmark,
+  ChevronLeft,
+  ChevronRight,
+  Columns,
+  Download,
+  Loader2,
+  Rows,
+  ArrowUpDown,
+  Maximize2,
+  AlertTriangle,
+} from 'lucide-react';
+import CrossMediaBar from './CrossMediaBar.jsx';
+
+export default function ComicReader({
+  comicItem,
+  initialContext,
+  favorites,
+  settings,
+  onBack,
+  onToggleFavorite,
+  onSaveHistory,
+  onUpdateSettings,
+  onJumpCrossMedia,
+}) {
+  const [detail, setDetail] = useState(null);
+  const [loadingDetail, setLoadingDetail] = useState(true);
+  const [detailError, setDetailError] = useState('');
+  const [chapterIndex, setChapterIndex] = useState(initialContext?.chapterIndex || 0);
+  const [pageIndex, setPageIndex] = useState(initialContext?.pageIndex || 0);
+
+  const [pages, setPages] = useState([]);
+  const [loadingPages, setLoadingPages] = useState(false);
+  const [pageError, setPageError] = useState('');
+  const [reverseOrder, setReverseOrder] = useState(false);
+  const [dlToast, setDlToast] = useState('');
+
+  const [readMode, setReadMode] = useState(settings?.comicReadMode || 'strip'); // strip | page
+  const [doublePage, setDoublePage] = useState(Boolean(settings?.comicDoublePage));
+  const [rtlFlip, setRtlFlip] = useState(true);
+  const [widthPx, setWidthPx] = useState(820);
+
+  const prefetchCacheRef = useRef(new Map());
+  const readerTopRef = useRef(null);
+
+  const comicKey = `comic::${comicItem.sourceId}::${comicItem.detailUrl}`;
+  const isFav = favorites.some((f) => f.key === comicKey);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoadingDetail(true);
+    setDetailError('');
+    setDetail(null);
+
+    window.animeBox?.comic
+      .details(comicItem.sourceId, comicItem)
+      .then((res) => {
+        if (cancelled) return;
+        setDetail(res);
+        if (typeof initialContext?.chapterIndex === 'number' && res?.chapters?.[initialContext.chapterIndex]) {
+          setChapterIndex(initialContext.chapterIndex);
+          setPageIndex(initialContext.pageIndex || 0);
+        } else {
+          setChapterIndex(0);
+          setPageIndex(0);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) setDetailError(err.message || '漫画详情加载失败');
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingDetail(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [comicItem.sourceId, comicItem.detailUrl]);
+
+  const chapters = detail?.chapters || [];
+  const currentChapter = chapters[chapterIndex] || null;
+
+  const displayedChapters = useMemo(() => {
+    const indexed = chapters.map((ch, idx) => ({ ch, idx }));
+    return reverseOrder ? [...indexed].reverse() : indexed;
+  }, [chapters, reverseOrder]);
+
+  useEffect(() => {
+    if (!currentChapter) return undefined;
+    let cancelled = false;
+
+    const load = async () => {
+      setLoadingPages(true);
+      setPageError('');
+      const cacheKey = `${comicItem.sourceId}::${currentChapter.url}`;
+      try {
+        let res = prefetchCacheRef.current.get(cacheKey);
+        if (!res) {
+          res = await window.animeBox.comic.pages(comicItem.sourceId, currentChapter);
+        }
+        if (cancelled) return;
+        if (!res?.ok || !res.pages?.length) {
+          setPages([]);
+          setPageError('本话未能解析到漫画图片，可尝试切换其他漫画源');
+        } else {
+          setPages(res.pages);
+          setPageIndex((prev) => (prev < res.pages.length ? prev : 0));
+          // Silently prefetch next chapter pages
+          const nextCh = chapters[chapterIndex + 1];
+          if (nextCh) {
+            const nextKey = `${comicItem.sourceId}::${nextCh.url}`;
+            if (!prefetchCacheRef.current.has(nextKey)) {
+              window.animeBox.comic
+                .pages(comicItem.sourceId, nextCh)
+                .then((nres) => {
+                  if (nres?.ok && nres.pages?.length) {
+                    prefetchCacheRef.current.set(nextKey, nres);
+                    nres.pages.slice(0, 3).forEach((p) => {
+                      const img = new Image();
+                      img.src = p.url;
+                    });
+                  }
+                })
+                .catch(() => {});
+            }
+          }
+        }
+      } catch (err) {
+        if (!cancelled) setPageError(err.message || '图片加载失败');
+      } finally {
+        if (!cancelled) setLoadingPages(false);
+      }
+    };
+
+    load();
+    return () => {
+      cancelled = true;
+    };
+  }, [comicItem.sourceId, currentChapter?.url]);
+
+  // Preload next 5 images around current pageIndex
+  useEffect(() => {
+    if (!pages.length) return;
+    pages.slice(pageIndex + 1, pageIndex + 6).forEach((p) => {
+      const img = new Image();
+      img.src = p.url;
+    });
+
+    if (currentChapter) {
+      onSaveHistory?.({
+        key: comicKey,
+        mediaType: 'comic',
+        title: detail?.title || comicItem.title,
+        cover: detail?.cover || comicItem.cover,
+        sourceId: comicItem.sourceId,
+        sourceName: comicItem.sourceName,
+        category: comicItem.category || 'comic',
+        detailUrl: comicItem.detailUrl,
+        chapterIndex,
+        episodeName: currentChapter.name,
+        pageIndex,
+        currentTime: pageIndex + 1,
+        duration: pages.length || 1,
+      });
+    }
+  }, [pageIndex, pages.length, chapterIndex]);
+
+  const stepPage = (delta) => {
+    const stride = doublePage ? 2 : 1;
+    const next = pageIndex + delta * stride;
+    if (next >= 0 && next < pages.length) {
+      setPageIndex(next);
+      readerTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } else if (next >= pages.length && chapterIndex + 1 < chapters.length) {
+      setChapterIndex(chapterIndex + 1);
+      setPageIndex(0);
+    } else if (next < 0 && chapterIndex > 0) {
+      setChapterIndex(chapterIndex - 1);
+      setPageIndex(0);
+    }
+  };
+
+  useEffect(() => {
+    if (readMode !== 'page') return undefined;
+    const onKey = (e) => {
+      if (['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return;
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        stepPage(rtlFlip ? -1 : 1);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        stepPage(rtlFlip ? 1 : -1);
+      } else if (e.key === ' ') {
+        e.preventDefault();
+        stepPage(1);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [readMode, pageIndex, pages.length, doublePage, rtlFlip, chapterIndex, chapters.length]);
+
+  const visibleSpread = useMemo(() => {
+    if (!pages.length) return [];
+    if (!doublePage) return [pages[pageIndex]].filter(Boolean);
+    const pair = [pages[pageIndex], pages[pageIndex + 1]].filter(Boolean);
+    return rtlFlip && pair.length === 2 ? [pair[1], pair[0]] : pair;
+  }, [pages, pageIndex, doublePage, rtlFlip]);
+
+  const handleDownloadChapter = async (format = 'cbz') => {
+    if (!currentChapter) return;
+    await window.animeBox?.downloads.comicChapter({
+      comicTitle: detail?.title || comicItem.title,
+      chapter: currentChapter,
+      sourceId: comicItem.sourceId,
+      format,
+    });
+    setDlToast(`已加入${format.toUpperCase()}缓存队列`);
+    setTimeout(() => setDlToast(''), 2500);
+  };
+
+  return (
+    <div ref={readerTopRef} className="max-w-6xl mx-auto px-6 py-6 space-y-6 pb-16">
+      {/* Sticky Reader Toolbar */}
+      <div className="sticky top-0 z-30 rounded-2xl border border-white/[0.08] bg-[#0b0c12]/90 backdrop-blur-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            onClick={onBack}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-xs text-zinc-200 cursor-pointer shrink-0"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            返回
+          </button>
+          <div className="min-w-0">
+            <h1 className="text-sm font-bold text-white truncate">{detail?.title || comicItem.title}</h1>
+            <p className="text-[11px] text-zinc-400 truncate">
+              {comicItem.sourceName} · {currentChapter?.name || '加载中'}
+              {pages.length > 0 && readMode === 'page' ? ` (${pageIndex + 1} / ${pages.length})` : ''}
+              {pages.length > 0 && readMode === 'strip' ? ` (共 ${pages.length} 页)` : ''}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* Mode Switch */}
+          <div className="inline-flex items-center gap-0.5 p-0.5 rounded-xl bg-white/[0.04] border border-white/[0.07] text-xs">
+            <button
+              onClick={() => {
+                setReadMode('strip');
+                onUpdateSettings?.({ comicReadMode: 'strip' });
+              }}
+              className={`px-2.5 py-1 rounded-lg inline-flex items-center gap-1 cursor-pointer ${
+                readMode === 'strip' ? 'bg-white text-black font-semibold' : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              <Rows className="w-3.5 h-3.5" />
+              条漫滚动
+            </button>
+            <button
+              onClick={() => {
+                setReadMode('page');
+                onUpdateSettings?.({ comicReadMode: 'page' });
+              }}
+              className={`px-2.5 py-1 rounded-lg inline-flex items-center gap-1 cursor-pointer ${
+                readMode === 'page' ? 'bg-white text-black font-semibold' : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              <Columns className="w-3.5 h-3.5" />
+              翻页模式
+            </button>
+          </div>
+
+          {readMode === 'page' && (
+            <>
+              <button
+                onClick={() => {
+                  const next = !doublePage;
+                  setDoublePage(next);
+                  onUpdateSettings?.({ comicDoublePage: next });
+                }}
+                className={`px-2.5 py-1.5 rounded-xl border text-xs cursor-pointer ${
+                  doublePage
+                    ? 'bg-white/[0.14] border-white/25 text-white'
+                    : 'bg-white/[0.04] border-white/[0.07] text-zinc-400'
+                }`}
+              >
+                {doublePage ? '双页对开' : '单页'}
+              </button>
+              <button
+                onClick={() => setRtlFlip((r) => !r)}
+                className="px-2.5 py-1.5 rounded-xl bg-white/[0.04] border border-white/[0.07] text-xs text-zinc-300 cursor-pointer"
+                title="切换日漫右开/国漫左开方向"
+              >
+                {rtlFlip ? '右→左 (日漫)' : '左→右'}
+              </button>
+            </>
+          )}
+
+          {readMode === 'strip' && (
+            <button
+              onClick={() => setWidthPx((w) => (w === 820 ? 1040 : w === 1040 ? 640 : 820))}
+              className="px-2.5 py-1.5 rounded-xl bg-white/[0.04] border border-white/[0.07] text-xs text-zinc-300 inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Maximize2 className="w-3 h-3" />
+              宽度 {widthPx}px
+            </button>
+          )}
+
+          <button
+            onClick={() => handleDownloadChapter('cbz')}
+            className="px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-xs text-zinc-200 inline-flex items-center gap-1 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            {dlToast || '缓存 CBZ'}
+          </button>
+
+          <button
+            onClick={() =>
+              onToggleFavorite({
+                key: comicKey,
+                mediaType: 'comic',
+                title: detail?.title || comicItem.title,
+                cover: detail?.cover || comicItem.cover,
+                sourceId: comicItem.sourceId,
+                sourceName: comicItem.sourceName,
+                category: comicItem.category || 'comic',
+                detailUrl: comicItem.detailUrl,
+                latestEpisode: chapters[chapters.length - 1]?.name || '',
+                totalEpisodes: chapters.length,
+              })
+            }
+            className={`px-3 py-1.5 rounded-xl border text-xs font-medium inline-flex items-center gap-1 cursor-pointer ${
+              isFav
+                ? 'bg-emerald-500/20 border-emerald-500/35 text-emerald-200'
+                : 'bg-white text-black hover:bg-zinc-200 border-transparent'
+            }`}
+          >
+            <Bookmark className="w-3.5 h-3.5" />
+            {isFav ? '已追漫' : '加入书架'}
+          </button>
+        </div>
+      </div>
+
+      {/* Main Reader Stage */}
+      {loadingDetail || loadingPages ? (
+        <div className="rounded-3xl border border-white/[0.06] bg-[#111218] py-28 flex flex-col items-center gap-3 text-zinc-400">
+          <Loader2 className="w-7 h-7 animate-spin text-white" />
+          <span className="text-xs">正在通过本地代理装载高清漫画画页...</span>
+        </div>
+      ) : detailError || pageError ? (
+        <div className="rounded-3xl border border-white/[0.06] bg-[#111218] py-20 px-6 flex flex-col items-center gap-3 text-center">
+          <AlertTriangle className="w-8 h-8 text-amber-400" />
+          <p className="text-sm text-zinc-200">{detailError || pageError}</p>
+        </div>
+      ) : readMode === 'strip' ? (
+        <div className="flex flex-col items-center space-y-0">
+          <div style={{ maxWidth: `${widthPx}px` }} className="w-full rounded-2xl overflow-hidden bg-black shadow-2xl">
+            {pages.map((pg) => (
+              <img
+                key={pg.index}
+                src={pg.url}
+                alt={`P${pg.index + 1}`}
+                loading="lazy"
+                className="w-full h-auto block select-none"
+              />
+            ))}
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          <div className="relative min-h-[560px] rounded-3xl border border-white/[0.08] bg-black flex items-center justify-center p-4 overflow-hidden">
+            <div className={`flex items-center justify-center gap-2 max-h-[80vh] ${doublePage ? 'w-full' : ''}`}>
+              {visibleSpread.map((pg) => (
+                <img
+                  key={pg.index}
+                  src={pg.url}
+                  alt={`P${pg.index + 1}`}
+                  className="max-h-[78vh] w-auto object-contain rounded-lg select-none"
+                />
+              ))}
+            </div>
+
+            <button
+              onClick={() => stepPage(rtlFlip ? 1 : -1)}
+              className="absolute inset-y-0 left-0 w-1/3 cursor-pointer opacity-0 hover:opacity-100 flex items-center pl-4 bg-gradient-to-r from-black/40 to-transparent transition-opacity"
+            >
+              <span className="p-2.5 rounded-full bg-black/70 text-white">
+                <ChevronLeft className="w-5 h-5" />
+              </span>
+            </button>
+            <button
+              onClick={() => stepPage(rtlFlip ? -1 : 1)}
+              className="absolute inset-y-0 right-0 w-1/3 cursor-pointer opacity-0 hover:opacity-100 flex items-center justify-end pr-4 bg-gradient-to-l from-black/40 to-transparent transition-opacity"
+            >
+              <span className="p-2.5 rounded-full bg-black/70 text-white">
+                <ChevronRight className="w-5 h-5" />
+              </span>
+            </button>
+          </div>
+
+          <div className="flex items-center justify-center gap-4 text-xs text-zinc-400">
+            <button
+              onClick={() => stepPage(-1)}
+              className="px-4 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 cursor-pointer"
+            >
+              上一页
+            </button>
+            <span className="font-mono">
+              第 {pageIndex + 1} / {pages.length} 页（支持方向键与空格翻页）
+            </span>
+            <button
+              onClick={() => stepPage(1)}
+              className="px-4 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 cursor-pointer"
+            >
+              下一页
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Chapter Navigation Bar */}
+      {chapters.length > 0 && (
+        <div className="rounded-3xl border border-white/[0.08] bg-[#111218]/90 p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <BookOpen className="w-4 h-4 text-zinc-400" />
+              <span className="text-sm font-bold text-white">章节目录 ({chapters.length})</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => chapterIndex > 0 && setChapterIndex(chapterIndex - 1)}
+                disabled={chapterIndex <= 0}
+                className="px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.12] text-xs text-zinc-200 disabled:opacity-40 cursor-pointer"
+              >
+                上一话
+              </button>
+              <button
+                onClick={() => chapterIndex + 1 < chapters.length && setChapterIndex(chapterIndex + 1)}
+                disabled={chapterIndex + 1 >= chapters.length}
+                className="px-3 py-1.5 rounded-xl bg-white text-black hover:bg-zinc-200 text-xs font-semibold disabled:opacity-40 cursor-pointer"
+              >
+                下一话
+              </button>
+              <button
+                onClick={() => setReverseOrder((r) => !r)}
+                className="px-2.5 py-1.5 rounded-xl bg-white/[0.05] text-xs text-zinc-300 inline-flex items-center gap-1 cursor-pointer"
+              >
+                <ArrowUpDown className="w-3.5 h-3.5" />
+                {reverseOrder ? '倒序' : '正序'}
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 gap-2 max-h-60 overflow-y-auto pr-1">
+            {displayedChapters.map(({ ch, idx }) => (
+              <button
+                key={`${ch.url}-${idx}`}
+                onClick={() => {
+                  setChapterIndex(idx);
+                  setPageIndex(0);
+                  readerTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }}
+                className={`px-2.5 py-2 rounded-xl text-xs truncate border cursor-pointer transition-colors ${
+                  idx === chapterIndex
+                    ? 'bg-white text-black border-white font-semibold'
+                    : 'bg-white/[0.03] border-white/[0.07] text-zinc-300 hover:bg-white/[0.09]'
+                }`}
+                title={ch.name}
+              >
+                {ch.name}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <CrossMediaBar
+        title={detail?.title || comicItem.title}
+        currentDomain="comic"
+        onJump={onJumpCrossMedia}
+      />
+    </div>
+  );
+}

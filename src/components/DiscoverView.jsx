@@ -30,6 +30,7 @@ export default function DiscoverView({
   onGoIndex,
   onGoSchedule,
   onGoSources,
+  onPlaybackStarted,
 }) {
   const [heroIdx, setHeroIdx] = useState(0);
   const [heroHovered, setHeroHovered] = useState(false);
@@ -91,6 +92,7 @@ export default function DiscoverView({
 
   const startHeroPreview = async (item) => {
     if (!item || !window.animeBox?.anime) return;
+    onPlaybackStarted?.();
     stopHeroPreview();
     const reqId = previewReqRef.current;
     setPreviewLoading(true);

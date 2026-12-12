@@ -7,21 +7,64 @@ import {
   Copy,
   X,
   Settings,
+  Film,
+  BookOpen,
+  FileText,
+  Music2,
+  LayoutGrid,
+  EyeOff,
 } from 'lucide-react';
 
-const NAV_ITEMS = [
-  { id: 'discover', label: '发现' },
-  { id: 'index', label: '片库' },
-  { id: 'schedule', label: '新番' },
-  { id: 'library', label: '追番' },
-  { id: 'downloads', label: '缓存' },
-  { id: 'sources', label: '片源' },
+export const DOMAINS = [
+  { id: 'video', label: '影视', icon: Film, searchPlaceholder: '搜索番剧 / 电影 / 电视剧...' },
+  { id: 'comic', label: '漫画', icon: BookOpen, searchPlaceholder: '搜索漫画名称 / 作者...' },
+  { id: 'novel', label: '小说', icon: FileText, searchPlaceholder: '搜索轻小说 / 网文书名...' },
+  { id: 'music', label: '音乐', icon: Music2, searchPlaceholder: '搜索歌曲 / 歌手 / 动漫 OST...' },
+  { id: 'platforms', label: '分栏', icon: LayoutGrid, searchPlaceholder: '全源搜索影视 / 动漫 / 歌曲...' },
 ];
 
+export const DOMAIN_SUB_TABS = {
+  video: [
+    { id: 'discover', label: '发现' },
+    { id: 'index', label: '片库' },
+    { id: 'schedule', label: '新番' },
+    { id: 'library', label: '追番' },
+    { id: 'downloads', label: '缓存' },
+    { id: 'sources', label: '片源' },
+  ],
+  comic: [
+    { id: 'discover', label: '发现' },
+    { id: 'search', label: '搜漫' },
+    { id: 'library', label: '书架' },
+    { id: 'downloads', label: '缓存' },
+    { id: 'sources', label: '漫源' },
+  ],
+  novel: [
+    { id: 'discover', label: '发现' },
+    { id: 'search', label: '搜书' },
+    { id: 'library', label: '书架' },
+    { id: 'downloads', label: '导出' },
+    { id: 'sources', label: '书源' },
+  ],
+  music: [
+    { id: 'discover', label: '发现' },
+    { id: 'search', label: '搜歌' },
+    { id: 'library', label: '歌单' },
+    { id: 'downloads', label: '下载' },
+    { id: 'sources', label: '音源' },
+  ],
+  platforms: [
+    { id: 'webview', label: '平台直连' },
+    { id: 'iptv', label: '电视 IPTV' },
+  ],
+};
+
 export default function TitleBar({
-  activePage,
-  isPlayingView,
-  onNavigate,
+  domain,
+  onDomainChange,
+  subPage,
+  isDetailView,
+  onSubPageChange,
   searchQuery,
   onSearchQueryChange,
   onSearchSubmit,
@@ -34,8 +77,10 @@ export default function TitleBar({
   const [maximized, setMaximized] = useState(false);
   const [sliderStyle, setSliderStyle] = useState({ left: 0, width: 0, opacity: 0 });
   const inputRef = useRef(null);
-  const railRef = useRef(null);
   const btnRefs = useRef({});
+
+  const activeDomainMeta = DOMAINS.find((d) => d.id === domain) || DOMAINS[0];
+  const subTabs = DOMAIN_SUB_TABS[domain] || DOMAIN_SUB_TABS.video;
 
   useEffect(() => {
     window.animeBox?.windowControls.isMaximized().then(setMaximized).catch(() => {});
@@ -52,11 +97,11 @@ export default function TitleBar({
   }, []);
 
   const syncSlider = () => {
-    if (isPlayingView) {
+    if (isDetailView) {
       setSliderStyle((prev) => ({ ...prev, opacity: 0 }));
       return;
     }
-    const activeBtn = btnRefs.current[activePage];
+    const activeBtn = btnRefs.current[`${domain}-${subPage}`];
     if (activeBtn) {
       setSliderStyle({
         left: activeBtn.offsetLeft,
@@ -70,12 +115,12 @@ export default function TitleBar({
 
   useLayoutEffect(() => {
     syncSlider();
-  }, [activePage, isPlayingView]);
+  }, [domain, subPage, isDetailView]);
 
   useEffect(() => {
     window.addEventListener('resize', syncSlider);
     return () => window.removeEventListener('resize', syncSlider);
-  }, [activePage, isPlayingView]);
+  }, [domain, subPage, isDetailView]);
 
   const handleToggleMax = async () => {
     const res = await window.animeBox?.windowControls.toggleMaximize();
@@ -83,48 +128,155 @@ export default function TitleBar({
   };
 
   return (
-    <header className="h-14 shrink-0 sticky top-0 z-40 border-b border-white/[0.06] bg-[#07080c]/80 backdrop-blur-2xl px-5 flex items-center justify-between gap-4 app-drag select-none">
-      {/* Brand + Segmented Navigation */}
-      <div className="flex items-center gap-5 min-w-0 app-no-drag">
-        <button
-          onClick={() => onNavigate('discover')}
-          title="回到首页"
-          className="flex items-center shrink-0 cursor-pointer group active:scale-[0.97] transition-transform"
-        >
-          <span className="w-7 h-7 rounded-lg bg-gradient-to-br from-white/20 to-white/5 border border-white/15 text-white text-xs flex items-center justify-center group-hover:border-white/35 group-hover:rotate-12 transition-all duration-300">
-            ✦
-          </span>
-        </button>
+    <header className="shrink-0 sticky top-0 z-40 select-none bg-[#07080c]/88 backdrop-blur-2xl">
+      {/* Tier 1: Brand + Domain Switcher + Search + Tools + Window Controls */}
+      <div className="h-12 border-b border-white/[0.06] px-4 sm:px-5 flex items-center justify-between gap-3 app-drag">
+        <div className="flex items-center gap-3.5 min-w-0 app-no-drag">
+          <button
+            onClick={() => {
+              onDomainChange('video');
+              onSubPageChange('discover');
+            }}
+            title="回到首页"
+            className="flex items-center gap-2 shrink-0 cursor-pointer group active:scale-[0.97] transition-transform"
+          >
+            <span className="w-6 h-6 rounded-lg bg-gradient-to-br from-white/25 to-white/5 border border-white/15 text-white text-[11px] flex items-center justify-center group-hover:border-white/35 group-hover:rotate-12 transition-all duration-300">
+              ✦
+            </span>
+          </button>
 
-        <nav
-          ref={railRef}
-          className="relative flex items-center gap-0.5 p-1 rounded-xl bg-white/[0.03] border border-white/[0.06] overflow-x-auto"
-        >
+          {/* Compact Media Domain Switcher */}
+          <div className="flex items-center gap-0.5 p-0.5 rounded-xl bg-white/[0.04] border border-white/[0.07]">
+            {DOMAINS.map((d) => {
+              const Icon = d.icon;
+              const active = domain === d.id;
+              return (
+                <button
+                  key={d.id}
+                  onClick={() => onDomainChange(d.id)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-white text-black shadow-sm font-semibold'
+                      : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.05]'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span>{d.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Search + Right Tools */}
+        <div className="flex items-center gap-2 app-no-drag shrink-0">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              onSearchSubmit(searchQuery);
+            }}
+            className="relative w-48 sm:w-64"
+          >
+            <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              ref={inputRef}
+              type="text"
+              value={searchQuery}
+              onChange={(e) => onSearchQueryChange(e.target.value)}
+              placeholder={activeDomainMeta.searchPlaceholder}
+              className="w-full h-8 pl-8 pr-12 rounded-xl bg-white/[0.04] border border-white/[0.07] text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-white/25 focus:bg-white/[0.08] transition-all"
+            />
+            {searchQuery ? (
+              <button
+                type="button"
+                onClick={() => onSearchQueryChange('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200 cursor-pointer"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            ) : (
+              <kbd className="hidden md:inline-block absolute right-2.5 top-1/2 -translate-y-1/2 px-1 py-0.5 rounded bg-white/[0.06] border border-white/[0.08] text-[9px] text-zinc-500 font-mono pointer-events-none">
+                ⌘K
+              </kbd>
+            )}
+          </form>
+
+          <button
+            onClick={() => window.animeBox?.browser.bossHide()}
+            title="一键隐身老板键 (Ctrl+Shift+H)"
+            className="h-8 w-8 rounded-xl bg-white/[0.04] hover:bg-white/[0.1] border border-white/[0.07] text-zinc-400 hover:text-white flex items-center justify-center cursor-pointer transition-colors"
+          >
+            <EyeOff className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            onClick={onOpenAdBlock}
+            title="查看去广告拦截日志与自定义规则"
+            className="h-8 px-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.07] text-zinc-300 text-xs flex items-center gap-1.5 cursor-pointer transition-colors"
+          >
+            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+            <span className="font-mono text-[11px]">{blockedCount}</span>
+          </button>
+
+          <button
+            onClick={onOpenSettings}
+            title="盒子设置"
+            className="h-8 w-8 rounded-xl bg-white/[0.04] hover:bg-white/[0.1] border border-white/[0.07] text-zinc-400 hover:text-white flex items-center justify-center cursor-pointer transition-colors"
+          >
+            <Settings className="w-3.5 h-3.5" />
+          </button>
+
+          <div className="flex items-center ml-1 pl-2 border-l border-white/[0.08]">
+            <button
+              onClick={() => window.animeBox?.windowControls.minimize()}
+              className="h-7 w-7 rounded-lg hover:bg-white/[0.08] text-zinc-400 hover:text-white flex items-center justify-center cursor-pointer transition-colors"
+            >
+              <Minus className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={handleToggleMax}
+              className="h-7 w-7 rounded-lg hover:bg-white/[0.08] text-zinc-400 hover:text-white flex items-center justify-center cursor-pointer transition-colors"
+            >
+              {maximized ? <Copy className="w-3 h-3" /> : <Square className="w-3 h-3" />}
+            </button>
+            <button
+              onClick={() => window.animeBox?.windowControls.close()}
+              className="h-7 w-7 rounded-lg hover:bg-rose-500/80 text-zinc-400 hover:text-white flex items-center justify-center cursor-pointer transition-colors"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Tier 2: Dynamic Sub-Navigation Rail with Sliding Pill */}
+      <div className="h-10 border-b border-white/[0.06] bg-[#0a0b10]/75 px-5 flex items-center justify-between">
+        <nav className="relative flex items-center gap-0.5 p-0.5 rounded-lg bg-white/[0.025] border border-white/[0.05] overflow-x-auto">
           <div
-            className="absolute top-1 bottom-1 rounded-lg bg-white/[0.11] border border-white/[0.08] shadow-sm pointer-events-none"
+            className="absolute top-0.5 bottom-0.5 rounded-md bg-white/[0.12] border border-white/[0.08] pointer-events-none"
             style={{
               left: `${sliderStyle.left}px`,
               width: `${sliderStyle.width}px`,
               opacity: sliderStyle.opacity,
               transition:
-                'left 220ms cubic-bezier(0.25, 1, 0.5, 1), width 220ms cubic-bezier(0.25, 1, 0.5, 1), opacity 160ms ease',
+                'left 200ms cubic-bezier(0.25, 1, 0.5, 1), width 200ms cubic-bezier(0.25, 1, 0.5, 1), opacity 140ms ease',
             }}
           />
-          {NAV_ITEMS.map((item) => {
-            const isActive = !isPlayingView && activePage === item.id;
+          {subTabs.map((item) => {
+            const isActive = !isDetailView && subPage === item.id;
             const showDot =
-              (item.id === 'library' && newUpdatesCount > 0) ||
+              (item.id === 'library' && domain === 'video' && newUpdatesCount > 0) ||
               (item.id === 'downloads' && activeDownloadsCount > 0);
             const dotColor = item.id === 'library' ? 'bg-rose-400' : 'bg-sky-400';
 
             return (
               <button
-                key={item.id}
+                key={`${domain}-${item.id}`}
                 ref={(el) => {
-                  btnRefs.current[item.id] = el;
+                  btnRefs.current[`${domain}-${item.id}`] = el;
                 }}
-                onClick={() => onNavigate(item.id)}
-                className={`relative z-10 px-3 py-1 rounded-lg text-[12px] transition-colors shrink-0 cursor-pointer flex items-center gap-1.5 active:scale-[0.97] ${
+                onClick={() => onSubPageChange(item.id)}
+                className={`relative z-10 px-3 py-1 rounded-md text-xs transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
                   isActive ? 'text-white font-medium' : 'text-zinc-400 hover:text-zinc-200'
                 }`}
               >
@@ -134,82 +286,10 @@ export default function TitleBar({
             );
           })}
         </nav>
-      </div>
 
-      {/* Spotlight Search + Utility Cluster + Window Controls */}
-      <div className="flex items-center gap-2 shrink-0 app-no-drag">
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            onSearchSubmit(searchQuery);
-          }}
-          className="hidden md:flex items-center gap-2 bg-white/[0.04] hover:bg-white/[0.06] border border-white/[0.08] focus-within:border-white/25 focus-within:bg-white/[0.07] rounded-xl px-3 h-8 w-52 lg:w-60 focus-within:w-72 transition-all duration-300"
-        >
-          <Search className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-          <input
-            ref={inputRef}
-            type="text"
-            value={searchQuery}
-            onChange={(e) => onSearchQueryChange(e.target.value)}
-            placeholder="搜索番剧 / 影视..."
-            className="bg-transparent text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none flex-1 min-w-0"
-          />
-          {searchQuery ? (
-            <button
-              type="button"
-              onClick={() => onSearchQueryChange('')}
-              className="text-zinc-500 hover:text-zinc-200 cursor-pointer"
-              title="清空"
-            >
-              <X className="w-3 h-3" />
-            </button>
-          ) : (
-            <kbd className="text-[10px] font-mono text-zinc-500 border border-white/10 rounded px-1">
-              ⌘K
-            </kbd>
-          )}
-        </form>
-
-        <button
-          onClick={onOpenAdBlock}
-          className="h-8 px-2.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.07] text-zinc-400 hover:text-emerald-300 text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer active:scale-[0.97]"
-          title="纯净拦截中心（查看拦截日志与自定义黑名单）"
-        >
-          <ShieldCheck className="w-3.5 h-3.5 text-emerald-400/80" />
-          <span className="font-mono text-[11px] tabular-nums">{blockedCount}</span>
-        </button>
-
-        <button
-          onClick={onOpenSettings}
-          className="w-8 h-8 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.07] flex items-center justify-center text-zinc-400 hover:text-white transition-colors cursor-pointer group active:scale-[0.97]"
-          title="偏好设置"
-        >
-          <Settings className="w-3.5 h-3.5 group-hover:rotate-45 transition-transform duration-300" />
-        </button>
-
-        <div className="w-px h-4 bg-white/10 mx-0.5" />
-
-        <button
-          onClick={() => window.animeBox?.windowControls.minimize()}
-          className="w-7 h-7 rounded-lg flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer"
-          title="最小化"
-        >
-          <Minus className="w-3.5 h-3.5" />
-        </button>
-        <button
-          onClick={handleToggleMax}
-          className="w-7 h-7 rounded-lg flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer"
-          title={maximized ? '还原' : '最大化'}
-        >
-          {maximized ? <Copy className="w-3 h-3" /> : <Square className="w-3 h-3" />}
-        </button>
-        <button
-          onClick={() => window.animeBox?.windowControls.close()}
-          className="w-7 h-7 rounded-lg flex items-center justify-center text-zinc-400 hover:text-white hover:bg-rose-500/80 transition-colors cursor-pointer"
-          title="关闭"
-        >
-          <X className="w-3.5 h-3.5" />
-        </button>
+        <span className="hidden md:inline text-[11px] text-zinc-500 font-mono">
+          {activeDomainMeta.label}模式 · Ctrl+Shift+H 快速隐藏
+        </span>
       </div>
     </header>
   );

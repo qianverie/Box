@@ -10,6 +10,7 @@ import {
   FolderOpen,
   SlidersHorizontal,
   AppWindow,
+  EyeOff,
 } from 'lucide-react';
 
 function Toggle({ active, accentClass = 'bg-emerald-500', onClick }) {
@@ -183,6 +184,24 @@ export default function SettingsModal({
               active={settings.minimizeToTray !== false}
               accentClass="bg-emerald-500"
               onClick={() => onUpdate({ minimizeToTray: settings.minimizeToTray === false })}
+            />
+          </div>
+
+          {/* Boss Key */}
+          <div className="flex items-center justify-between gap-4">
+            <div className="space-y-0.5">
+              <div className="font-medium text-white flex items-center gap-2">
+                <EyeOff className="w-4 h-4 text-zinc-300" />
+                全局老板键快速隐藏 (Ctrl+Shift+H)
+              </div>
+              <div className="text-xs text-zinc-400">
+                任意窗口按下快捷键瞬间静音、暂停音视频并隐藏主界面至托盘
+              </div>
+            </div>
+            <Toggle
+              active={settings.bossKeyEnabled !== false}
+              accentClass="bg-emerald-500"
+              onClick={() => onUpdate({ bossKeyEnabled: settings.bossKeyEnabled === false })}
             />
           </div>
 

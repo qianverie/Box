@@ -3,6 +3,8 @@ const path = require('path');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
 const { resolveEpisodeStream } = require('./sniffer.cjs');
+const { buildZipBuffer, buildEpubBuffer, fetchNovelChapterContent } = require('./novelEngine.cjs');
+const { fetchComicPages } = require('./comicEngine.cjs');
 
 const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -71,18 +73,10 @@ class DownloadManager {
     this._persistAndNotify(forceBroadcast);
   }
 
-  async enqueue({ animeTitle, episode, source, streamInfo }) {
+  _createAndRunTask(taskFields, runner) {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const downloadDir = this.store.getSettings().downloadDir;
-    fs.mkdirSync(downloadDir, { recursive: true });
-
-    const baseName = sanitizeFileName(`${animeTitle} - ${episode.name}`);
     const task = {
       id,
-      animeTitle,
-      episodeName: episode.name,
-      sourceName: source?.title || source?.name || '',
-      category: source?.category || 'anime',
       status: 'resolving',
       percent: 0,
       downloadedBytes: 0,
@@ -91,6 +85,7 @@ class DownloadManager {
       filePath: '',
       error: '',
       createdAt: Date.now(),
+      ...taskFields,
     };
 
     this.tasks = [task, ...this.tasks];
@@ -99,17 +94,233 @@ class DownloadManager {
     const controller = new AbortController();
     this.activeControllers.set(id, controller);
 
-    this._runDownload(id, baseName, downloadDir, episode, source, streamInfo, controller).catch(
-      (err) => {
+    Promise.resolve()
+      .then(() => runner(id, controller))
+      .catch((err) => {
         if (controller.signal.aborted) {
           this._updateTask(id, { status: 'cancelled', speedBps: 0 }, true);
         } else {
           this._updateTask(id, { status: 'failed', error: err.message, speedBps: 0 }, true);
         }
-      }
-    );
+      })
+      .finally(() => {
+        this.activeControllers.delete(id);
+      });
 
     return task;
+  }
+
+  async enqueue({ animeTitle, episode, source, streamInfo }) {
+    const downloadDir = this.store.getSettings().downloadDir;
+    fs.mkdirSync(downloadDir, { recursive: true });
+    const baseName = sanitizeFileName(`${animeTitle} - ${episode.name}`);
+    return this._createAndRunTask(
+      {
+        mediaType: 'video',
+        animeTitle,
+        episodeName: episode.name,
+        sourceName: source?.title || source?.name || '',
+        category: source?.category || 'anime',
+      },
+      (id, controller) =>
+        this._runDownload(id, baseName, downloadDir, episode, source, streamInfo, controller)
+    );
+  }
+
+  async enqueueComicChapter({ comicTitle, chapter, source, format = 'cbz' }) {
+    const downloadDir = path.join(this.store.getSettings().downloadDir, 'Comics');
+    fs.mkdirSync(downloadDir, { recursive: true });
+    const baseName = sanitizeFileName(`${comicTitle} - ${chapter.name}`);
+
+    return this._createAndRunTask(
+      {
+        mediaType: 'comic',
+        animeTitle: comicTitle,
+        episodeName: chapter.name,
+        sourceName: source?.name || '',
+        category: source?.category || 'comic',
+      },
+      async (id, controller) => {
+        const res = await fetchComicPages(source, chapter, this.streamProxy);
+        const rawUrls = res?.rawUrls || [];
+        if (!rawUrls.length) throw new Error('未能获取到漫画章节图片');
+        if (controller.signal.aborted) throw new Error('已取消');
+
+        this._updateTask(id, { status: 'downloading' }, true);
+        const referer = res.referer || source.baseURL || '';
+        const headers = this._buildHeaders(referer, DEFAULT_UA);
+        const files = new Array(rawUrls.length);
+        let completed = 0;
+        let downloadedBytes = 0;
+
+        let cursor = 0;
+        const workers = Array.from({ length: Math.min(4, rawUrls.length) }, async () => {
+          while (cursor < rawUrls.length) {
+            if (controller.signal.aborted) throw new Error('已取消');
+            const idx = cursor++;
+            const imgUrl = rawUrls[idx];
+            const resp = await fetch(imgUrl, { headers, signal: controller.signal });
+            if (!resp.ok) throw new Error(`第 ${idx + 1} 页下载失败 (${resp.status})`);
+            const buf = Buffer.from(await resp.arrayBuffer());
+            const ct = resp.headers.get('content-type') || '';
+            const ext = ct.includes('webp') ? 'webp' : ct.includes('png') ? 'png' : 'jpg';
+            files[idx] = { name: `${String(idx + 1).padStart(4, '0')}.${ext}`, data: buf };
+            completed += 1;
+            downloadedBytes += buf.length;
+            this._updateTask(id, {
+              percent: Math.round((completed / rawUrls.length) * 100),
+              downloadedBytes,
+            });
+          }
+        });
+        await Promise.all(workers);
+
+        let finalPath = '';
+        if (format === 'folder') {
+          finalPath = path.join(downloadDir, baseName);
+          fs.mkdirSync(finalPath, { recursive: true });
+          for (const f of files) {
+            fs.writeFileSync(path.join(finalPath, f.name), f.data);
+          }
+        } else {
+          finalPath = this._uniqueFilePath(downloadDir, baseName, 'cbz');
+          const zipBuf = buildZipBuffer(files.map((f) => ({ ...f, storeOnly: true })));
+          fs.writeFileSync(finalPath, zipBuf);
+        }
+
+        this._updateTask(
+          id,
+          {
+            status: 'completed',
+            percent: 100,
+            downloadedBytes,
+            totalBytes: downloadedBytes,
+            speedBps: 0,
+            filePath: finalPath,
+          },
+          true
+        );
+      }
+    );
+  }
+
+  async enqueueNovelExport({ novelTitle, author, chapters, source, format = 'epub' }) {
+    const downloadDir = path.join(this.store.getSettings().downloadDir, 'Novels');
+    fs.mkdirSync(downloadDir, { recursive: true });
+    const baseName = sanitizeFileName(novelTitle);
+
+    return this._createAndRunTask(
+      {
+        mediaType: 'novel',
+        animeTitle: novelTitle,
+        episodeName: `${chapters.length} 章 (${format.toUpperCase()})`,
+        sourceName: source?.name || '',
+        category: source?.category || 'novel',
+      },
+      async (id, controller) => {
+        if (!chapters?.length) throw new Error('章节列表为空');
+        this._updateTask(id, { status: 'downloading' }, true);
+
+        const loaded = new Array(chapters.length);
+        let done = 0;
+        let downloadedBytes = 0;
+        let cursor = 0;
+        const workers = Array.from({ length: Math.min(4, chapters.length) }, async () => {
+          while (cursor < chapters.length) {
+            if (controller.signal.aborted) throw new Error('已取消');
+            const idx = cursor++;
+            const ch = chapters[idx];
+            try {
+              const res = await fetchNovelChapterContent(source, ch);
+              const text = res?.text || '（本章节内容抓取失败）';
+              loaded[idx] = { title: ch.name, text };
+              downloadedBytes += Buffer.byteLength(text, 'utf8');
+            } catch {
+              loaded[idx] = { title: ch.name, text: '（本章节加载超时）' };
+            }
+            done += 1;
+            this._updateTask(id, {
+              percent: Math.round((done / chapters.length) * 100),
+              downloadedBytes,
+            });
+          }
+        });
+        await Promise.all(workers);
+
+        const ext = format === 'txt' ? 'txt' : 'epub';
+        const finalPath = this._uniqueFilePath(downloadDir, baseName, ext);
+        if (ext === 'txt') {
+          const fullText = `${novelTitle}\n作者：${author || '未知'}\n\n${loaded
+            .map((c) => `${c.title}\n\n${c.text}\n`)
+            .join('\n----------------------------------------\n\n')}`;
+          fs.writeFileSync(finalPath, fullText, 'utf8');
+        } else {
+          const epubBuf = buildEpubBuffer({ title: novelTitle, author, chapters: loaded });
+          fs.writeFileSync(finalPath, epubBuf);
+        }
+
+        const size = fs.statSync(finalPath).size;
+        this._updateTask(
+          id,
+          {
+            status: 'completed',
+            percent: 100,
+            downloadedBytes: size,
+            totalBytes: size,
+            speedBps: 0,
+            filePath: finalPath,
+          },
+          true
+        );
+      }
+    );
+  }
+
+  async enqueueMusicTrack({ track, resolved }) {
+    const downloadDir = path.join(this.store.getSettings().downloadDir, 'Music');
+    fs.mkdirSync(downloadDir, { recursive: true });
+    const rawUrl = resolved?.rawUrl || resolved?.playUrl;
+    if (!rawUrl) throw new Error('缺少可用音频下载地址');
+    const isFlac = /\.flac(\?|$)/i.test(rawUrl) || Number(resolved?.br) >= 700;
+    const ext = isFlac ? 'flac' : 'mp3';
+    const baseName = sanitizeFileName(`${track.artist || '未知'} - ${track.title}`);
+
+    return this._createAndRunTask(
+      {
+        mediaType: 'music',
+        animeTitle: track.title,
+        episodeName: `${track.artist || '未知'} · ${ext.toUpperCase()}`,
+        sourceName: track.sourceName || '',
+        category: 'music',
+      },
+      async (id, controller) => {
+        this._updateTask(id, { status: 'downloading' }, true);
+        const resp = await fetch(rawUrl, {
+          headers: this._buildHeaders('https://music.163.com/', DEFAULT_UA),
+          signal: controller.signal,
+        });
+        if (!resp.ok) throw new Error(`下载失败 HTTP ${resp.status}`);
+        const buf = Buffer.from(await resp.arrayBuffer());
+        const finalPath = this._uniqueFilePath(downloadDir, baseName, ext);
+        fs.writeFileSync(finalPath, buf);
+        if (resolved?.lyric) {
+          const lrcPath = finalPath.replace(/\.[^.]+$/, '.lrc');
+          fs.writeFileSync(lrcPath, resolved.lyric, 'utf8');
+        }
+        this._updateTask(
+          id,
+          {
+            status: 'completed',
+            percent: 100,
+            downloadedBytes: buf.length,
+            totalBytes: buf.length,
+            speedBps: 0,
+            filePath: finalPath,
+          },
+          true
+        );
+      }
+    );
   }
 
   cancel(id) {
@@ -127,7 +338,7 @@ class DownloadManager {
     const target = this.tasks.find((t) => t.id === id);
     if (deleteFile && target?.filePath && fs.existsSync(target.filePath)) {
       try {
-        fs.unlinkSync(target.filePath);
+        fs.rmSync(target.filePath, { recursive: true, force: true });
       } catch {
         // ignore
       }
