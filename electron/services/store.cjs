@@ -46,6 +46,7 @@ class AppStore {
       platforms: path.join(this.dataDir, 'platforms.json'),
       iptvSources: path.join(this.dataDir, 'iptv-sources.json'),
       musicPlaylists: path.join(this.dataDir, 'music-playlists.json'),
+      neteaseAuth: path.join(this.dataDir, 'netease-auth.json'),
     };
     this._initDefaults();
   }
@@ -233,6 +234,20 @@ class AppStore {
     if (!this.files[key]) return list;
     this._writeJson(this.files[key], list);
     return list;
+  }
+
+  getNeteaseAuth() {
+    return this._readJson(this.files.neteaseAuth, null);
+  }
+
+  saveNeteaseAuth(auth) {
+    this._writeJson(this.files.neteaseAuth, auth || null);
+    return auth || null;
+  }
+
+  clearNeteaseAuth() {
+    this._writeJson(this.files.neteaseAuth, null);
+    return null;
   }
 
   exportBackup() {

@@ -39,7 +39,8 @@
   "dependencies": {
     "hls.js": "^1.5.18",
     "jsdom": "^25.0.1",
-    "lucide-react": "^0.468.0"
+    "lucide-react": "^0.468.0",
+    "qrcode": "^1.5.4"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.0.0",

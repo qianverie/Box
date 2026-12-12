@@ -45,6 +45,12 @@ const {
   searchMusicAll,
   resolveMusicTrack,
   fetchMusicDiscover,
+  createNeteaseQrLogin,
+  checkNeteaseQrLogin,
+  loginNeteaseWithCookie,
+  getNeteaseAccountProfile,
+  fetchNeteaseUserPlaylists,
+  fetchNeteasePlaylistDetail,
 } = require('./services/musicEngine.cjs');
 const {
   DEFAULT_IPTV_SUBSCRIPTIONS,
@@ -595,11 +601,62 @@ function registerIpc() {
   };
   ipcMain.handle('music:sourcesList', () => getMusicSources());
   ipcMain.handle('music:sourcesSave', (_, next) => store.saveJsonList('musicSources', next || DEFAULT_MUSIC_SOURCES));
-  ipcMain.handle('music:discover', () => fetchMusicDiscover(streamProxy));
-  ipcMain.handle('music:searchAll', (_, keyword) => searchMusicAll(getMusicSources(), keyword));
-  ipcMain.handle('music:resolveTrack', (_, track) => resolveMusicTrack(track, streamProxy));
+  ipcMain.handle('music:discover', (_, { force = false } = {}) =>
+    fetchMusicDiscover(streamProxy, store.getNeteaseAuth(), force)
+  );
+  ipcMain.handle('music:searchAll', (_, keyword) =>
+    searchMusicAll(getMusicSources(), keyword, streamProxy, store.getNeteaseAuth())
+  );
+  ipcMain.handle('music:resolveTrack', (_, track) =>
+    resolveMusicTrack(track, streamProxy, store.getNeteaseAuth())
+  );
   ipcMain.handle('music:playlistsList', () => store.getJsonList('musicPlaylists', []));
   ipcMain.handle('music:playlistsSave', (_, lists) => store.saveJsonList('musicPlaylists', lists || []));
+
+  ipcMain.handle('music:neteaseStatus', async () => {
+    const auth = store.getNeteaseAuth();
+    if (!auth?.cookie) return { loggedIn: false, profile: null };
+    const profile = await getNeteaseAccountProfile(auth.cookie);
+    if (!profile) {
+      return { loggedIn: Boolean(auth.profile), profile: auth.profile || null, stale: true };
+    }
+    const nextAuth = { cookie: auth.cookie, profile, updatedAt: Date.now() };
+    store.saveNeteaseAuth(nextAuth);
+    return { loggedIn: true, profile };
+  });
+  ipcMain.handle('music:neteaseQrCreate', () => createNeteaseQrLogin());
+  ipcMain.handle('music:neteaseQrCheck', async (_, unikey) => {
+    const res = await checkNeteaseQrLogin(unikey);
+    if (res?.status === 'authorized' && res.cookie) {
+      store.saveNeteaseAuth({ cookie: res.cookie, profile: res.profile, updatedAt: Date.now() });
+    }
+    return {
+      code: res.code,
+      status: res.status,
+      message: res.message,
+      nickname: res.nickname || res.profile?.nickname || '',
+      avatarUrl: res.avatarUrl || res.profile?.avatarUrl || '',
+      profile: res.profile || null,
+    };
+  });
+  ipcMain.handle('music:neteaseLoginCookie', async (_, rawCookie) => {
+    const res = await loginNeteaseWithCookie(rawCookie);
+    store.saveNeteaseAuth({ cookie: res.cookie, profile: res.profile, updatedAt: Date.now() });
+    return { ok: true, profile: res.profile };
+  });
+  ipcMain.handle('music:neteaseLogout', () => {
+    store.clearNeteaseAuth();
+    return { ok: true };
+  });
+  ipcMain.handle('music:neteaseUserPlaylists', async () => {
+    const auth = store.getNeteaseAuth();
+    if (!auth?.cookie || !auth?.profile?.userId) return [];
+    return fetchNeteaseUserPlaylists(auth.profile.userId, auth.cookie, streamProxy);
+  });
+  ipcMain.handle('music:neteasePlaylistDetail', (_, idOrUrl) => {
+    const auth = store.getNeteaseAuth();
+    return fetchNeteasePlaylistDetail(idOrUrl, auth?.cookie || '', streamProxy);
+  });
   ipcMain.handle('downloads:musicTrack', (_, { track, resolved }) =>
     downloadManager.enqueueMusicTrack({ track, resolved })
   );
