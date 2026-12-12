@@ -1,0 +1,95 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    color-scheme: dark;
+    --ease-calm: cubic-bezier(0.25, 1, 0.5, 1);
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+  }
+
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.16);
+    border-radius: 9999px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.3);
+  }
+}
+
+.app-drag {
+  -webkit-app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+@keyframes pageFade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes modalIn {
+  from { opacity: 0; transform: scale(0.98); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes backdropIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes pulsePlay {
+  0% { opacity: 0.65; transform: scale(0.9); }
+  100% { opacity: 0; transform: scale(1.4); }
+}
+
+.anim-page {
+  animation: pageFade 180ms ease-out both;
+}
+
+.anim-modal {
+  animation: modalIn 170ms var(--ease-calm) both;
+}
+
+.anim-backdrop {
+  animation: backdropIn 140ms ease-out both;
+}
+
+.anim-ripple {
+  animation: pulsePlay 420ms ease-out forwards;
+}
+
+/* Specular glass sweep on card hover */
+.card-sheen {
+  position: relative;
+  overflow: hidden;
+}
+
+.card-sheen::after {
+  content: "";
+  position: absolute;
+  inset: -40% -80%;
+  background: linear-gradient(115deg, transparent 42%, rgba(255, 255, 255, 0.11) 50%, transparent 58%);
+  transform: translateX(-60%);
+  transition: transform 550ms var(--ease-calm);
+  pointer-events: none;
+}
+
+.group:hover .card-sheen::after {
+  transform: translateX(60%);
+}

@@ -1,0 +1,333 @@
+const DEFAULT_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+const FEED_CACHE_TTL_MS = 10 * 60 * 1000;
+const feedCache = new Map();
+const indexCache = new Map();
+
+async function fetchJson(url, timeoutMs = 9000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(url, {
+      headers: { 'User-Agent': DEFAULT_UA, Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    return await resp.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchAnimeFeed(page = 1) {
+  const limit = 12;
+  const offset = (Math.max(1, page) - 1) * limit;
+  try {
+    const j = await fetchJson(
+      `https://m3u8.girigirilove.com/api.php/Vod/get_list?offset=${offset}&limit=${limit}`
+    );
+    const rows = j?.info?.rows || [];
+    if (rows.length > 0) {
+      return rows.map((row) => ({
+        title: row.vod_name,
+        cover: row.vod_pic || '',
+        remarks: row.vod_remarks || '热播新番',
+        blurb: row.vod_blurb || '',
+        sourceId: 'giriGiriLove',
+        sourceName: 'GiriGiri 爱动漫',
+        category: 'anime',
+        detailUrl: String(row.vod_id),
+      }));
+    }
+  } catch {
+    // fallback to huazidm
+  }
+
+  try {
+    const j = await fetchJson(`https://www.huazidm.com/api/videos?page=${page}&pageSize=${limit}`);
+    return (j?.list || []).map((row) => ({
+      title: row.vodName,
+      cover: row.vodPic || '',
+      remarks: row.vodRemarks || row.vodArea || '动漫推荐',
+      blurb: row.vodBlurb || '',
+      sourceId: 'huazidm',
+      sourceName: '花子动漫',
+      category: 'anime',
+      detailUrl: String(row.vodId),
+    }));
+  } catch {
+    return [];
+  }
+}
+
+async function fetchMacCmsCategoryFeed(providers, typeId, category, page = 1) {
+  for (const p of providers) {
+    try {
+      const sep = p.apiUrl.includes('?') ? '&' : '?';
+      const typeParam = typeId ? `&t=${typeId}` : '';
+      const j = await fetchJson(`${p.apiUrl}${sep}ac=detail${typeParam}&pg=${page}`);
+      const list = (j?.list || []).filter(
+        (item) =>
+          item?.vod_name &&
+          item?.vod_id &&
+          !/预告/.test(item.vod_name)
+      );
+      if (list.length > 0) {
+        return list.slice(0, 12).map((item) => ({
+          title: item.vod_name,
+          cover: item.vod_pic || '',
+          remarks: [item.type_name, item.vod_remarks].filter(Boolean).join(' · '),
+          blurb: item.vod_blurb || '',
+          sourceId: p.id,
+          sourceName: p.name,
+          category,
+          detailUrl: String(item.vod_id),
+        }));
+      }
+    } catch {
+      // try next provider
+    }
+  }
+  return [];
+}
+
+const MOVIE_PROVIDERS = [
+  { id: 'lzzy', name: '量子影视', apiUrl: 'https://cj.lziapi.com/api.php/provide/vod' },
+  { id: 'ikunzy', name: 'iKun 影视', apiUrl: 'https://ikunzyapi.com/api.php/provide/vod' },
+  { id: 'guangsuzy', name: '光速影视', apiUrl: 'https://api.guangsuapi.com/api.php/provide/vod' },
+];
+
+async function fetchDiscoverFeeds({ includeMovies = true, page = 1, force = false } = {}) {
+  const cacheKey = `${includeMovies ? 1 : 0}:${page}`;
+  const cached = feedCache.get(cacheKey);
+  if (!force && cached && Date.now() - cached.fetchedAt < FEED_CACHE_TTL_MS) {
+    return cached;
+  }
+
+  const movieTypeIds = [6, 7, 9, 8, 11];
+  const seriesTypeIds = [13, 15, 16, 14, 13];
+  const movieTypeId = movieTypeIds[(Math.max(1, page) - 1) % movieTypeIds.length];
+  const seriesTypeId = seriesTypeIds[(Math.max(1, page) - 1) % seriesTypeIds.length];
+
+  const [anime, movies, series] = await Promise.all([
+    fetchAnimeFeed(page),
+    includeMovies
+      ? fetchMacCmsCategoryFeed(MOVIE_PROVIDERS, movieTypeId, 'movie', page)
+      : Promise.resolve([]),
+    includeMovies
+      ? fetchMacCmsCategoryFeed(MOVIE_PROVIDERS, seriesTypeId, 'movie', page)
+      : Promise.resolve([]),
+  ]);
+
+  const result = {
+    fetchedAt: Date.now(),
+    page,
+    anime,
+    movies,
+    series,
+  };
+  feedCache.set(cacheKey, result);
+  return result;
+}
+
+const LZZY_TYPE_MAP = {
+  movie: {
+    all: [6, 7, 9, 11],
+    动作片: 6,
+    喜剧片: 7,
+    爱情片: 8,
+    科幻片: 9,
+    恐怖片: 10,
+    剧情片: 11,
+    战争片: 12,
+    记录片: 20,
+  },
+  series: {
+    all: [13, 22, 15, 16],
+    国产剧: 13,
+    香港剧: 14,
+    港剧: 14,
+    韩国剧: 15,
+    韩剧: 15,
+    欧美剧: 16,
+    台湾剧: 21,
+    台剧: 21,
+    港台剧: [14, 21],
+    日本剧: 22,
+    日剧: 22,
+    海外剧: 23,
+    泰国剧: 24,
+    泰剧: 24,
+  },
+  variety: {
+    all: [25, 27, 26, 28],
+    大陆综艺: 25,
+    港台综艺: 26,
+    日韩综艺: 27,
+    欧美综艺: 28,
+  },
+  anime_maccms: {
+    all: 30,
+    日韩动漫: 30,
+    国产动漫: 29,
+    欧美动漫: 31,
+  },
+};
+
+const IKUN_EXTRA_MOVIE_MAP = {
+  惊悚片: 13,
+  悬疑片: 17,
+  犯罪片: 18,
+  动画片: 22,
+};
+
+async function fetchMacCmsMergedIndex(provider, typeIds, year, page) {
+  const ids = Array.isArray(typeIds) ? typeIds : [typeIds];
+  const responses = await Promise.all(
+    ids.map(async (tid) => {
+      const url = new URL(provider.apiUrl);
+      url.searchParams.set('ac', 'detail');
+      url.searchParams.set('t', String(tid));
+      url.searchParams.set('pg', String(page));
+      if (year !== 'all') url.searchParams.set('year', year);
+      try {
+        return await fetchJson(url.toString());
+      } catch {
+        return null;
+      }
+    })
+  );
+
+  const lists = responses.map((r) =>
+    (r?.list || []).filter((item) => item?.vod_name && !/预告/.test(item.vod_name))
+  );
+
+  // Interleave items evenly when merging multiple sub-types
+  const merged = [];
+  const seen = new Set();
+  const maxLen = Math.max(0, ...lists.map((l) => l.length));
+  for (let i = 0; i < maxLen && merged.length < 18; i += 1) {
+    for (const lst of lists) {
+      if (i < lst.length && merged.length < 18) {
+        const it = lst[i];
+        const key = String(it.vod_id);
+        if (!seen.has(key)) {
+          seen.add(key);
+          merged.push(it);
+        }
+      }
+    }
+  }
+
+  const total = responses.reduce((sum, r) => sum + (Number(r?.total) || 0), 0);
+  const pageCount = Math.max(1, ...responses.map((r) => Number(r?.pagecount) || 1));
+
+  return {
+    fetchedAt: Date.now(),
+    items: merged.map((item) => ({
+      title: item.vod_name,
+      cover: item.vod_pic || '',
+      remarks: [item.vod_year, item.type_name, item.vod_remarks].filter(Boolean).join(' · '),
+      blurb: item.vod_blurb || '',
+      sourceId: provider.id,
+      sourceName: provider.name,
+      category,
+      detailUrl: String(item.vod_id),
+    })),
+    total: total || merged.length,
+    page,
+    pageCount,
+  };
+}
+
+async function fetchIndexCatalog({
+  channel = 'anime',
+  genre = 'all',
+  year = 'all',
+  sort = 'latest',
+  page = 1,
+  includeMovies = true,
+} = {}) {
+  if ((channel === 'movie' || channel === 'series' || channel === 'variety') && !includeMovies) {
+    return { items: [], total: 0, page: 1, pageCount: 1 };
+  }
+
+  const cacheKey = JSON.stringify({ channel, genre, year, sort, page });
+  const cached = indexCache.get(cacheKey);
+  if (cached && Date.now() - cached.fetchedAt < FEED_CACHE_TTL_MS) {
+    return cached;
+  }
+
+  if (channel === 'anime') {
+    const useLzzyAnime = genre === '国产动漫' || genre === '欧美动漫';
+    if (!useLzzyAnime) {
+      const params = new URLSearchParams({
+        page: String(page),
+        pageSize: '18',
+      });
+      if (year !== 'all') params.set('year', year);
+      if (sort === 'hits') params.set('sort', 'hits');
+      if (genre === '日韩动漫') params.set('area', '日本');
+      else if (genre !== 'all') params.set('q', genre);
+
+      try {
+        const j = await fetchJson(`https://www.huazidm.com/api/videos?${params.toString()}`);
+        const list = j?.list || [];
+        if (list.length > 0 || genre !== 'all') {
+          const out = {
+            fetchedAt: Date.now(),
+            items: list.map((row) => ({
+              title: row.vodName,
+              cover: row.vodPic || '',
+              remarks: [row.vodYear, row.vodArea, row.vodRemarks].filter(Boolean).join(' · '),
+              blurb: row.vodBlurb || '',
+              sourceId: 'huazidm',
+              sourceName: '花子动漫',
+              category: 'anime',
+              detailUrl: String(row.vodId),
+            })),
+            total: j?.total || list.length,
+            page,
+            pageCount: Math.max(1, Math.ceil((j?.total || list.length) / 18)),
+          };
+          indexCache.set(cacheKey, out);
+          return out;
+        }
+      } catch {
+        // fallback to lzzy anime categories
+      }
+    }
+
+    const typeId = LZZY_TYPE_MAP.anime_maccms[genre] || 30;
+    const out = await fetchMacCmsMergedIndex(
+      { id: 'lzzy', name: '量子影视', apiUrl: 'https://cj.lziapi.com/api.php/provide/vod' },
+      typeId,
+      year,
+      page,
+      'anime'
+    );
+    indexCache.set(cacheKey, out);
+    return out;
+  }
+
+  // Movie / Series / Variety via lzzy or ikunzy
+  const useIkun = channel === 'movie' && Boolean(IKUN_EXTRA_MOVIE_MAP[genre]);
+  const typeIds = useIkun
+    ? IKUN_EXTRA_MOVIE_MAP[genre]
+    : LZZY_TYPE_MAP[channel]?.[genre];
+
+  if (!typeIds) {
+    return { items: [], total: 0, page: 1, pageCount: 1 };
+  }
+
+  const provider = useIkun
+    ? { id: 'ikunzy', name: 'iKun 影视', apiUrl: 'https://ikunzyapi.com/api.php/provide/vod' }
+    : { id: 'lzzy', name: '量子影视', apiUrl: 'https://cj.lziapi.com/api.php/provide/vod' };
+
+  const out = await fetchMacCmsMergedIndex(provider, typeIds, year, page, 'movie');
+  indexCache.set(cacheKey, out);
+  return out;
+}
+
+module.exports = { fetchDiscoverFeeds, fetchIndexCatalog };
