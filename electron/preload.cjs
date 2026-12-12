@@ -150,6 +150,12 @@ contextBridge.exposeInMainWorld('animeBox', {
     neteaseUserPlaylists: () => ipcRenderer.invoke('music:neteaseUserPlaylists'),
     neteasePlaylistDetail: (idOrUrl) => ipcRenderer.invoke('music:neteasePlaylistDetail', idOrUrl),
   },
+  usage: {
+    get: () => ipcRenderer.invoke('usage:get'),
+    sessionStart: () => ipcRenderer.invoke('usage:sessionStart'),
+    tick: (payload) => ipcRenderer.invoke('usage:tick', payload),
+    updateMeta: (patch) => ipcRenderer.invoke('usage:updateMeta', patch),
+  },
   platforms: {
     list: () => ipcRenderer.invoke('platforms:list'),
     save: (list) => ipcRenderer.invoke('platforms:save', list),

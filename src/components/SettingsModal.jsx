@@ -9,6 +9,7 @@ import {
   Upload,
   FolderOpen,
   SlidersHorizontal,
+  Sparkles,
   AppWindow,
   EyeOff,
 } from 'lucide-react';
@@ -166,6 +167,24 @@ export default function SettingsModal({
               active={settings.enableMovieSources !== false}
               accentClass="bg-emerald-500"
               onClick={() => onUpdate({ enableMovieSources: settings.enableMovieSources === false })}
+            />
+          </div>
+
+          {/* Welcome Hub on Startup */}
+          <div className="flex items-center justify-between gap-4">
+            <div className="space-y-0.5">
+              <div className="font-medium text-white flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-zinc-300" />
+                每次启动首先打开欢迎中枢页
+              </div>
+              <div className="text-xs text-zinc-400">
+                展示用时统计、继续上次观看/阅读、今日新番与网易云同步；随时点击左上角 ✦ 也可返回欢迎页
+              </div>
+            </div>
+            <Toggle
+              active={settings.showWelcomeOnStartup !== false}
+              accentClass="bg-emerald-500"
+              onClick={() => onUpdate({ showWelcomeOnStartup: settings.showWelcomeOnStartup === false })}
             />
           </div>
 

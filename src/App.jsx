@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import TitleBar, { DOMAIN_SUB_TABS } from './components/TitleBar.jsx';
+import WelcomeView from './components/WelcomeView.jsx';
 import DiscoverView from './components/DiscoverView.jsx';
 import IndexView from './components/IndexView.jsx';
 import ScheduleView from './components/ScheduleView.jsx';
@@ -19,9 +20,12 @@ import SettingsModal from './components/SettingsModal.jsx';
 import AdBlockModal from './components/AdBlockModal.jsx';
 
 export default function App() {
-  const [domain, setDomain] = useState('video'); // video | comic | novel | music | platforms
+  const [domain, setDomain] = useState('welcome'); // welcome | video | comic | novel | music | platforms
   const [subPage, setSubPage] = useState('discover');
   const [prevSubPage, setPrevSubPage] = useState('discover');
+  const [usageStats, setUsageStats] = useState(null);
+  const [sessionSeconds, setSessionSeconds] = useState(0);
+  const initialBootHandledRef = useRef(false);
 
   const [sources, setSources] = useState([]);
   const [favorites, setFavorites] = useState([]);
@@ -39,6 +43,7 @@ export default function App() {
     autoSelectBestSource: true,
     minimizeToTray: true,
     bossKeyEnabled: true,
+    showWelcomeOnStartup: true,
   });
   const [adblockStats, setAdblockStats] = useState({ blockedCount: 0, recentBlocked: [] });
   const [adblockOpen, setAdblockOpen] = useState(false);
@@ -100,12 +105,29 @@ export default function App() {
         setSources(srcs || []);
         setFavorites(favs || []);
         setHistory(hist || []);
-        if (cfg) setSettings(cfg);
+        if (cfg) {
+          setSettings(cfg);
+          if (!initialBootHandledRef.current) {
+            initialBootHandledRef.current = true;
+            if (cfg.showWelcomeOnStartup === false) {
+              setDomain((d) => (d === 'welcome' ? 'video' : d));
+            }
+          }
+        }
         if (stats) setAdblockStats(stats);
         setDownloads(dls || []);
       })
       .catch(() => {});
   };
+
+  const domainRef = useRef(domain);
+  const hasActiveAudioRef = useRef(false);
+  useEffect(() => {
+    domainRef.current = domain;
+  }, [domain]);
+  useEffect(() => {
+    hasActiveAudioRef.current = audioQueue.length > 0 && Boolean(resolvedTrack?.playUrl);
+  }, [audioQueue.length, resolvedTrack?.playUrl]);
 
   useEffect(() => {
     const api = window.animeBox;
@@ -114,6 +136,23 @@ export default function App() {
     reloadAllState();
     loadCalendar(false);
     loadFeeds(1, false);
+    api.usage?.sessionStart?.().then((st) => st && setUsageStats(st)).catch(() => {});
+
+    const secTimer = setInterval(() => {
+      if (!document.hidden) setSessionSeconds((s) => s + 1);
+    }, 1000);
+
+    const usageTickTimer = setInterval(() => {
+      if (document.hidden) return;
+      api.usage
+        ?.tick?.({
+          domain: domainRef.current,
+          deltaSec: 15,
+          musicPlaying: hasActiveAudioRef.current,
+        })
+        .then((st) => st && setUsageStats(st))
+        .catch(() => {});
+    }, 15000);
 
     const unsubDl = api.downloads.onUpdated((tasks) => {
       setDownloads(tasks || []);
@@ -153,6 +192,8 @@ export default function App() {
 
     return () => {
       clearInterval(timer);
+      clearInterval(secTimer);
+      clearInterval(usageTickTimer);
       unsubDl?.();
       unsubNav?.();
       unsubHidden?.();
@@ -188,14 +229,17 @@ export default function App() {
     }
   };
 
-  const handleDomainChange = (nextDomain) => {
+  const handleDomainChange = (nextDomain, nextSubPage = null) => {
     setActiveAnime(null);
     setActiveComic(null);
     setActiveNovel(null);
     setMusicStageOpen(false);
     setDomain(nextDomain);
+    if (nextDomain === 'welcome') return;
     const tabs = DOMAIN_SUB_TABS[nextDomain] || [];
-    if (!tabs.some((t) => t.id === subPage)) {
+    if (nextSubPage && tabs.some((t) => t.id === nextSubPage)) {
+      setSubPage(nextSubPage);
+    } else if (!tabs.some((t) => t.id === subPage)) {
       setSubPage(tabs[0]?.id || 'discover');
     }
   };
@@ -204,7 +248,8 @@ export default function App() {
     const q = (rawQuery || '').trim();
     if (!q) return;
 
-    const effectiveDomain = targetDomain === 'platforms' ? 'video' : targetDomain;
+    const effectiveDomain =
+      targetDomain === 'platforms' || targetDomain === 'welcome' ? 'video' : targetDomain;
 
     setDomain(effectiveDomain);
     setSubPage('search');
@@ -297,6 +342,40 @@ export default function App() {
   );
 
   const handleResumeHistory = (histItem) => {
+    if (histItem.mediaType === 'comic') {
+      openComicDetail(
+        {
+          title: histItem.title,
+          cover: histItem.cover,
+          sourceId: histItem.sourceId,
+          sourceName: histItem.sourceName,
+          category: 'comic',
+          detailUrl: histItem.detailUrl,
+        },
+        {
+          chapterIndex: histItem.chapterIndex || 0,
+          pageIndex: histItem.pageIndex || 0,
+        }
+      );
+      return;
+    }
+    if (histItem.mediaType === 'novel') {
+      openNovelDetail(
+        {
+          title: histItem.title,
+          cover: histItem.cover,
+          sourceId: histItem.sourceId,
+          sourceName: histItem.sourceName,
+          category: 'novel',
+          detailUrl: histItem.detailUrl,
+        },
+        {
+          chapterIndex: histItem.chapterIndex || 0,
+          scrollRatio: histItem.scrollRatio || 0,
+        }
+      );
+      return;
+    }
     openAnimeDetail(
       {
         title: histItem.title,
@@ -429,6 +508,7 @@ export default function App() {
       <TitleBar
         domain={domain}
         onDomainChange={handleDomainChange}
+        onGoHome={() => handleDomainChange('welcome')}
         subPage={subPage}
         isDetailView={isDetailView}
         onSubPageChange={(next) => {
@@ -453,7 +533,33 @@ export default function App() {
           key={`${domain}-${subPage}-${activeAnime?.detailUrl || ''}-${activeComic?.detailUrl || ''}-${activeNovel?.detailUrl || ''}-${musicStageOpen}`}
           className="anim-page"
         >
-          {domain === 'video' ? (
+          {domain === 'welcome' ? (
+            <WelcomeView
+              brandName="追番盒 · 视听中枢"
+              personalMode={false}
+              history={history}
+              favorites={favorites}
+              downloads={downloads}
+              calendar={calendar}
+              feeds={feeds}
+              usageStats={usageStats}
+              sessionSeconds={sessionSeconds}
+              blockedCount={adblockStats.blockedCount || 0}
+              activeTrack={audioQueue[audioIndex] || null}
+              resolvedTrack={resolvedTrack}
+              onNavigateDomain={(dom, sub) => handleDomainChange(dom, sub)}
+              onQuickSearch={(dom, q) => runSearchForDomain(dom, q)}
+              onResumeHistory={handleResumeHistory}
+              onOpenDirectItem={(item) => openAnimeDetail(item, null)}
+              onPlayTrack={playMusicTrack}
+              onOpenMusicStage={() => {
+                setDomain('music');
+                setMusicStageOpen(true);
+              }}
+              onOpenAdBlock={() => setAdblockOpen(true)}
+              onUsageMetaChange={(next) => setUsageStats(next)}
+            />
+          ) : domain === 'video' ? (
             activeAnime ? (
               <PlayerDetailView
                 animeItem={activeAnime}

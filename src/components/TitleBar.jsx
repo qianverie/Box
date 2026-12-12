@@ -62,6 +62,7 @@ export const DOMAIN_SUB_TABS = {
 export default function TitleBar({
   domain,
   onDomainChange,
+  onGoHome,
   subPage,
   isDetailView,
   onSubPageChange,
@@ -79,7 +80,11 @@ export default function TitleBar({
   const inputRef = useRef(null);
   const btnRefs = useRef({});
 
-  const activeDomainMeta = DOMAINS.find((d) => d.id === domain) || DOMAINS[0];
+  const activeDomainMeta = DOMAINS.find((d) => d.id === domain) || {
+    id: 'welcome',
+    label: '欢迎中枢',
+    searchPlaceholder: '搜索影视 / 番剧 / 电影...',
+  };
   const subTabs = DOMAIN_SUB_TABS[domain] || DOMAIN_SUB_TABS.video;
 
   useEffect(() => {
@@ -134,13 +139,22 @@ export default function TitleBar({
         <div className="flex items-center gap-3.5 min-w-0 app-no-drag">
           <button
             onClick={() => {
-              onDomainChange('video');
-              onSubPageChange('discover');
+              if (onGoHome) onGoHome();
+              else {
+                onDomainChange('video');
+                onSubPageChange('discover');
+              }
             }}
-            title="回到首页"
+            title="回到欢迎首页"
             className="flex items-center gap-2 shrink-0 cursor-pointer group active:scale-[0.97] transition-transform"
           >
-            <span className="w-6 h-6 rounded-lg bg-gradient-to-br from-white/25 to-white/5 border border-white/15 text-white text-[11px] flex items-center justify-center group-hover:border-white/35 group-hover:rotate-12 transition-all duration-300">
+            <span
+              className={`w-6 h-6 rounded-lg border text-[11px] flex items-center justify-center group-hover:border-white/40 group-hover:rotate-12 transition-all duration-300 ${
+                domain === 'welcome'
+                  ? 'bg-white text-black border-white shadow-sm'
+                  : 'bg-gradient-to-br from-white/25 to-white/5 border-white/15 text-white'
+              }`}
+            >
               ✦
             </span>
           </button>
@@ -249,48 +263,50 @@ export default function TitleBar({
         </div>
       </div>
 
-      {/* Tier 2: Dynamic Sub-Navigation Rail with Sliding Pill */}
-      <div className="h-10 border-b border-white/[0.06] bg-[#0a0b10]/75 px-5 flex items-center justify-between">
-        <nav className="relative flex items-center gap-0.5 p-0.5 rounded-lg bg-white/[0.025] border border-white/[0.05] overflow-x-auto">
-          <div
-            className="absolute top-0.5 bottom-0.5 rounded-md bg-white/[0.12] border border-white/[0.08] pointer-events-none"
-            style={{
-              left: `${sliderStyle.left}px`,
-              width: `${sliderStyle.width}px`,
-              opacity: sliderStyle.opacity,
-              transition:
-                'left 200ms cubic-bezier(0.25, 1, 0.5, 1), width 200ms cubic-bezier(0.25, 1, 0.5, 1), opacity 140ms ease',
-            }}
-          />
-          {subTabs.map((item) => {
-            const isActive = !isDetailView && subPage === item.id;
-            const showDot =
-              (item.id === 'library' && domain === 'video' && newUpdatesCount > 0) ||
-              (item.id === 'downloads' && activeDownloadsCount > 0);
-            const dotColor = item.id === 'library' ? 'bg-rose-400' : 'bg-sky-400';
+      {/* Tier 2: Dynamic Sub-Navigation Rail with Sliding Pill (hidden on Welcome Hub) */}
+      {domain !== 'welcome' && (
+        <div className="h-10 border-b border-white/[0.06] bg-[#0a0b10]/75 px-5 flex items-center justify-between">
+          <nav className="relative flex items-center gap-0.5 p-0.5 rounded-lg bg-white/[0.025] border border-white/[0.05] overflow-x-auto">
+            <div
+              className="absolute top-0.5 bottom-0.5 rounded-md bg-white/[0.12] border border-white/[0.08] pointer-events-none"
+              style={{
+                left: `${sliderStyle.left}px`,
+                width: `${sliderStyle.width}px`,
+                opacity: sliderStyle.opacity,
+                transition:
+                  'left 200ms cubic-bezier(0.25, 1, 0.5, 1), width 200ms cubic-bezier(0.25, 1, 0.5, 1), opacity 140ms ease',
+              }}
+            />
+            {subTabs.map((item) => {
+              const isActive = !isDetailView && subPage === item.id;
+              const showDot =
+                (item.id === 'library' && domain === 'video' && newUpdatesCount > 0) ||
+                (item.id === 'downloads' && activeDownloadsCount > 0);
+              const dotColor = item.id === 'library' ? 'bg-rose-400' : 'bg-sky-400';
 
-            return (
-              <button
-                key={`${domain}-${item.id}`}
-                ref={(el) => {
-                  btnRefs.current[`${domain}-${item.id}`] = el;
-                }}
-                onClick={() => onSubPageChange(item.id)}
-                className={`relative z-10 px-3 py-1 rounded-md text-xs transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
-                  isActive ? 'text-white font-medium' : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                <span>{item.label}</span>
-                {showDot && <span className={`w-1.5 h-1.5 rounded-full ${dotColor}`} />}
-              </button>
-            );
-          })}
-        </nav>
+              return (
+                <button
+                  key={`${domain}-${item.id}`}
+                  ref={(el) => {
+                    btnRefs.current[`${domain}-${item.id}`] = el;
+                  }}
+                  onClick={() => onSubPageChange(item.id)}
+                  className={`relative z-10 px-3 py-1 rounded-md text-xs transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
+                    isActive ? 'text-white font-medium' : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <span>{item.label}</span>
+                  {showDot && <span className={`w-1.5 h-1.5 rounded-full ${dotColor}`} />}
+                </button>
+              );
+            })}
+          </nav>
 
-        <span className="hidden md:inline text-[11px] text-zinc-500 font-mono">
-          {activeDomainMeta.label}模式 · Ctrl+Shift+H 快速隐藏
-        </span>
-      </div>
+          <span className="hidden md:inline text-[11px] text-zinc-500 font-mono">
+            {activeDomainMeta.label}模式 · Ctrl+Shift+H 快速隐藏
+          </span>
+        </div>
+      )}
     </header>
   );
 }

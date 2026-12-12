@@ -726,6 +726,12 @@ function registerIpc() {
     downloadManager.enqueueMusicTrack({ track, resolved })
   );
 
+  // ======================== Usage Telemetry ========================
+  ipcMain.handle('usage:get', () => store.getUsageStats());
+  ipcMain.handle('usage:sessionStart', () => store.recordUsageSessionStart());
+  ipcMain.handle('usage:tick', (_, payload) => store.recordUsageTick(payload || {}));
+  ipcMain.handle('usage:updateMeta', (_, patch) => store.updateUsageMeta(patch || {}));
+
   // ======================== Platforms & IPTV ========================
   const DEFAULT_PLATFORMS = [
     { id: 'bilibili', name: '哔哩哔哩', url: 'https://www.bilibili.com/', kind: 'video', cssClean: true, builtin: true },

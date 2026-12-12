@@ -18,6 +18,7 @@ const DEFAULT_SETTINGS = {
   minimizeToTray: true,
   bossKeyEnabled: true,
   bossKey: 'CommandOrControl+Shift+H',
+  showWelcomeOnStartup: true,
   readerTheme: 'obsidian',
   readerFontSize: 18,
   readerLineHeight: 1.85,
@@ -47,6 +48,7 @@ class AppStore {
       iptvSources: path.join(this.dataDir, 'iptv-sources.json'),
       musicPlaylists: path.join(this.dataDir, 'music-playlists.json'),
       neteaseAuth: path.join(this.dataDir, 'netease-auth.json'),
+      usageStats: path.join(this.dataDir, 'usage-stats.json'),
     };
     this._initDefaults();
   }
@@ -248,6 +250,129 @@ class AppStore {
   clearNeteaseAuth() {
     this._writeJson(this.files.neteaseAuth, null);
     return null;
+  }
+
+  _localDateKey(d = new Date()) {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  _buildDefaultUsage() {
+    const today = this._localDateKey();
+    return {
+      totalSec: 0,
+      domains: { video: 0, comic: 0, novel: 0, music: 0, platforms: 0, welcome: 0 },
+      daily: {
+        [today]: {
+          totalSec: 0,
+          domains: { video: 0, comic: 0, novel: 0, music: 0, platforms: 0, welcome: 0 },
+        },
+      },
+      sessions: 0,
+      streakDays: 1,
+      lastVisitDate: today,
+      quickNotes: '',
+    };
+  }
+
+  _enrichUsage(raw) {
+    const base = raw && typeof raw === 'object' ? raw : this._buildDefaultUsage();
+    const today = this._localDateKey();
+    const daily = base.daily || {};
+    const weekBars = [];
+    for (let offset = 6; offset >= 0; offset -= 1) {
+      const dt = new Date();
+      dt.setDate(dt.getDate() - offset);
+      const key = this._localDateKey(dt);
+      const label = offset === 0 ? '今日' : `${dt.getMonth() + 1}/${dt.getDate()}`;
+      weekBars.push({
+        date: key,
+        label,
+        totalSec: Number(daily[key]?.totalSec || 0),
+      });
+    }
+    return {
+      ...base,
+      domains: {
+        video: 0,
+        comic: 0,
+        novel: 0,
+        music: 0,
+        platforms: 0,
+        welcome: 0,
+        ...(base.domains || {}),
+      },
+      todaySec: Number(daily[today]?.totalSec || 0),
+      todayDomains: daily[today]?.domains || {},
+      weekBars,
+    };
+  }
+
+  getUsageStats() {
+    const data = this._readJson(this.files.usageStats, null) || this._buildDefaultUsage();
+    return this._enrichUsage(data);
+  }
+
+  recordUsageSessionStart() {
+    const data = this._readJson(this.files.usageStats, null) || this._buildDefaultUsage();
+    const today = this._localDateKey();
+    const yesterdayDt = new Date();
+    yesterdayDt.setDate(yesterdayDt.getDate() - 1);
+    const yesterday = this._localDateKey(yesterdayDt);
+
+    if (data.lastVisitDate !== today) {
+      data.streakDays = data.lastVisitDate === yesterday ? Number(data.streakDays || 1) + 1 : 1;
+      data.lastVisitDate = today;
+    }
+    data.sessions = Number(data.sessions || 0) + 1;
+    if (!data.daily) data.daily = {};
+    if (!data.daily[today]) {
+      data.daily[today] = { totalSec: 0, domains: { video: 0, comic: 0, novel: 0, music: 0, platforms: 0, welcome: 0 } };
+    }
+    this._writeJson(this.files.usageStats, data);
+    return this._enrichUsage(data);
+  }
+
+  recordUsageTick({ domain = 'welcome', deltaSec = 15, musicPlaying = false } = {}) {
+    const sec = Math.max(1, Math.min(120, Number(deltaSec || 15)));
+    const dom = ['video', 'comic', 'novel', 'music', 'platforms', 'welcome'].includes(domain) ? domain : 'welcome';
+    const data = this._readJson(this.files.usageStats, null) || this._buildDefaultUsage();
+    const today = this._localDateKey();
+
+    data.totalSec = Number(data.totalSec || 0) + sec;
+    if (!data.domains) data.domains = {};
+    data.domains[dom] = Number(data.domains[dom] || 0) + sec;
+    if (musicPlaying && dom !== 'music') {
+      data.domains.music = Number(data.domains.music || 0) + sec;
+    }
+
+    if (!data.daily) data.daily = {};
+    if (!data.daily[today]) {
+      data.daily[today] = { totalSec: 0, domains: { video: 0, comic: 0, novel: 0, music: 0, platforms: 0, welcome: 0 } };
+    }
+    data.daily[today].totalSec = Number(data.daily[today].totalSec || 0) + sec;
+    data.daily[today].domains[dom] = Number(data.daily[today].domains[dom] || 0) + sec;
+
+    const keys = Object.keys(data.daily).sort();
+    if (keys.length > 45) {
+      for (const oldKey of keys.slice(0, keys.length - 45)) {
+        delete data.daily[oldKey];
+      }
+    }
+
+    this._writeJson(this.files.usageStats, data);
+    return this._enrichUsage(data);
+  }
+
+  updateUsageMeta(patch = {}) {
+    const data = this._readJson(this.files.usageStats, null) || this._buildDefaultUsage();
+    if (typeof patch.quickNotes === 'string') {
+      data.quickNotes = patch.quickNotes.slice(0, 600);
+    }
+    this._writeJson(this.files.usageStats, data);
+    return this._enrichUsage(data);
   }
 
   exportBackup() {
