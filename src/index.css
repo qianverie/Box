@@ -3,7 +3,8 @@
 @layer base {
   :root {
     color-scheme: dark;
-    --ease-calm: cubic-bezier(0.25, 1, 0.5, 1);
+    --ease-native: cubic-bezier(0.22, 1, 0.36, 1);
+    --ease-snappy: cubic-bezier(0.2, 0.8, 0.2, 1);
   }
 
   * {
@@ -38,41 +39,196 @@
   -webkit-app-region: no-drag;
 }
 
-@keyframes pageFade {
-  from { opacity: 0; }
-  to { opacity: 1; }
+@keyframes pageSlideIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.996);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes heroReveal {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes staggerItem {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes popoverIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes floatBarIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
 }
 
 @keyframes modalIn {
-  from { opacity: 0; transform: scale(0.98); }
-  to { opacity: 1; transform: scale(1); }
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
 }
 
 @keyframes backdropIn {
-  from { opacity: 0; }
-  to { opacity: 1; }
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
 @keyframes pulsePlay {
-  0% { opacity: 0.65; transform: scale(0.9); }
-  100% { opacity: 0; transform: scale(1.4); }
+  0% {
+    opacity: 0.65;
+    transform: scale(0.9);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.4);
+  }
+}
+
+@keyframes eqBar {
+  0%, 100% {
+    transform: scaleY(0.32);
+  }
+  50% {
+    transform: scaleY(1);
+  }
 }
 
 .anim-page {
-  animation: pageFade 180ms ease-out both;
+  animation: pageSlideIn 220ms var(--ease-native) both;
+  will-change: transform, opacity;
+}
+
+.anim-hero {
+  animation: heroReveal 280ms var(--ease-native) both;
+  will-change: transform, opacity;
+}
+
+.anim-popover {
+  animation: popoverIn 190ms var(--ease-native) both;
+  transform-origin: bottom right;
+  will-change: transform, opacity;
+}
+
+.anim-float {
+  animation: floatBarIn 240ms var(--ease-native) both;
+  will-change: transform, opacity;
 }
 
 .anim-modal {
-  animation: modalIn 170ms var(--ease-calm) both;
+  animation: modalIn 210ms var(--ease-native) both;
+  will-change: transform, opacity;
 }
 
 .anim-backdrop {
-  animation: backdropIn 140ms ease-out both;
+  animation: backdropIn 160ms ease-out both;
 }
 
 .anim-ripple {
   animation: pulsePlay 420ms ease-out forwards;
 }
+
+/* Native cascading card / row reveal */
+.anim-stagger > * {
+  animation: staggerItem 260ms var(--ease-native) both;
+}
+.anim-stagger > *:nth-child(1) { animation-delay: 0ms; }
+.anim-stagger > *:nth-child(2) { animation-delay: 18ms; }
+.anim-stagger > *:nth-child(3) { animation-delay: 36ms; }
+.anim-stagger > *:nth-child(4) { animation-delay: 54ms; }
+.anim-stagger > *:nth-child(5) { animation-delay: 72ms; }
+.anim-stagger > *:nth-child(6) { animation-delay: 90ms; }
+.anim-stagger > *:nth-child(7) { animation-delay: 108ms; }
+.anim-stagger > *:nth-child(8) { animation-delay: 126ms; }
+.anim-stagger > *:nth-child(9) { animation-delay: 144ms; }
+.anim-stagger > *:nth-child(10) { animation-delay: 162ms; }
+.anim-stagger > *:nth-child(11) { animation-delay: 180ms; }
+.anim-stagger > *:nth-child(12) { animation-delay: 198ms; }
+.anim-stagger > *:nth-child(n+13) { animation-delay: 210ms; }
+
+/* Card tactile hover & press */
+.card-elevate {
+  transition:
+    transform 240ms var(--ease-native),
+    border-color 200ms ease,
+    box-shadow 260ms var(--ease-native),
+    background-color 200ms ease;
+}
+
+.card-elevate:hover {
+  transform: translate3d(0, -3px, 0);
+  box-shadow: 0 16px 36px -8px rgba(0, 0, 0, 0.55);
+}
+
+.card-elevate:active {
+  transform: translate3d(0, -1px, 0) scale(0.985);
+}
+
+/* Subtle tactile click on interactive pills & buttons */
+.btn-tactile {
+  transition:
+    transform 150ms var(--ease-snappy),
+    background-color 180ms ease,
+    border-color 180ms ease,
+    color 180ms ease,
+    box-shadow 200ms ease;
+}
+
+.btn-tactile:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+/* Audio equalizer indicator */
+.eq-bar {
+  display: inline-block;
+  width: 2.5px;
+  border-radius: 9999px;
+  background: currentColor;
+  transform-origin: bottom;
+}
+.eq-bar-1 { height: 11px; animation: eqBar 720ms ease-in-out infinite 0ms; }
+.eq-bar-2 { height: 14px; animation: eqBar 620ms ease-in-out infinite 160ms; }
+.eq-bar-3 { height: 9px; animation: eqBar 800ms ease-in-out infinite 310ms; }
 
 /* Specular glass sweep on card hover */
 .card-sheen {
@@ -84,12 +240,29 @@
   content: "";
   position: absolute;
   inset: -40% -80%;
-  background: linear-gradient(115deg, transparent 42%, rgba(255, 255, 255, 0.11) 50%, transparent 58%);
+  background: linear-gradient(115deg, transparent 42%, rgba(255, 255, 255, 0.12) 50%, transparent 58%);
   transform: translateX(-60%);
-  transition: transform 550ms var(--ease-calm);
+  transition: transform 560ms var(--ease-native);
   pointer-events: none;
 }
 
 .group:hover .card-sheen::after {
   transform: translateX(60%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .anim-page,
+  .anim-hero,
+  .anim-popover,
+  .anim-float,
+  .anim-modal,
+  .anim-backdrop,
+  .anim-stagger > * {
+    animation: none !important;
+  }
+  .card-elevate,
+  .btn-tactile,
+  .card-sheen::after {
+    transition: none !important;
+  }
 }

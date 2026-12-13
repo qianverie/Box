@@ -297,7 +297,7 @@ export default function WelcomeView({
   return (
     <div className="max-w-[1380px] mx-auto px-5 sm:px-7 py-4 lg:h-[calc(100vh-52px)] flex flex-col gap-3.5 overflow-y-auto lg:overflow-hidden">
       {/* Slim Top Command & Greeting Strip */}
-      <header className="shrink-0 flex flex-col lg:flex-row lg:items-center justify-between gap-3 rounded-2xl border border-white/[0.08] bg-[#0b0d14]/90 px-5 py-3">
+      <header className="anim-hero shrink-0 flex flex-col lg:flex-row lg:items-center justify-between gap-3 rounded-2xl border border-white/[0.08] bg-[#0b0d14]/90 px-5 py-3">
         <div className="flex items-center gap-4 min-w-0">
           <div className="hidden sm:flex flex-col items-center justify-center px-3 py-1 rounded-xl bg-white/[0.05] border border-white/[0.08] shrink-0">
             <span className="text-sm font-bold font-mono text-white leading-tight">{timeCtx.clock}</span>
@@ -400,7 +400,7 @@ export default function WelcomeView({
             </div>
 
             {continueItems.length > 0 ? (
-              <div className="flex-1 min-h-0 grid grid-cols-3 gap-3">
+              <div className="anim-stagger flex-1 min-h-0 grid grid-cols-3 gap-3">
                 {continueItems.map((entry, idx) => {
                   const it = entry.item;
                   const isHist = entry.kind === 'history';
@@ -408,7 +408,7 @@ export default function WelcomeView({
                     <button
                       key={`${it.key || it.detailUrl}-${idx}`}
                       onClick={() => (isHist ? onResumeHistory?.(it) : onOpenDirectItem?.(it))}
-                      className="group relative h-full min-h-[175px] rounded-2xl overflow-hidden border border-white/[0.08] hover:border-white/30 bg-[#12141e] text-left cursor-pointer transition-all"
+                      className="group card-sheen card-elevate relative h-full min-h-[175px] rounded-2xl overflow-hidden border border-white/[0.08] hover:border-white/30 bg-[#12141e] text-left cursor-pointer"
                     >
                       <PosterImg
                         src={it.cover}
@@ -443,7 +443,7 @@ export default function WelcomeView({
 
           {/* Compact 5-Domain Quick Portal + Live Platforms */}
           <section className="shrink-0 rounded-2xl border border-white/[0.08] bg-[#0b0d14]/90 p-3.5 space-y-2.5">
-            <div className="grid grid-cols-4 gap-2">
+            <div className="anim-stagger grid grid-cols-4 gap-2">
               {[
                 { id: 'video', sub: 'discover', label: '影视番剧', count: `${counts.videoFav} 收藏`, icon: Film, tone: 'text-emerald-300 bg-emerald-500/12 border-emerald-400/20' },
                 { id: 'comic', sub: 'discover', label: '漫画馆', count: `${counts.comicFav} 书架`, icon: BookOpen, tone: 'text-sky-300 bg-sky-500/12 border-sky-400/20' },
@@ -453,7 +453,7 @@ export default function WelcomeView({
                 <button
                   key={tile.id}
                   onClick={() => onNavigateDomain?.(tile.id, tile.sub)}
-                  className="group rounded-xl border border-white/[0.07] bg-white/[0.025] hover:bg-white/[0.08] hover:border-white/[0.2] p-2.5 text-left cursor-pointer transition-all"
+                  className="group card-elevate rounded-xl border border-white/[0.07] bg-white/[0.025] hover:bg-white/[0.08] hover:border-white/[0.22] p-2.5 text-left cursor-pointer"
                 >
                   <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-2 ${tile.tone}`}>
                     <tile.icon className="w-3.5 h-3.5" />
@@ -510,14 +510,14 @@ export default function WelcomeView({
             </div>
 
             {todayBangumi.length > 0 ? (
-              <div className="flex-1 min-h-0 grid grid-cols-3 grid-rows-2 gap-2.5">
+              <div className="anim-stagger flex-1 min-h-0 grid grid-cols-3 grid-rows-2 gap-2.5">
                 {todayBangumi.map((bgm) => {
                   const title = bgm.nameCn || bgm.name;
                   return (
                     <button
                       key={bgm.id}
                       onClick={() => onQuickSearch?.('video', title)}
-                      className="group relative h-full min-h-[120px] rounded-xl overflow-hidden border border-white/[0.08] hover:border-white/30 bg-[#12141e] text-left cursor-pointer transition-all"
+                      className="group card-sheen card-elevate relative h-full min-h-[120px] rounded-xl overflow-hidden border border-white/[0.08] hover:border-white/30 bg-[#12141e] text-left cursor-pointer"
                       title={title}
                     >
                       <PosterImg

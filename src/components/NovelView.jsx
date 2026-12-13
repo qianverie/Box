@@ -58,7 +58,7 @@ export default function NovelView({
             ))}
           </div>
         ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
+          <div className="anim-stagger grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
             {discoverItems.map((item, idx) => (
               <AnimeCard
                 key={`${item.sourceId}-${item.detailUrl}-${idx}`}
@@ -132,7 +132,7 @@ export default function NovelView({
             <span className="text-xs">正在检索书源...</span>
           </div>
         ) : visibleItems.length > 0 ? (
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
+          <div className="anim-stagger grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
             {visibleItems.map((item, idx) => (
               <AnimeCard
                 key={`${item.sourceId}-${item.detailUrl}-${idx}`}
@@ -181,7 +181,7 @@ export default function NovelView({
         </div>
 
         {list.length > 0 ? (
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
+          <div key={libTab} className="anim-stagger grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
             {list.map((item) => (
               <AnimeCard
                 key={item.key}

@@ -133,7 +133,7 @@ export default function LibraryView({
       {/* Content */}
       {tab === 'history' ? (
         history.length > 0 ? (
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+          <div className="anim-stagger grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
             {history.map((item) => {
               const pct =
                 item.duration > 0 ? Math.round((item.currentTime / item.duration) * 100) : 10;
@@ -166,7 +166,7 @@ export default function LibraryView({
           </div>
         )
       ) : filteredFavorites.length > 0 ? (
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+        <div className="anim-stagger grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
           {filteredFavorites.map((item) => (
             <AnimeCard
               key={item.key}

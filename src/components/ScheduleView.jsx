@@ -70,9 +70,9 @@ export default function ScheduleView({ calendar, loading, onRefresh, onSelectAni
             <button
               key={day.weekday?.id}
               onClick={() => setSelectedDay(day.weekday?.id)}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer ${
+              className={`btn-tactile px-3.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
                 isActive
-                  ? 'bg-white/[0.12] text-white shadow-sm'
+                  ? 'bg-white/[0.14] text-white shadow-sm'
                   : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.04]'
               }`}
             >
@@ -96,7 +96,7 @@ export default function ScheduleView({ calendar, loading, onRefresh, onSelectAni
           ))}
         </div>
       ) : filteredItems.length > 0 ? (
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+        <div key={activeDayObj?.weekday?.id || selectedDay} className="anim-stagger grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
           {filteredItems.map((item) => (
             <AnimeCard
               key={item.id}

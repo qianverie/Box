@@ -347,11 +347,11 @@ export default function MusicView({
     if (!loginModalOpen) return null;
     return (
       <div
-        className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+        className="anim-backdrop fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
         onClick={() => setLoginModalOpen(false)}
       >
         <div
-          className="w-full max-w-md rounded-3xl border border-white/[0.12] bg-[#0e1017]/95 p-6 shadow-2xl space-y-5"
+          className="anim-modal w-full max-w-md rounded-3xl border border-white/[0.12] bg-[#0e1017]/95 p-6 shadow-2xl space-y-5"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="flex items-center justify-between">
@@ -510,8 +510,16 @@ export default function MusicView({
         }`}
       >
         <div className="flex items-center gap-3 min-w-0 flex-1">
-          <span className="w-5 text-center text-[11px] font-mono text-zinc-500 shrink-0">
-            {isPlayingThis ? <Sparkles className="w-3.5 h-3.5 text-white inline" /> : idx + 1}
+          <span className="w-5 text-center text-[11px] font-mono text-zinc-500 shrink-0 flex items-center justify-center">
+            {isPlayingThis ? (
+              <span className="inline-flex items-end gap-[2px] h-3.5 text-white">
+                <span className="eq-bar eq-bar-1" />
+                <span className="eq-bar eq-bar-2" />
+                <span className="eq-bar eq-bar-3" />
+              </span>
+            ) : (
+              idx + 1
+            )}
           </span>
           {track.cover ? (
             <img src={track.cover} alt="" className="w-10 h-10 rounded-xl object-cover shrink-0 border border-white/[0.08]" />
@@ -667,7 +675,7 @@ export default function MusicView({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+        <div className="anim-stagger grid grid-cols-1 lg:grid-cols-2 gap-2.5">
           {filtered.map((t, i) => renderTrackRow(t, filtered, i, true))}
         </div>
       </div>
@@ -823,7 +831,7 @@ export default function MusicView({
           <div className="space-y-10">
             {/* Hero Showcase matching DiscoverView aesthetic */}
             {heroTracks.length > 0 && (
-              <section className="relative overflow-hidden rounded-3xl border border-white/[0.1] bg-[#0b0c12] p-6 sm:p-7">
+              <section className="anim-hero relative overflow-hidden rounded-3xl border border-white/[0.1] bg-[#0b0c12] p-6 sm:p-7">
                 {heroCover && (
                   <img
                     src={heroCover}
@@ -908,12 +916,12 @@ export default function MusicView({
                   <h2 className="text-base font-bold text-white">官方实时榜单 · Official Charts</h2>
                   <span className="text-[11px] text-zinc-500">点击卡片展开完整榜单曲目</span>
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-4">
+                <div className="anim-stagger grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-4">
                   {discover.charts.map((chart) => (
                     <button
                       key={chart.id}
                       onClick={() => openNeteasePlaylist(chart.id)}
-                      className="group text-left rounded-2xl border border-white/[0.07] bg-[#111218]/90 hover:border-white/[0.2] overflow-hidden cursor-pointer transition-all"
+                      className="group card-sheen card-elevate text-left rounded-2xl border border-white/[0.07] bg-[#111218]/90 hover:border-white/[0.22] overflow-hidden cursor-pointer"
                     >
                       <div className="relative aspect-square overflow-hidden bg-white/[0.04]">
                         {chart.cover && (
@@ -960,7 +968,7 @@ export default function MusicView({
                     连播全部
                   </button>
                 </div>
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+                <div className="anim-stagger grid grid-cols-1 lg:grid-cols-2 gap-2.5">
                   {sec.items.map((t, i) => renderTrackRow(t, sec.items, i, true))}
                 </div>
               </section>
@@ -970,12 +978,12 @@ export default function MusicView({
             {discover.playlists?.length > 0 && (
               <section className="space-y-3.5">
                 <h2 className="text-base font-bold text-white">精选 ACG 与日语歌单</h2>
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
+                <div className="anim-stagger grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
                   {discover.playlists.map((pl) => (
                     <button
                       key={pl.id}
                       onClick={() => openNeteasePlaylist(pl.id)}
-                      className="group text-left rounded-2xl border border-white/[0.07] bg-[#111218]/90 hover:border-white/[0.2] overflow-hidden cursor-pointer transition-all"
+                      className="group card-sheen card-elevate text-left rounded-2xl border border-white/[0.07] bg-[#111218]/90 hover:border-white/[0.22] overflow-hidden cursor-pointer"
                     >
                       <div className="relative aspect-square overflow-hidden bg-white/[0.04]">
                         {pl.cover && (
@@ -1067,7 +1075,7 @@ export default function MusicView({
             <Loader2 className="w-7 h-7 animate-spin text-white" />
           </div>
         ) : visibleTracks.length > 0 ? (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+          <div className="anim-stagger grid grid-cols-1 lg:grid-cols-2 gap-2.5">
             {visibleTracks.map((t, i) => renderTrackRow(t, visibleTracks, i))}
           </div>
         ) : (
@@ -1185,12 +1193,12 @@ export default function MusicView({
               <Loader2 className="w-6 h-6 animate-spin text-white" />
             </div>
           ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 gap-4">
+            <div className="anim-stagger grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 gap-4">
               {userNeteasePlaylists.map((pl) => (
                 <button
                   key={pl.id}
                   onClick={() => openNeteasePlaylist(pl.id)}
-                  className="group text-left rounded-2xl border border-white/[0.08] bg-[#111218]/90 hover:border-white/[0.22] overflow-hidden cursor-pointer transition-all"
+                  className="group card-sheen card-elevate text-left rounded-2xl border border-white/[0.08] bg-[#111218]/90 hover:border-white/[0.24] overflow-hidden cursor-pointer"
                 >
                   <div className="relative aspect-square bg-white/[0.04] overflow-hidden">
                     {pl.cover && (
@@ -1249,7 +1257,7 @@ export default function MusicView({
         <section className="space-y-3">
           <h2 className="text-base font-bold text-white">本地红心曲目 ({likedSongs.length})</h2>
           {likedSongs.length > 0 ? (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+            <div className="anim-stagger grid grid-cols-1 lg:grid-cols-2 gap-2.5">
               {likedSongs.map((t, i) => renderTrackRow(t, likedSongs, i, true))}
             </div>
           ) : (

@@ -205,7 +205,7 @@ export default function GlobalAudioBar({
 
   const renderQueuePopover = (alignClass = 'bottom-16 right-5') =>
     queueOpen ? (
-      <div className={`fixed ${alignClass} z-50 w-80 max-h-80 rounded-2xl bg-[#111218]/95 backdrop-blur-2xl border border-white/[0.12] shadow-2xl overflow-hidden flex flex-col`}>
+      <div className={`anim-popover fixed ${alignClass} z-50 w-80 max-h-80 rounded-2xl bg-[#111218]/95 backdrop-blur-2xl border border-white/[0.12] shadow-2xl overflow-hidden flex flex-col`}>
         <div className="px-4 py-2.5 border-b border-white/[0.08] flex items-center justify-between">
           <span className="text-xs font-semibold text-white">播放队列 ({queue.length})</span>
           <button
@@ -262,9 +262,9 @@ export default function GlobalAudioBar({
           {renderQueuePopover('bottom-24 right-5')}
           <div
             style={floatPos ? { left: `${floatPos.x}px`, top: `${floatPos.y}px` } : undefined}
-            className={`fixed ${
+            className={`anim-float fixed ${
               floatPos ? '' : 'bottom-5 right-5'
-            } z-40 w-[330px] max-w-[calc(100vw-24px)] rounded-2xl bg-[#0e1017]/90 backdrop-blur-2xl border border-white/[0.13] shadow-[0_16px_48px_rgba(0,0,0,0.65)] overflow-hidden select-none`}
+            } z-40 w-[330px] max-w-[calc(100vw-24px)] rounded-2xl bg-[#0e1017]/90 backdrop-blur-2xl border border-white/[0.13] shadow-[0_16px_48px_rgba(0,0,0,0.65)] overflow-hidden select-none transition-[border-color,box-shadow] duration-200 hover:border-white/[0.24]`}
           >
             <div
               onMouseDown={(e) => {
@@ -318,7 +318,7 @@ export default function GlobalAudioBar({
                 </button>
                 <button
                   onClick={togglePlay}
-                  className="w-8 h-8 rounded-full bg-white hover:bg-zinc-200 text-black flex items-center justify-center cursor-pointer transition-colors"
+                  className="btn-tactile w-8 h-8 rounded-full bg-white hover:bg-zinc-200 text-black flex items-center justify-center cursor-pointer"
                   title={playing ? '暂停' : '播放'}
                 >
                   {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 fill-black ml-0.5" />}

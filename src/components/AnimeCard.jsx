@@ -21,6 +21,7 @@ export default function AnimeCard({
   actionSlot,
 }) {
   const [imgError, setImgError] = useState(false);
+  const [imgLoaded, setImgLoaded] = useState(false);
   const grad = GRADIENTS[(title || '').length % GRADIENTS.length];
   const isWide = variant === 'wide';
 
@@ -32,7 +33,7 @@ export default function AnimeCard({
       <div
         className={`relative w-full ${
           isWide ? 'aspect-video' : 'aspect-[2/3]'
-        } rounded-2xl overflow-hidden bg-zinc-900 border border-white/[0.08] group-hover:border-white/30 transition-colors duration-300 shadow-md group-hover:shadow-2xl`}
+        } rounded-2xl overflow-hidden bg-zinc-900 border border-white/[0.08] group-hover:border-white/30 card-elevate shadow-md`}
       >
         <div className="w-full h-full card-sheen relative">
           {cover && !imgError ? (
@@ -41,8 +42,11 @@ export default function AnimeCard({
               alt={title}
               loading="lazy"
               referrerPolicy="no-referrer"
+              onLoad={() => setImgLoaded(true)}
               onError={() => setImgError(true)}
-              className="w-full h-full object-cover group-hover:scale-[1.04] transition-transform duration-500 ease-out"
+              className={`w-full h-full object-cover group-hover:scale-[1.05] transition-all duration-500 ease-out ${
+                imgLoaded ? 'opacity-100' : 'opacity-0'
+              }`}
             />
           ) : (
             <div

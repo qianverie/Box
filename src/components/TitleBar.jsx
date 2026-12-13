@@ -76,8 +76,10 @@ export default function TitleBar({
   onOpenSettings,
 }) {
   const [maximized, setMaximized] = useState(false);
+  const [domainSlider, setDomainSlider] = useState({ left: 0, width: 0, opacity: 0 });
   const [sliderStyle, setSliderStyle] = useState({ left: 0, width: 0, opacity: 0 });
   const inputRef = useRef(null);
+  const domainBtnRefs = useRef({});
   const btnRefs = useRef({});
 
   const activeDomainMeta = DOMAINS.find((d) => d.id === domain) || {
@@ -101,8 +103,19 @@ export default function TitleBar({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  const syncSlider = () => {
-    if (isDetailView) {
+  const syncSliders = () => {
+    const activeDomBtn = domainBtnRefs.current[domain];
+    if (activeDomBtn) {
+      setDomainSlider({
+        left: activeDomBtn.offsetLeft,
+        width: activeDomBtn.offsetWidth,
+        opacity: 1,
+      });
+    } else {
+      setDomainSlider((prev) => ({ ...prev, opacity: 0 }));
+    }
+
+    if (isDetailView || domain === 'welcome') {
       setSliderStyle((prev) => ({ ...prev, opacity: 0 }));
       return;
     }
@@ -119,12 +132,12 @@ export default function TitleBar({
   };
 
   useLayoutEffect(() => {
-    syncSlider();
+    syncSliders();
   }, [domain, subPage, isDetailView]);
 
   useEffect(() => {
-    window.addEventListener('resize', syncSlider);
-    return () => window.removeEventListener('resize', syncSlider);
+    window.addEventListener('resize', syncSliders);
+    return () => window.removeEventListener('resize', syncSliders);
   }, [domain, subPage, isDetailView]);
 
   const handleToggleMax = async () => {
@@ -159,19 +172,31 @@ export default function TitleBar({
             </span>
           </button>
 
-          {/* Compact Media Domain Switcher */}
-          <div className="flex items-center gap-0.5 p-0.5 rounded-xl bg-white/[0.04] border border-white/[0.07]">
+          {/* Compact Media Domain Switcher with Gliding Pill */}
+          <div className="relative flex items-center gap-0.5 p-0.5 rounded-xl bg-white/[0.04] border border-white/[0.07]">
+            <div
+              className="absolute top-0.5 bottom-0.5 rounded-lg bg-white shadow-sm pointer-events-none"
+              style={{
+                transform: `translate3d(${domainSlider.left}px, 0, 0)`,
+                left: 0,
+                width: `${domainSlider.width}px`,
+                opacity: domainSlider.opacity,
+                transition:
+                  'transform 240ms cubic-bezier(0.22, 1, 0.36, 1), width 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease',
+              }}
+            />
             {DOMAINS.map((d) => {
               const Icon = d.icon;
               const active = domain === d.id;
               return (
                 <button
                   key={d.id}
+                  ref={(el) => {
+                    domainBtnRefs.current[d.id] = el;
+                  }}
                   onClick={() => onDomainChange(d.id)}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-white text-black shadow-sm font-semibold'
-                      : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.05]'
+                  className={`relative z-10 px-2.5 py-1 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors duration-200 cursor-pointer active:scale-95 ${
+                    active ? 'text-black font-semibold' : 'text-zinc-400 hover:text-zinc-100'
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -263,50 +288,57 @@ export default function TitleBar({
         </div>
       </div>
 
-      {/* Tier 2: Dynamic Sub-Navigation Rail with Sliding Pill (hidden on Welcome Hub) */}
-      {domain !== 'welcome' && (
-        <div className="h-10 border-b border-white/[0.06] bg-[#0a0b10]/75 px-5 flex items-center justify-between">
-          <nav className="relative flex items-center gap-0.5 p-0.5 rounded-lg bg-white/[0.025] border border-white/[0.05] overflow-x-auto">
-            <div
-              className="absolute top-0.5 bottom-0.5 rounded-md bg-white/[0.12] border border-white/[0.08] pointer-events-none"
-              style={{
-                left: `${sliderStyle.left}px`,
-                width: `${sliderStyle.width}px`,
-                opacity: sliderStyle.opacity,
-                transition:
-                  'left 200ms cubic-bezier(0.25, 1, 0.5, 1), width 200ms cubic-bezier(0.25, 1, 0.5, 1), opacity 140ms ease',
-              }}
-            />
-            {subTabs.map((item) => {
-              const isActive = !isDetailView && subPage === item.id;
-              const showDot =
-                (item.id === 'library' && domain === 'video' && newUpdatesCount > 0) ||
-                (item.id === 'downloads' && activeDownloadsCount > 0);
-              const dotColor = item.id === 'library' ? 'bg-rose-400' : 'bg-sky-400';
+      {/* Tier 2: Smooth Collapsible Dynamic Sub-Navigation Rail with Sliding Pill */}
+      <div
+        className={`grid transition-[grid-template-rows,opacity] duration-220 ease-out ${
+          domain === 'welcome' ? 'grid-rows-[0fr] opacity-0 pointer-events-none' : 'grid-rows-[1fr] opacity-100'
+        }`}
+      >
+        <div className="overflow-hidden">
+          <div className="h-10 border-b border-white/[0.06] bg-[#0a0b10]/75 px-5 flex items-center justify-between">
+            <nav className="relative flex items-center gap-0.5 p-0.5 rounded-lg bg-white/[0.025] border border-white/[0.05] overflow-x-auto">
+              <div
+                className="absolute top-0.5 bottom-0.5 rounded-md bg-white/[0.12] border border-white/[0.08] pointer-events-none"
+                style={{
+                  transform: `translate3d(${sliderStyle.left}px, 0, 0)`,
+                  left: 0,
+                  width: `${sliderStyle.width}px`,
+                  opacity: sliderStyle.opacity,
+                  transition:
+                    'transform 220ms cubic-bezier(0.22, 1, 0.36, 1), width 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease',
+                }}
+              />
+              {subTabs.map((item) => {
+                const isActive = !isDetailView && subPage === item.id;
+                const showDot =
+                  (item.id === 'library' && domain === 'video' && newUpdatesCount > 0) ||
+                  (item.id === 'downloads' && activeDownloadsCount > 0);
+                const dotColor = item.id === 'library' ? 'bg-rose-400' : 'bg-sky-400';
 
-              return (
-                <button
-                  key={`${domain}-${item.id}`}
-                  ref={(el) => {
-                    btnRefs.current[`${domain}-${item.id}`] = el;
-                  }}
-                  onClick={() => onSubPageChange(item.id)}
-                  className={`relative z-10 px-3 py-1 rounded-md text-xs transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
-                    isActive ? 'text-white font-medium' : 'text-zinc-400 hover:text-zinc-200'
-                  }`}
-                >
-                  <span>{item.label}</span>
-                  {showDot && <span className={`w-1.5 h-1.5 rounded-full ${dotColor}`} />}
-                </button>
-              );
-            })}
-          </nav>
+                return (
+                  <button
+                    key={`${domain}-${item.id}`}
+                    ref={(el) => {
+                      btnRefs.current[`${domain}-${item.id}`] = el;
+                    }}
+                    onClick={() => onSubPageChange(item.id)}
+                    className={`relative z-10 px-3 py-1 rounded-md text-xs transition-colors duration-150 cursor-pointer whitespace-nowrap flex items-center gap-1.5 active:scale-95 ${
+                      isActive ? 'text-white font-medium' : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    <span>{item.label}</span>
+                    {showDot && <span className={`w-1.5 h-1.5 rounded-full ${dotColor}`} />}
+                  </button>
+                );
+              })}
+            </nav>
 
-          <span className="hidden md:inline text-[11px] text-zinc-500 font-mono">
-            {activeDomainMeta.label}模式 · Ctrl+Shift+H 快速隐藏
-          </span>
+            <span className="hidden md:inline text-[11px] text-zinc-500 font-mono">
+              {activeDomainMeta.label}模式 · Ctrl+Shift+H 快速隐藏
+            </span>
+          </div>
         </div>
-      )}
+      </div>
     </header>
   );
 }
