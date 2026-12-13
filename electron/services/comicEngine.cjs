@@ -27,6 +27,120 @@ function decryptCopyMangaPayload(enc, key = '0p0zzpvv.nmn.oop') {
   }
 }
 
+const COPYMANGA_API_HOSTS = [
+  'https://api.copy202601.com',
+  'https://api.copy-manga.com',
+  'https://api.copy2000.online',
+  'https://api.mangacopy.com',
+];
+const COPYMANGA_WEB_HOSTS = [
+  'https://www.mangacopy.com',
+  'https://www.copy20.com',
+  'https://www.manga2026.xyz',
+];
+let dynamicCopyHostsCache = { at: 0, apiHosts: [], webHosts: [] };
+const COPYMANGA_AUTH_SECRET = Buffer.from('M2FmMDg1OTAzMTEwMzJlZmUwNjYwNTUwYTA1NjNhNTM=', 'base64').toString('utf8');
+
+let copyDeviceProfile = null;
+function randInt(min, max) {
+  return Math.floor(Math.random() * (max - min + 1)) + min;
+}
+function generateCopyDeviceProfile() {
+  const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  let pseudoid = '';
+  for (let i = 0; i < 16; i++) pseudoid += chars[randInt(0, chars.length - 1)];
+  const randUpper = () => String.fromCharCode(65 + randInt(0, 25));
+  return {
+    deviceinfo: `${randInt(1000000, 9999999)}V-${randInt(1000, 9999)}`,
+    device: `${randUpper()}${randUpper()}${randInt(0, 9)}${randUpper()}.${String(randInt(100000, 999999))}.${String(randInt(100, 999))}`,
+    pseudoid,
+  };
+}
+function getCopyMangaHeaders(region = '0', resetDevice = false) {
+  if (resetDevice || !copyDeviceProfile) {
+    copyDeviceProfile = generateCopyDeviceProfile();
+  }
+  const now = new Date();
+  const dt = `${now.getFullYear()}.${String(now.getMonth() + 1).padStart(2, '0')}.${String(now.getDate()).padStart(2, '0')}`;
+  const ts = String(Math.floor(now.getTime() / 1000));
+  const sig = crypto.createHmac('sha256', COPYMANGA_AUTH_SECRET).update(ts, 'utf8').digest('hex');
+  return {
+    'User-Agent': 'COPY/3.0.6',
+    source: 'copyApp',
+    deviceinfo: copyDeviceProfile.deviceinfo,
+    dt,
+    platform: '3',
+    referer: 'com.copymanga.app-3.0.6',
+    version: '3.0.6',
+    device: copyDeviceProfile.device,
+    pseudoid: copyDeviceProfile.pseudoid,
+    Accept: 'application/json',
+    region,
+    authorization: 'Token',
+    umstring: 'b4c89ca4104ea9a97750314d791520ac',
+    'x-auth-timestamp': ts,
+    'x-auth-signature': sig,
+  };
+}
+
+async function getLiveCopyHosts() {
+  if (Date.now() - dynamicCopyHostsCache.at < 30 * 60 * 1000 && dynamicCopyHostsCache.apiHosts.length > 0) {
+    return dynamicCopyHostsCache;
+  }
+  try {
+    const j = await fetchJson(
+      'https://api.copy-manga.com/api/v3/system/network2?platform=3',
+      getCopyMangaHeaders('0', false),
+      5000
+    );
+    const apiList = (j?.results?.api || [])
+      .flat()
+      .filter(Boolean)
+      .map((h) => (/^https?:\/\//i.test(h) ? h.replace(/\/+$/, '') : `https://${h.replace(/\/+$/, '')}`));
+    const shareList = (j?.results?.share || [])
+      .filter(Boolean)
+      .map((h) => (/^https?:\/\//i.test(h) ? h.replace(/\/+$/, '') : `https://${h.replace(/\/+$/, '')}`));
+    if (apiList.length > 0) {
+      dynamicCopyHostsCache = {
+        at: Date.now(),
+        apiHosts: Array.from(new Set([...apiList, ...COPYMANGA_API_HOSTS])),
+        webHosts: Array.from(new Set([...COPYMANGA_WEB_HOSTS, ...shareList])),
+      };
+      return dynamicCopyHostsCache;
+    }
+  } catch {
+    // fallback to static hosts
+  }
+  return { apiHosts: COPYMANGA_API_HOSTS, webHosts: COPYMANGA_WEB_HOSTS };
+}
+
+async function copyMangaFetchJson(apiPath, { baseUrl = '', timeoutMs = 10000 } = {}) {
+  const { apiHosts } = await getLiveCopyHosts();
+  const cleanBase = String(baseUrl || '').replace(/\/+$/, '');
+  const hosts = [...apiHosts];
+  if (cleanBase && /^https?:\/\//i.test(cleanBase) && cleanBase.includes('copy') && !hosts.includes(cleanBase)) {
+    hosts.push(cleanBase);
+  }
+
+  let lastErr = null;
+  for (let i = 0; i < hosts.length; i++) {
+    const host = hosts[i];
+    try {
+      const j = await fetchJson(`${host}${apiPath}`, getCopyMangaHeaders('0', i > 0), timeoutMs);
+      if (j?.code === 210 || j?.code === 429) {
+        lastErr = new Error(j?.message || `CopyManga rate limit (${j.code})`);
+        copyDeviceProfile = generateCopyDeviceProfile();
+        continue;
+      }
+      return j;
+    } catch (err) {
+      lastErr = err;
+      copyDeviceProfile = generateCopyDeviceProfile();
+    }
+  }
+  throw lastErr || new Error('CopyManga API unavailable');
+}
+
 const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
@@ -65,7 +179,7 @@ const DEFAULT_COMIC_SOURCES = [
     id: 'copymanga',
     name: '拷贝漫画 API',
     tag: '繁中 · 热门',
-    baseURL: 'https://api.mangacopy.com',
+    baseURL: 'https://api.copy202601.com',
     category: 'comic',
     mode: 'copymanga',
     enabled: true,
@@ -74,19 +188,38 @@ const DEFAULT_COMIC_SOURCES = [
 ];
 
 async function fetchText(url, headers = {}, timeoutMs = 10000) {
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), timeoutMs);
-  try {
-    const resp = await fetch(url, {
-      headers: { 'User-Agent': DEFAULT_UA, ...headers },
-      redirect: 'follow',
-      signal: ac.signal,
-    });
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    return await resp.text();
-  } finally {
-    clearTimeout(timer);
+  let lastErr = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), timeoutMs);
+    try {
+      const resp = await fetch(url, {
+        headers: {
+          'User-Agent': DEFAULT_UA,
+          'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+          ...headers,
+        },
+        redirect: 'follow',
+        signal: ac.signal,
+      });
+      if ((resp.status === 429 || resp.status >= 502) && attempt === 0) {
+        await new Promise((r) => setTimeout(r, 400));
+        continue;
+      }
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      return await resp.text();
+    } catch (err) {
+      lastErr = err;
+      if (attempt === 0 && err?.name !== 'AbortError') {
+        await new Promise((r) => setTimeout(r, 300));
+        continue;
+      }
+      throw lastErr;
+    } finally {
+      clearTimeout(timer);
+    }
   }
+  throw lastErr || new Error('Fetch failed');
 }
 
 async function fetchJson(url, headers = {}, timeoutMs = 10000) {
@@ -241,9 +374,9 @@ async function searchSingleComicSource(source, keyword, streamProxy) {
     }
 
     if (source.mode === 'copymanga') {
-      const j = await fetchJson(
-        `${source.baseURL.replace(/\/+$/, '')}/api/v3/search/comic?format=json&limit=20&offset=0&q=${encodeURIComponent(kw)}`,
-        { platform: '3', version: '3.0.0', region: '1' }
+      const j = await copyMangaFetchJson(
+        `/api/v3/search/comic?format=json&limit=24&offset=0&q=${encodeURIComponent(kw)}`,
+        { baseUrl: source.baseURL }
       );
       const list = j?.results?.list || [];
       return {
@@ -440,16 +573,58 @@ async function fetchComicDetails(source, comicItem, streamProxy) {
   if (mode === 'copymanga') {
     const pathWord = comicItem.detailUrl;
     let chapters = [];
+    let apiCover = comicItem.cover;
+    let apiDesc = comicItem.remarks || '';
     try {
-      const j = await fetchJson(
-        `https://api.mangacopy.com/api/v3/comic/${encodeURIComponent(pathWord)}/group/default/chapters?limit=500&offset=0`,
-        { platform: '3', version: '3.0.0', region: '1' }
-      );
-      const list = j?.results?.list || [];
-      chapters = list.map((ch) => ({
-        name: ch.name || `第${ch.index + 1}话`,
-        url: `${pathWord}::${ch.uuid}`,
-      }));
+      let groupEntries = [{ pathWord: 'default', name: '默认' }];
+      try {
+        const info = await copyMangaFetchJson(
+          `/api/v3/comic2/${encodeURIComponent(pathWord)}?in_mainland=true&platform=3`,
+          { baseUrl: source.baseURL }
+        );
+        const comicData = info?.results?.comic;
+        if (comicData?.cover) {
+          apiCover = wrapCover(comicData.cover, 'https://www.mangacopy.com/', streamProxy);
+        }
+        if (comicData?.brief) {
+          apiDesc = comicData.brief;
+        }
+        const rawGroups = info?.results?.groups;
+        if (rawGroups && typeof rawGroups === 'object' && Object.keys(rawGroups).length > 0) {
+          groupEntries = Object.values(rawGroups)
+            .filter((g) => g?.path_word)
+            .map((g) => ({ pathWord: g.path_word, name: g.name || g.path_word }));
+        }
+      } catch {
+        // continue with default group
+      }
+
+      const multiGroup = groupEntries.length > 1;
+      for (const grp of groupEntries) {
+        let offset = 0;
+        let total = Infinity;
+        let guard = 0;
+        while (offset < total && guard < 20) {
+          guard += 1;
+          const j = await copyMangaFetchJson(
+            `/api/v3/comic/${encodeURIComponent(pathWord)}/group/${encodeURIComponent(grp.pathWord)}/chapters?limit=100&offset=${offset}&in_mainland=true`,
+            { baseUrl: source.baseURL }
+          );
+          const list = j?.results?.list || [];
+          const reportedTotal = Number(j?.results?.total);
+          if (Number.isFinite(reportedTotal) && reportedTotal >= 0) total = reportedTotal;
+          if (list.length === 0) break;
+          for (const ch of list) {
+            const baseName = ch.name || `第${(ch.index ?? chapters.length) + 1}话`;
+            chapters.push({
+              name: multiGroup && grp.pathWord !== 'default' ? `[${grp.name}] ${baseName}` : baseName,
+              url: `${pathWord}::${ch.uuid}`,
+            });
+          }
+          offset += list.length;
+          if (list.length < 100) break;
+        }
+      }
     } catch {
       // ignore API limit and try web comicdetail decryption
     }
@@ -510,8 +685,8 @@ async function fetchComicDetails(source, comicItem, streamProxy) {
 
     return {
       title: comicItem.title,
-      cover: comicItem.cover,
-      description: comicItem.remarks || '',
+      cover: apiCover,
+      description: apiDesc,
       chapters,
       errorReason:
         chapters.length === 0
@@ -627,17 +802,46 @@ async function fetchComicPages(source, chapter, streamProxy) {
   }
 
   if (mode === 'copymanga') {
+    if (!chapter?.url) return { ok: false, pages: [], rawUrls: [] };
     const [pathWord, uuid] = String(chapter.url).split('::');
-    const j = await fetchJson(
-      `https://api.mangacopy.com/api/v3/comic/${encodeURIComponent(pathWord)}/chapter2/${encodeURIComponent(uuid)}?platform=3`,
-      { platform: '3', version: '3.0.0', region: '1' }
-    );
-    const contents = j?.results?.chapter?.contents || [];
-    const words = j?.results?.chapter?.words || [];
-    const ordered = words.length === contents.length
-      ? words.map((w, i) => ({ w, item: contents[i] })).sort((a, b) => a.w - b.w).map((x) => x.item)
-      : contents;
-    const urls = ordered.map((c) => c.url).filter(Boolean);
+    let urls = [];
+
+    // 1. Web chapter page AES decryption (immune to /chapter2/ 210 rate limit)
+    const { webHosts } = await getLiveCopyHosts();
+    for (const webHost of webHosts) {
+      try {
+        const html = await fetchText(
+          `${webHost}/comic/${encodeURIComponent(pathWord)}/chapter/${encodeURIComponent(uuid)}`,
+          { Referer: `${webHost}/comic/${encodeURIComponent(pathWord)}` }
+        );
+        const ck = html.match(/var\s+contentKey\s*=\s*['"]([^'"]+)['"]/)?.[1];
+        const cct = html.match(/var\s+(?:ccz|cct|dio)\s*=\s*['"]([^'"]{16})['"]/)?.[1] || '0p0zzpvv.nmn.oop';
+        if (ck) {
+          const decoded = decryptCopyMangaPayload(ck, cct);
+          if (Array.isArray(decoded) && decoded.length > 0) {
+            urls = decoded.map((item) => item?.url).filter(Boolean);
+            if (urls.length > 0) break;
+          }
+        }
+      } catch {
+        // try next web mirror
+      }
+    }
+
+    // 2. Fallback to signed v3 chapter2 API
+    if (urls.length === 0) {
+      const j = await copyMangaFetchJson(
+        `/api/v3/comic/${encodeURIComponent(pathWord)}/chapter2/${encodeURIComponent(uuid)}?in_mainland=true&platform=3`,
+        { baseUrl: source.baseURL }
+      );
+      const contents = j?.results?.chapter?.contents || [];
+      const words = j?.results?.chapter?.words || [];
+      const ordered = words.length === contents.length
+        ? words.map((w, i) => ({ w, item: contents[i] })).sort((a, b) => a.w - b.w).map((x) => x.item)
+        : contents;
+      urls = ordered.map((c) => c.url).filter(Boolean);
+    }
+
     return {
       ok: urls.length > 0,
       referer: 'https://www.mangacopy.com/',

@@ -30,28 +30,24 @@ export const DOMAIN_SUB_TABS = {
     { id: 'schedule', label: '新番' },
     { id: 'library', label: '追番' },
     { id: 'downloads', label: '缓存' },
-    { id: 'sources', label: '片源' },
   ],
   comic: [
     { id: 'discover', label: '发现' },
     { id: 'search', label: '搜漫' },
     { id: 'library', label: '书架' },
     { id: 'downloads', label: '缓存' },
-    { id: 'sources', label: '漫源' },
   ],
   novel: [
     { id: 'discover', label: '发现' },
     { id: 'search', label: '搜书' },
     { id: 'library', label: '书架' },
     { id: 'downloads', label: '导出' },
-    { id: 'sources', label: '书源' },
   ],
   music: [
     { id: 'discover', label: '发现' },
     { id: 'search', label: '搜歌' },
     { id: 'library', label: '歌单' },
     { id: 'downloads', label: '下载' },
-    { id: 'sources', label: '音源' },
   ],
   platforms: [
     { id: 'webview', label: '平台直连' },

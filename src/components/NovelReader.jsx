@@ -12,6 +12,7 @@ import {
   Type,
 } from 'lucide-react';
 import CrossMediaBar from './CrossMediaBar.jsx';
+import ChapterTickRail from './ChapterTickRail.jsx';
 
 const READER_THEMES = [
   { id: 'obsidian', label: '黑曜石', bg: 'bg-[#0b0c12]', text: 'text-zinc-200', border: 'border-white/[0.08]' },
@@ -604,6 +605,17 @@ export default function NovelReader({
         onJump={(dom, kw) => {
           stopTts();
           onJumpCrossMedia?.(dom, kw);
+        }}
+      />
+
+      <ChapterTickRail
+        chapters={chapters}
+        chapterIndex={chapterIndex}
+        unitLabel="章"
+        onSelectChapter={(idx) => {
+          if (ttsSpeaking) setActiveParaIdx(-1);
+          setChapterIndex(idx);
+          topRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }}
       />
     </div>

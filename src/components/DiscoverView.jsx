@@ -6,7 +6,6 @@ import {
   Plus,
   Check,
   RefreshCw,
-  ExternalLink,
   ArrowRight,
   Film,
   Volume2,
@@ -228,7 +227,6 @@ export default function DiscoverView({
   const jsDay = new Date().getDay();
   const bgmTodayId = jsDay === 0 ? 7 : jsDay;
   const todayData = days.find((d) => d.weekday?.id === bgmTodayId) || days[0];
-  const enabledSources = sources.filter((s) => s.enabled !== false);
 
   const renderPosterRow = (title, items, actionLabel, onAction) => {
     if (!items || items.length === 0) return null;
@@ -569,55 +567,6 @@ export default function DiscoverView({
             </div>
           </section>
         )}
-
-        {/* Subtle Quick Site Access */}
-        <section className="space-y-3 pt-4 border-t border-white/[0.06]">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-zinc-400">
-              已挂载 {enabledSources.length} 个片源（点击可在内置去广告窗口打开原站）
-            </span>
-            <button
-              onClick={onGoSources}
-              className="text-xs text-zinc-400 hover:text-white transition-colors cursor-pointer"
-            >
-              片源管理 →
-            </button>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-            {enabledSources.slice(0, 6).map((src) => (
-              <div
-                key={src.id}
-                className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-white/[0.02] border border-white/[0.06] hover:border-white/15 transition-colors"
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-medium text-zinc-200 truncate">
-                      {src.title || src.name}
-                    </span>
-                    {src.tag && (
-                      <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[10px] text-zinc-400 shrink-0">
-                        {src.tag}
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-[11px] text-zinc-500 truncate mt-0.5">{src.baseURL}</div>
-                </div>
-                <button
-                  onClick={() =>
-                    window.animeBox?.browser.openSiteWindow(
-                      src.releasePage || src.baseURL,
-                      src.title || src.name
-                    )
-                  }
-                  className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] shrink-0 cursor-pointer"
-                  title="在内置去广告窗口打开"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            ))}
-          </div>
-        </section>
       </div>
     </div>
   );

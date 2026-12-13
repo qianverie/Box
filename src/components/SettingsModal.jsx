@@ -37,6 +37,7 @@ export default function SettingsModal({
   blockedCount,
   onUpdate,
   onBackupImported,
+  onOpenSourceManager,
   onClose,
 }) {
   const [backupMsg, setBackupMsg] = useState('');
@@ -265,6 +266,32 @@ export default function SettingsModal({
               />
             </label>
           </div>
+
+          {/* Hidden Advanced Source Manager */}
+          {onOpenSourceManager && (
+            <div className="pt-3 border-t border-white/[0.08] space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-zinc-200">进阶 · 源工坊与规则管理</span>
+                <span className="text-[11px] text-zinc-500">已从顶栏收起，按需进入排查或改域名</span>
+              </div>
+              <div className="grid grid-cols-4 gap-2">
+                {[
+                  { id: 'video', label: '影视片源' },
+                  { id: 'comic', label: '漫画漫源' },
+                  { id: 'novel', label: '小说书源' },
+                  { id: 'music', label: '音乐音源' },
+                ].map((item) => (
+                  <button
+                    key={item.id}
+                    onClick={() => onOpenSourceManager(item.id)}
+                    className="h-8 px-2.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.11] border border-white/[0.08] text-xs text-zinc-200 hover:text-white cursor-pointer transition-colors"
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Download dir & Backup */}
           <div className="pt-3 border-t border-white/[0.08] space-y-3">

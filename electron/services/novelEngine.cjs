@@ -1,5 +1,24 @@
 const zlib = require('zlib');
 const { JSDOM } = require('jsdom');
+let iconv = null;
+try {
+  iconv = require('iconv-lite');
+} catch {
+  iconv = null;
+}
+
+function encodeGbkPercent(str = '') {
+  const s = String(str || '');
+  if (!iconv) return encodeURIComponent(s);
+  try {
+    const buf = iconv.encode(s, 'gbk');
+    return Array.from(buf)
+      .map((b) => `%${b.toString(16).toUpperCase().padStart(2, '0')}`)
+      .join('');
+  } catch {
+    return encodeURIComponent(s);
+  }
+}
 
 const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -45,21 +64,40 @@ const DEFAULT_NOVEL_SOURCES = [
 ];
 
 async function fetchHtml(url, { charset = 'utf-8', headers = {}, timeoutMs = 10000 } = {}) {
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), timeoutMs);
-  try {
-    const resp = await fetch(url, {
-      headers: { 'User-Agent': DEFAULT_UA, ...headers },
-      redirect: 'follow',
-      signal: ac.signal,
-    });
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    const ab = await resp.arrayBuffer();
-    const decoder = new TextDecoder(charset);
-    return decoder.decode(ab);
-  } finally {
-    clearTimeout(timer);
+  let lastErr = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), timeoutMs);
+    try {
+      const resp = await fetch(url, {
+        headers: {
+          'User-Agent': DEFAULT_UA,
+          'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+          ...headers,
+        },
+        redirect: 'follow',
+        signal: ac.signal,
+      });
+      if ((resp.status === 429 || resp.status >= 502) && attempt === 0) {
+        await new Promise((r) => setTimeout(r, 400));
+        continue;
+      }
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const ab = await resp.arrayBuffer();
+      const decoder = new TextDecoder(charset);
+      return decoder.decode(ab);
+    } catch (err) {
+      lastErr = err;
+      if (attempt === 0 && err?.name !== 'AbortError') {
+        await new Promise((r) => setTimeout(r, 300));
+        continue;
+      }
+      throw lastErr;
+    } finally {
+      clearTimeout(timer);
+    }
   }
+  throw lastErr || new Error('Fetch failed');
 }
 
 function resolveUrl(raw, base) {
@@ -203,14 +241,16 @@ async function searchSingleNovelSource(source, keyword, streamProxy) {
 
     if (source.mode === 'biquge-gbk') {
       const html = await fetchHtml(
-        `${source.baseURL}/modules/article/search.php?searchkey=${encodeURIComponent(kw)}`,
+        `${source.baseURL}/modules/article/search.php?searchkey=${encodeGbkPercent(kw)}`,
         { charset: 'gbk', headers: { Referer: `${source.baseURL}/` } }
       );
       const doc = new JSDOM(html, { url: source.baseURL }).window.document;
       const items = [];
       for (const tr of doc.querySelectorAll('table tr, .grid tr, .item')) {
-        const a = tr.querySelector('td a, dl dt a, a[href*="/book/"]');
+        const a = tr.querySelector('td a, dl dt a, a[href]');
         if (!a?.href) continue;
+        const href = a.href;
+        if (/\/(\d+)\.html$/i.test(href) && !tr.matches('#nr')) continue;
         const title = (a.textContent || '').trim();
         if (!title) continue;
         const tds = tr.querySelectorAll('td');
@@ -219,38 +259,64 @@ async function searchSingleNovelSource(source, keyword, streamProxy) {
           title,
           author,
           cover: '',
-          detailUrl: a.href,
+          detailUrl: href,
           remarks: author || '笔趣阁',
           sourceId: source.id,
           sourceName: source.name,
           category: 'novel',
         });
       }
+      // Jieqi CMS redirects straight to book page on exact single hit
+      if (items.length === 0 && doc.querySelector('#list dd a')) {
+        const bookTitle = (doc.querySelector('#info h1, h1')?.textContent || kw).trim();
+        const author = (doc.querySelector('#info p')?.textContent || '').replace(/作者[:：]/, '').trim();
+        const canonical = doc.querySelector('meta[property="og:url"]')?.getAttribute('content') || doc.URL;
+        if (canonical && /^https?:\/\//i.test(canonical)) {
+          items.push({
+            title: bookTitle,
+            author,
+            cover: '',
+            detailUrl: canonical,
+            remarks: author || '笔趣阁',
+            sourceId: source.id,
+            sourceName: source.name,
+            category: 'novel',
+          });
+        }
+      }
       return { sourceId: source.id, sourceName: source.name, items: items.slice(0, 24) };
     }
 
     if (source.mode === 'linovelib') {
-      const html = await fetchHtml(`${source.baseURL}/`, { headers: { Referer: `${source.baseURL}/` } });
-      const doc = new JSDOM(html, { url: source.baseURL }).window.document;
+      // Search endpoint /S6/ enforces visual CAPTCHA, so index public home + popular rank lists without bypassing CAPTCHA
+      const pages = await Promise.allSettled([
+        fetchHtml(`${source.baseURL}/`, { headers: { Referer: `${source.baseURL}/` } }),
+        fetchHtml(`${source.baseURL}/top/monthvisit/1.html`, { headers: { Referer: `${source.baseURL}/` } }),
+        fetchHtml(`${source.baseURL}/top/allvisit/1.html`, { headers: { Referer: `${source.baseURL}/` } }),
+      ]);
       const items = [];
       const seen = new Set();
       const kwLower = kw.toLowerCase();
-      for (const el of doc.querySelectorAll('a[href*="/novel/"]')) {
-        if (!el.href || seen.has(el.href) || !/\/novel\/\d+\.html$/i.test(el.href)) continue;
-        const title = (el.getAttribute('title') || el.querySelector('img')?.getAttribute('alt') || el.textContent || '').trim();
-        if (!title || !title.toLowerCase().includes(kwLower)) continue;
-        seen.add(el.href);
-        const img = el.querySelector('img')?.getAttribute('data-original') || el.querySelector('img')?.src || '';
-        items.push({
-          title,
-          author: '',
-          cover: img && streamProxy ? streamProxy.buildImageProxyUrl(resolveUrl(img, source.baseURL), source.baseURL) : '',
-          detailUrl: el.href,
-          remarks: '哔哩轻小说',
-          sourceId: source.id,
-          sourceName: source.name,
-          category: 'novel',
-        });
+      for (const pageRes of pages) {
+        if (pageRes.status !== 'fulfilled' || !pageRes.value) continue;
+        const doc = new JSDOM(pageRes.value, { url: source.baseURL }).window.document;
+        for (const el of doc.querySelectorAll('a[href*="/novel/"]')) {
+          if (!el.href || seen.has(el.href) || !/\/novel\/\d+\.html$/i.test(el.href)) continue;
+          const title = (el.getAttribute('title') || el.querySelector('img')?.getAttribute('alt') || el.textContent || '').trim();
+          if (!title || !title.toLowerCase().includes(kwLower)) continue;
+          seen.add(el.href);
+          const img = el.querySelector('img')?.getAttribute('data-original') || el.querySelector('img')?.src || '';
+          items.push({
+            title,
+            author: '',
+            cover: img && streamProxy ? streamProxy.buildImageProxyUrl(resolveUrl(img, source.baseURL), source.baseURL) : '',
+            detailUrl: el.href,
+            remarks: '哔哩轻小说',
+            sourceId: source.id,
+            sourceName: source.name,
+            category: 'novel',
+          });
+        }
       }
       return { sourceId: source.id, sourceName: source.name, items: items.slice(0, 20) };
     }

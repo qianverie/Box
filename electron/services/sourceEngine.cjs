@@ -11,7 +11,18 @@ const CHALLENGE_PATTERNS = [
   /cf-browser-verification/i,
   /id="smart-verify-btn"/i,
   /action="[^"]*\/captcha\/verify/i,
+  /429 Too Many Requests/i,
+  /访问过于频繁/,
+  /请求过于频繁/,
+  /系统安全防护/,
 ];
+
+const NSFW_BLOCKED_RE = /(萝莉|幼女|童|小学生|初中生|高中生|未成年|loli|shota|underage|child)/i;
+
+function isSafeForCategory(category, title = '', remarks = '') {
+  if (category !== 'nsfw') return true;
+  return !NSFW_BLOCKED_RE.test(`${title} ${remarks}`);
+}
 
 function detectChallengePage(html) {
   if (!html) return null;
@@ -241,20 +252,35 @@ async function httpRequest(url, { method = 'GET', headers = {}, query = {}, time
   };
   if (referer && !reqHeaders.Referer) reqHeaders.Referer = referer;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const resp = await performFetch(target.toString(), {
-      method,
-      headers: reqHeaders,
-      redirect: 'follow',
-      signal: controller.signal,
-    });
-    const text = await resp.text();
-    return { ok: resp.ok, status: resp.status, url: resp.url, text };
-  } finally {
-    clearTimeout(timer);
+  let lastErr = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const resp = await performFetch(target.toString(), {
+        method,
+        headers: reqHeaders,
+        redirect: 'follow',
+        signal: controller.signal,
+      });
+      if ((resp.status === 429 || resp.status >= 502) && attempt === 0) {
+        await new Promise((r) => setTimeout(r, 400));
+        continue;
+      }
+      const text = await resp.text();
+      return { ok: resp.ok, status: resp.status, url: resp.url, text };
+    } catch (err) {
+      lastErr = err;
+      if (attempt === 0 && err?.name !== 'AbortError') {
+        await new Promise((r) => setTimeout(r, 350));
+        continue;
+      }
+      throw lastErr;
+    } finally {
+      clearTimeout(timer);
+    }
   }
+  throw lastErr || new Error('HTTP request failed');
 }
 
 function replacePlaceholders(template, vars) {
@@ -309,6 +335,7 @@ async function searchSource(rawSource, keyword) {
           const typeName = cfg.typePath ? evalJsonScalar(row, cfg.typePath) : '';
           const rawRemarks = cfg.remarksPath ? evalJsonScalar(row, cfg.remarksPath) : '';
           const remarks = [typeName, rawRemarks].filter(Boolean).join(' · ');
+          if (!isSafeForCategory(source.category, title, remarks)) return null;
           const blurb = cfg.blurbPath ? evalJsonScalar(row, cfg.blurbPath) : '';
           return {
             title,

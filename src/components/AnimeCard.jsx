@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Play, Star } from 'lucide-react';
 
 const GRADIENTS = [
@@ -20,10 +20,41 @@ export default function AnimeCard({
   onClick,
   actionSlot,
 }) {
+  const [imgSrc, setImgSrc] = useState(cover || '');
   const [imgError, setImgError] = useState(false);
   const [imgLoaded, setImgLoaded] = useState(false);
+  const [proxyTried, setProxyTried] = useState(false);
   const grad = GRADIENTS[(title || '').length % GRADIENTS.length];
   const isWide = variant === 'wide';
+
+  useEffect(() => {
+    setImgSrc(cover || '');
+    setImgError(false);
+    setImgLoaded(false);
+    setProxyTried(false);
+  }, [cover]);
+
+  const handleImgError = async () => {
+    if (
+      !proxyTried &&
+      imgSrc &&
+      /^https?:\/\//i.test(imgSrc) &&
+      !imgSrc.startsWith('http://127.0.0.1') &&
+      window.animeBox?.proxy?.imageUrl
+    ) {
+      setProxyTried(true);
+      try {
+        const proxied = await window.animeBox.proxy.imageUrl(imgSrc);
+        if (proxied && proxied !== imgSrc) {
+          setImgSrc(proxied);
+          return;
+        }
+      } catch {
+        // fall through to monogram placeholder
+      }
+    }
+    setImgError(true);
+  };
 
   return (
     <div
@@ -36,27 +67,26 @@ export default function AnimeCard({
         } rounded-2xl overflow-hidden bg-zinc-900 border border-white/[0.08] group-hover:border-white/30 card-elevate shadow-md`}
       >
         <div className="w-full h-full card-sheen relative">
-          {cover && !imgError ? (
+          <div
+            className={`w-full h-full bg-gradient-to-br ${grad} flex flex-col items-center justify-center p-4 text-center group-hover:scale-[1.04] transition-transform duration-300 ease-out`}
+          >
+            <span className="text-3xl font-black text-white/20 mb-2">
+              {(title || '影').slice(0, 1)}
+            </span>
+            <span className="text-xs text-white/60 line-clamp-2">{title}</span>
+          </div>
+          {imgSrc && !imgError && (
             <img
-              src={cover}
+              src={imgSrc}
               alt={title}
-              loading="lazy"
+              decoding="async"
               referrerPolicy="no-referrer"
               onLoad={() => setImgLoaded(true)}
-              onError={() => setImgError(true)}
-              className={`w-full h-full object-cover group-hover:scale-[1.05] transition-all duration-500 ease-out ${
+              onError={handleImgError}
+              className={`absolute inset-0 w-full h-full object-cover group-hover:scale-[1.05] transition-all duration-200 ease-out ${
                 imgLoaded ? 'opacity-100' : 'opacity-0'
               }`}
             />
-          ) : (
-            <div
-              className={`w-full h-full bg-gradient-to-br ${grad} flex flex-col items-center justify-center p-4 text-center group-hover:scale-[1.04] transition-transform duration-500 ease-out`}
-            >
-              <span className="text-3xl font-black text-white/20 mb-2">
-                {(title || '影').slice(0, 1)}
-              </span>
-              <span className="text-xs text-white/60 line-clamp-2">{title}</span>
-            </div>
           )}
 
           <div

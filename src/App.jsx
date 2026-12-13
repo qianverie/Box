@@ -777,6 +777,15 @@ export default function App() {
         blockedCount={adblockStats.blockedCount || 0}
         onUpdate={handleUpdateSettings}
         onBackupImported={reloadAllState}
+        onOpenSourceManager={(targetDomain) => {
+          setActiveAnime(null);
+          setActiveComic(null);
+          setActiveNovel(null);
+          setMusicStageOpen(false);
+          setDomain(targetDomain);
+          setSubPage('sources');
+          setSettingsOpen(false);
+        }}
         onClose={() => setSettingsOpen(false)}
       />
 

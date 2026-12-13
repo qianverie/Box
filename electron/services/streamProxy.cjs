@@ -4,6 +4,38 @@ const { recordBlocked } = require('./adBlocker.cjs');
 
 const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const IMAGE_FETCH_TIMEOUT_MS = 8500;
+const NEGATIVE_CACHE_TTL_MS = 20000;
+
+function sniffImageMime(buf, rawHeaderCt = '') {
+  const headerCt = String(rawHeaderCt || '').split(';')[0].trim().toLowerCase();
+  if (buf && buf.length >= 12) {
+    if (buf[0] === 0xff && buf[1] === 0xd8) return 'image/jpeg';
+    if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+    if (buf.slice(0, 4).toString('ascii') === 'RIFF' && buf.slice(8, 12).toString('ascii') === 'WEBP') return 'image/webp';
+    if (buf.slice(0, 3).toString('ascii') === 'GIF') return 'image/gif';
+    if (buf.slice(4, 8).toString('ascii') === 'ftyp') {
+      const brand = buf.slice(8, 12).toString('ascii');
+      if (brand === 'avif' || brand === 'avis') return 'image/avif';
+    }
+    const headText = buf.slice(0, 96).toString('utf8').trimStart().toLowerCase();
+    if (headText.startsWith('<svg') || (headText.startsWith('<?xml') && headText.includes('<svg'))) {
+      return 'image/svg+xml';
+    }
+    if (headText.startsWith('<!doctype html') || headText.startsWith('<html')) {
+      return 'text/html';
+    }
+  }
+  if (
+    headerCt &&
+    headerCt.startsWith('image/') &&
+    headerCt !== 'image/*'
+  ) {
+    return headerCt;
+  }
+  if (headerCt === 'text/html') return 'text/html';
+  return 'image/jpeg';
+}
 
 class StreamProxyServer {
   constructor(options = {}) {
@@ -11,7 +43,9 @@ class StreamProxyServer {
     this.port = 0;
     this.shouldFilterM3u8Ads = options.shouldFilterM3u8Ads || (() => true);
     this.imageCache = new Map();
-    this.maxImageCacheEntries = 180;
+    this.inFlightImages = new Map();
+    this.negativeImageCache = new Map();
+    this.maxImageCacheEntries = 600;
   }
 
   async start() {
@@ -28,6 +62,8 @@ class StreamProxyServer {
         res.end(`Proxy error: ${err.message}`);
       });
     });
+    this.server.keepAliveTimeout = 15000;
+    this.server.headersTimeout = 16000;
 
     await new Promise((resolve, reject) => {
       this.server.once('error', reject);
@@ -98,67 +134,120 @@ class StreamProxyServer {
         'Content-Type': cached.contentType,
         'Content-Length': cached.buf.length,
         'Access-Control-Allow-Origin': '*',
-        'Cache-Control': 'public, max-age=86400',
+        'Cache-Control': 'public, max-age=86400, immutable',
       });
       res.end(cached.buf);
       return;
     }
 
-    let refUrl = referer;
-    if (!refUrl) {
-      try {
-        refUrl = new URL(target).origin + '/';
-      } catch {
-        refUrl = '';
-      }
+    const neg = this.negativeImageCache.get(cacheKey);
+    if (neg && Date.now() - neg.at < NEGATIVE_CACHE_TTL_MS) {
+      res.writeHead(neg.status, { 'Access-Control-Allow-Origin': '*' });
+      res.end(neg.message);
+      return;
+    }
+    if (neg) this.negativeImageCache.delete(cacheKey);
+
+    let pending = this.inFlightImages.get(cacheKey);
+    if (!pending) {
+      pending = (async () => {
+        let refUrl = referer;
+        if (!refUrl) {
+          try {
+            refUrl = new URL(target).origin + '/';
+          } catch {
+            refUrl = '';
+          }
+        }
+
+        const headers = {
+          'User-Agent': ua,
+          Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+        };
+        if (refUrl) {
+          headers.Referer = refUrl;
+        }
+
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(new Error('Image fetch timeout')), IMAGE_FETCH_TIMEOUT_MS);
+
+        try {
+          let upstream = await fetch(target, {
+            headers,
+            redirect: 'follow',
+            signal: controller.signal,
+          });
+          if ((upstream.status === 403 || upstream.status === 401) && headers.Referer) {
+            upstream = await fetch(target, {
+              headers: {
+                'User-Agent': ua,
+                Accept: headers.Accept,
+              },
+              redirect: 'follow',
+              signal: controller.signal,
+            });
+          }
+
+          if (!upstream.ok) {
+            const errResult = { ok: false, status: upstream.status, message: `Image HTTP ${upstream.status}` };
+            this.negativeImageCache.set(cacheKey, { status: errResult.status, message: errResult.message, at: Date.now() });
+            return errResult;
+          }
+
+          const ab = await upstream.arrayBuffer();
+          const buf = Buffer.from(ab);
+          const rawCt = upstream.headers.get('content-type') || '';
+          const contentType = sniffImageMime(buf, rawCt);
+
+          if (buf.length === 0 || contentType === 'text/html') {
+            const errResult = { ok: false, status: 502, message: 'Invalid image payload' };
+            this.negativeImageCache.set(cacheKey, { status: 502, message: errResult.message, at: Date.now() });
+            return errResult;
+          }
+
+          if (buf.length <= 6 * 1024 * 1024) {
+            if (this.imageCache.size >= this.maxImageCacheEntries) {
+              const oldestKey = this.imageCache.keys().next().value;
+              this.imageCache.delete(oldestKey);
+            }
+            this.imageCache.set(cacheKey, { buf, contentType });
+          }
+
+          return { ok: true, buf, contentType };
+        } catch (err) {
+          const isAbort = err?.name === 'AbortError' || String(err?.message || '').includes('timeout');
+          const status = isAbort ? 504 : 502;
+          const message = isAbort ? 'Image timeout' : `Image error: ${err?.message || 'fetch failed'}`;
+          this.negativeImageCache.set(cacheKey, { status, message, at: Date.now() });
+          return { ok: false, status, message };
+        } finally {
+          clearTimeout(timer);
+        }
+      })();
+
+      this.inFlightImages.set(cacheKey, pending);
+      pending.finally(() => {
+        if (this.inFlightImages.get(cacheKey) === pending) {
+          this.inFlightImages.delete(cacheKey);
+        }
+      });
     }
 
-    const headers = {
-      'User-Agent': ua,
-      Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
-    };
-    if (refUrl) {
-      headers.Referer = refUrl;
-      try {
-        headers.Origin = new URL(refUrl).origin;
-      } catch {
-        // ignore
-      }
-    }
-
-    const controller = new AbortController();
-    req.on('close', () => controller.abort());
-
-    const upstream = await fetch(target, {
-      headers,
-      redirect: 'follow',
-      signal: controller.signal,
-    });
-    if (!upstream.ok) {
-      res.writeHead(upstream.status, { 'Access-Control-Allow-Origin': '*' });
-      res.end(`Image HTTP ${upstream.status}`);
+    const result = await pending;
+    if (res.writableEnded || res.destroyed) return;
+    if (!result.ok) {
+      res.writeHead(result.status, { 'Access-Control-Allow-Origin': '*' });
+      res.end(result.message);
       return;
     }
 
-    const ab = await upstream.arrayBuffer();
-    const buf = Buffer.from(ab);
-    const contentType = upstream.headers.get('content-type') || 'image/jpeg';
-
-    if (buf.length > 0 && buf.length <= 6 * 1024 * 1024) {
-      if (this.imageCache.size >= this.maxImageCacheEntries) {
-        const oldestKey = this.imageCache.keys().next().value;
-        this.imageCache.delete(oldestKey);
-      }
-      this.imageCache.set(cacheKey, { buf, contentType });
-    }
-
     res.writeHead(200, {
-      'Content-Type': contentType,
-      'Content-Length': buf.length,
+      'Content-Type': result.contentType,
+      'Content-Length': result.buf.length,
       'Access-Control-Allow-Origin': '*',
-      'Cache-Control': 'public, max-age=86400',
+      'Cache-Control': 'public, max-age=86400, immutable',
     });
-    res.end(buf);
+    res.end(result.buf);
   }
 
   async _handleRequest(req, res) {

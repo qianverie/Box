@@ -14,6 +14,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import CrossMediaBar from './CrossMediaBar.jsx';
+import ChapterTickRail from './ChapterTickRail.jsx';
 
 export default function ComicReader({
   comicItem,
@@ -553,6 +554,17 @@ export default function ComicReader({
         title={detail?.title || comicItem.title}
         currentDomain="comic"
         onJump={onJumpCrossMedia}
+      />
+
+      <ChapterTickRail
+        chapters={chapters}
+        chapterIndex={chapterIndex}
+        unitLabel="话"
+        onSelectChapter={(idx) => {
+          setChapterIndex(idx);
+          setPageIndex(0);
+          readerTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }}
       />
     </div>
   );

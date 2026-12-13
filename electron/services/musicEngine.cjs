@@ -85,45 +85,80 @@ function wrapImg(url, streamProxy) {
 }
 
 async function fetchJson(url, headers = {}, timeoutMs = 9500) {
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), timeoutMs);
-  try {
-    const resp = await fetch(url, {
-      headers: { 'User-Agent': DEFAULT_UA, Accept: 'application/json', ...headers },
-      signal: ac.signal,
-    });
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    return await resp.json();
-  } finally {
-    clearTimeout(timer);
+  let lastErr = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), timeoutMs);
+    try {
+      const resp = await fetch(url, {
+        headers: {
+          'User-Agent': DEFAULT_UA,
+          Accept: 'application/json',
+          'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+          ...headers,
+        },
+        signal: ac.signal,
+      });
+      if ((resp.status === 429 || resp.status >= 502) && attempt === 0) {
+        await new Promise((r) => setTimeout(r, 400));
+        continue;
+      }
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      return await resp.json();
+    } catch (err) {
+      lastErr = err;
+      if (attempt === 0 && err?.name !== 'AbortError') {
+        await new Promise((r) => setTimeout(r, 300));
+        continue;
+      }
+      throw lastErr;
+    } finally {
+      clearTimeout(timer);
+    }
   }
+  throw lastErr || new Error('Fetch failed');
 }
 
 async function weapiPost(endpoint, payload = {}, cookie = '', timeoutMs = 10000) {
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), timeoutMs);
-  try {
-    const cookieStr = buildCookieHeader(cookie);
-    const csrfMatch = cookieStr.match(/__csrf=([^;\s]+)/i);
-    const bodyObj = csrfMatch ? { ...payload, csrf_token: csrfMatch[1] } : payload;
-    const url = `${NETEASE_BASE}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
-    const resp = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'User-Agent': DEFAULT_UA,
-        Referer: `${NETEASE_BASE}/`,
-        Origin: NETEASE_BASE,
-        'Content-Type': 'application/x-www-form-urlencoded',
-        Cookie: cookieStr,
-      },
-      body: weapiEncrypt(bodyObj),
-      signal: ac.signal,
-    });
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    return await resp.json();
-  } finally {
-    clearTimeout(timer);
+  let lastErr = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), timeoutMs);
+    try {
+      const cookieStr = buildCookieHeader(cookie);
+      const csrfMatch = cookieStr.match(/__csrf=([^;\s]+)/i);
+      const bodyObj = csrfMatch ? { ...payload, csrf_token: csrfMatch[1] } : payload;
+      const url = `${NETEASE_BASE}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'User-Agent': DEFAULT_UA,
+          Referer: `${NETEASE_BASE}/`,
+          Origin: NETEASE_BASE,
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Cookie: cookieStr,
+        },
+        body: weapiEncrypt(bodyObj),
+        signal: ac.signal,
+      });
+      if ((resp.status === 429 || resp.status >= 502) && attempt === 0) {
+        await new Promise((r) => setTimeout(r, 450));
+        continue;
+      }
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      return await resp.json();
+    } catch (err) {
+      lastErr = err;
+      if (attempt === 0 && err?.name !== 'AbortError') {
+        await new Promise((r) => setTimeout(r, 300));
+        continue;
+      }
+      throw lastErr;
+    } finally {
+      clearTimeout(timer);
+    }
   }
+  throw lastErr || new Error('WEAPI request failed');
 }
 
 function normalizeTrack(raw, sourceId, sourceName, provider, streamProxy = null) {
@@ -471,9 +506,9 @@ async function resolveMusicTrack(track, streamProxy, neteaseAuth = null) {
     }
   }
 
-  // 2. GD Studio lossless / 320k / 128k fallback
+  // 2. GD Studio lossless / 320k / 192k / 128k fallback
   if (!playUrl) {
-    for (const bitrate of ['999', '320', '128']) {
+    for (const bitrate of ['999', '320', '192', '128']) {
       try {
         const j = await fetchJson(
           `${GD_API}?types=url&source=${provider}&id=${encodeURIComponent(id)}&br=${bitrate}`
@@ -488,6 +523,35 @@ async function resolveMusicTrack(track, streamProxy, neteaseAuth = null) {
       } catch {
         // try lower bitrate
       }
+    }
+  }
+
+  // 3. Cross-provider fallback (e.g. JOOX returns empty url / -1 or primary source rate-limited)
+  if (!playUrl && track.title) {
+    try {
+      const q = [track.title, track.artist && track.artist !== '未知歌手' ? track.artist : '']
+        .filter(Boolean)
+        .join(' ');
+      const candidates = await fetchJson(
+        `${GD_API}?types=search&source=netease&name=${encodeURIComponent(q)}&count=5&pages=1`
+      );
+      const firstId = Array.isArray(candidates) && candidates[0]?.id ? String(candidates[0].url_id || candidates[0].id) : '';
+      if (firstId) {
+        for (const bitrate of ['320', '192', '128']) {
+          const j = await fetchJson(
+            `${GD_API}?types=url&source=netease&id=${encodeURIComponent(firstId)}&br=${bitrate}`
+          );
+          if (j?.url && /^https?:\/\//i.test(j.url)) {
+            playUrl = j.url;
+            br = j.br || Number(bitrate);
+            size = j.size || 0;
+            resolvedVia = 'cross-netease-fallback';
+            break;
+          }
+        }
+      }
+    } catch {
+      // ignore cross fallback error
     }
   }
 
