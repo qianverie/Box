@@ -63,6 +63,9 @@ export default function ComicReader({
         if (cancelled) return;
         setDetail(res);
         setTocQuery('');
+        if (!res?.chapters?.length) {
+          setDetailError(res?.errorReason || '该漫画源暂无可用章节，请尝试切换其他漫画源');
+        }
         if (typeof initialContext?.chapterIndex === 'number' && res?.chapters?.[initialContext.chapterIndex]) {
           setChapterIndex(initialContext.chapterIndex);
           setPageIndex(initialContext.pageIndex || 0);
@@ -111,11 +114,12 @@ export default function ComicReader({
     const load = async () => {
       setLoadingPages(true);
       setPageError('');
-      const cacheKey = `${comicItem.sourceId}::${currentChapter.url}`;
+      const pageSourceId = currentChapter.sourceId || detail?.resolvedSourceId || comicItem.sourceId;
+      const cacheKey = `${pageSourceId}::${currentChapter.url}`;
       try {
         let res = prefetchCacheRef.current.get(cacheKey);
         if (!res) {
-          res = await window.animeBox.comic.pages(comicItem.sourceId, currentChapter);
+          res = await window.animeBox.comic.pages(pageSourceId, currentChapter);
         }
         if (cancelled) return;
         if (!res?.ok || !res.pages?.length) {
@@ -127,10 +131,11 @@ export default function ComicReader({
           // Silently prefetch next chapter pages
           const nextCh = chapters[chapterIndex + 1];
           if (nextCh) {
-            const nextKey = `${comicItem.sourceId}::${nextCh.url}`;
+            const nextSrcId = nextCh.sourceId || pageSourceId;
+            const nextKey = `${nextSrcId}::${nextCh.url}`;
             if (!prefetchCacheRef.current.has(nextKey)) {
               window.animeBox.comic
-                .pages(comicItem.sourceId, nextCh)
+                .pages(nextSrcId, nextCh)
                 .then((nres) => {
                   if (nres?.ok && nres.pages?.length) {
                     prefetchCacheRef.current.set(nextKey, nres);
@@ -230,7 +235,7 @@ export default function ComicReader({
     await window.animeBox?.downloads.comicChapter({
       comicTitle: detail?.title || comicItem.title,
       chapter: currentChapter,
-      sourceId: comicItem.sourceId,
+      sourceId: currentChapter.sourceId || detail?.resolvedSourceId || comicItem.sourceId,
       format,
     });
     setDlToast(`已加入${format.toUpperCase()}缓存队列`);
@@ -252,7 +257,7 @@ export default function ComicReader({
           <div className="min-w-0">
             <h1 className="text-sm font-bold text-white truncate">{detail?.title || comicItem.title}</h1>
             <p className="text-[11px] text-zinc-400 truncate">
-              {comicItem.sourceName} · {currentChapter?.name || '加载中'}
+              {detail?.resolvedSourceName || comicItem.sourceName} · {currentChapter?.name || (loadingDetail ? '加载中' : '暂无章节')}
               {pages.length > 0 && readMode === 'page' ? ` (${pageIndex + 1} / ${pages.length})` : ''}
               {pages.length > 0 && readMode === 'strip' ? ` (共 ${pages.length} 页)` : ''}
             </p>
@@ -366,9 +371,23 @@ export default function ComicReader({
           <span className="text-xs">正在通过本地代理装载高清漫画画页...</span>
         </div>
       ) : detailError || pageError ? (
-        <div className="rounded-3xl border border-white/[0.06] bg-[#111218] py-20 px-6 flex flex-col items-center gap-3 text-center">
+        <div className="rounded-3xl border border-white/[0.06] bg-[#111218] py-20 px-6 flex flex-col items-center gap-4 text-center">
           <AlertTriangle className="w-8 h-8 text-amber-400" />
-          <p className="text-sm text-zinc-200">{detailError || pageError}</p>
+          <p className="text-sm text-zinc-200 max-w-lg leading-relaxed">{detailError || pageError}</p>
+          <div className="flex items-center gap-2.5">
+            <button
+              onClick={onBack}
+              className="px-4 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-xs text-zinc-200 cursor-pointer"
+            >
+              返回上一页
+            </button>
+            <button
+              onClick={() => onJumpCrossMedia?.('comic', comicItem.title)}
+              className="px-4 py-2 rounded-xl bg-white text-black hover:bg-zinc-200 text-xs font-semibold cursor-pointer"
+            >
+              切换其他漫源搜索「{comicItem.title}」
+            </button>
+          </div>
         </div>
       ) : readMode === 'strip' ? (
         <div className="flex flex-col items-center space-y-0">

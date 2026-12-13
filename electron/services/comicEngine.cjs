@@ -1,5 +1,19 @@
 const vm = require('vm');
+const crypto = require('crypto');
 const { JSDOM } = require('jsdom');
+
+function decryptCopyMangaPayload(enc, key = '0p0zzpvv.nmn.oop') {
+  try {
+    if (!enc || typeof enc !== 'string' || enc.length <= 16) return null;
+    const iv = Buffer.from(enc.slice(0, 16), 'utf8');
+    const ct = Buffer.from(enc.slice(16), 'hex');
+    const decipher = crypto.createDecipheriv('aes-128-cbc', Buffer.from(key, 'utf8'), iv);
+    const plain = Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8');
+    return JSON.parse(plain);
+  } catch {
+    return null;
+  }
+}
 
 const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -279,6 +293,35 @@ async function fetchComicDiscover({ streamProxy } = {}) {
   await Promise.all([
     (async () => {
       try {
+        const html = await fetchText('https://www.xmanhua.com/manga-list/', {
+          Referer: 'https://www.xmanhua.com/',
+        });
+        const doc = new JSDOM(html, { url: 'https://www.xmanhua.com/manga-list/' }).window.document;
+        for (const el of doc.querySelectorAll('.mh-item')) {
+          const a = el.querySelector('.title a') || el.querySelector('a[href]');
+          const href = a?.href || '';
+          if (!href || !/\/\d+xm\/?$/i.test(href)) continue;
+          const title = (a?.getAttribute('title') || el.querySelector('.title')?.textContent || a?.textContent || '').replace(/\s+/g, ' ').trim();
+          if (!title) continue;
+          const img = el.querySelector('img');
+          const coverRaw = img?.getAttribute('data-src') || img?.src || '';
+          const rem = (el.querySelector('.chapter')?.textContent || '全本热漫').replace(/\s+/g, ' ').trim();
+          sfwList.push({
+            title,
+            cover: wrapCover(resolveAbsUrl(coverRaw, 'https://www.xmanhua.com/'), 'https://www.xmanhua.com/', streamProxy),
+            detailUrl: href,
+            remarks: rem || 'XManhua 全集',
+            sourceId: 'xmanhua',
+            sourceName: 'XManhua (全本热漫)',
+            category: 'comic',
+          });
+        }
+      } catch {
+        // ignore
+      }
+    })(),
+    (async () => {
+      try {
         const html = await fetchText('https://www.dm5.com/manhua-rank/', { Referer: 'https://www.dm5.com/' });
         const doc = new JSDOM(html, { url: 'https://www.dm5.com/' }).window.document;
         for (const el of doc.querySelectorAll('.mh-item')) {
@@ -300,32 +343,19 @@ async function fetchComicDiscover({ streamProxy } = {}) {
         // ignore
       }
     })(),
-    (async () => {
-      try {
-        const j = await fetchJson('https://api.mangacopy.com/api/v3/comics?limit=12&offset=0&ordering=-popular', {
-          platform: '3',
-          version: '3.0.0',
-          region: '1',
-        });
-        for (const row of j?.results?.list || []) {
-          sfwList.push({
-            title: row.name,
-            cover: wrapCover(row.cover || '', 'https://www.mangacopy.com/', streamProxy),
-            detailUrl: row.path_word,
-            remarks: (row.author || []).map((a) => a.name).join(' · ') || '拷贝热门',
-            sourceId: 'copymanga',
-            sourceName: '拷贝漫画 API',
-            category: 'comic',
-          });
-        }
-      } catch {
-        // ignore
-      }
-    })(),
   ]);
 
+  const seenDisc = new Set();
+  const deduped = [];
+  for (const it of sfwList) {
+    const k = String(it.title || '').replace(/\s+/g, '').toLowerCase();
+    if (!k || seenDisc.has(k)) continue;
+    seenDisc.add(k);
+    deduped.push(it);
+  }
+
   return {
-    items: sfwList.slice(0, 18),
+    items: deduped.slice(0, 18),
   };
 }
 
@@ -396,19 +426,83 @@ async function fetchComicDetails(source, comicItem, streamProxy) {
 
   if (mode === 'copymanga') {
     const pathWord = comicItem.detailUrl;
-    const j = await fetchJson(
-      `https://api.mangacopy.com/api/v3/comic/${encodeURIComponent(pathWord)}/group/default/chapters?limit=200&offset=0`,
-      { platform: '3', version: '3.0.0', region: '1' }
-    );
-    const list = j?.results?.list || [];
+    let chapters = [];
+    try {
+      const j = await fetchJson(
+        `https://api.mangacopy.com/api/v3/comic/${encodeURIComponent(pathWord)}/group/default/chapters?limit=500&offset=0`,
+        { platform: '3', version: '3.0.0', region: '1' }
+      );
+      const list = j?.results?.list || [];
+      chapters = list.map((ch) => ({
+        name: ch.name || `第${ch.index + 1}话`,
+        url: `${pathWord}::${ch.uuid}`,
+      }));
+    } catch {
+      // ignore API limit and try web comicdetail decryption
+    }
+
+    if (chapters.length === 0) {
+      try {
+        const webHtml = await fetchText(`https://www.mangacopy.com/comic/${encodeURIComponent(pathWord)}`, {
+          Referer: 'https://www.mangacopy.com/',
+        });
+        const ccz = webHtml.match(/var\s+(?:ccz|cct|dio)\s*=\s*['"]([^'"]{16})['"]/)?.[1] || '0p0zzpvv.nmn.oop';
+        const dnt = webHtml.match(/id=["']dnt["'][^>]*value=["']([^"']+)["']/i)?.[1] || '9';
+        const cj = await fetchJson(
+          `https://www.mangacopy.com/comicdetail/${encodeURIComponent(pathWord)}/chapters`,
+          {
+            Referer: `https://www.mangacopy.com/comic/${encodeURIComponent(pathWord)}`,
+            Origin: 'https://www.mangacopy.com',
+            dnts: dnt,
+          }
+        );
+        const decoded = typeof cj?.results === 'string' ? decryptCopyMangaPayload(cj.results, ccz) : null;
+        const groups = Object.values(decoded?.groups || {});
+        const rawList = groups.flatMap((g) => g?.chapters || []);
+        chapters = rawList.map((ch, idx) => ({
+          name: ch.name || `第${idx + 1}话`,
+          url: `${pathWord}::${ch.id || ch.uuid}`,
+        }));
+      } catch {
+        // fallback below
+      }
+    }
+
+    // Auto-fallback to XManhua / Manhuaren if CopyManga triggers risk-control empty catalog
+    if (chapters.length === 0 && comicItem.title) {
+      for (const fallbackId of ['xmanhua', 'manhuaren']) {
+        const fbSrc = DEFAULT_COMIC_SOURCES.find((s) => s.id === fallbackId);
+        if (!fbSrc) continue;
+        try {
+          const sr = await searchSingleComicSource(fbSrc, comicItem.title, streamProxy);
+          const candidate = sr?.items?.[0];
+          if (candidate) {
+            const fbDetail = await fetchComicDetails(fbSrc, candidate, streamProxy);
+            if (fbDetail?.chapters?.length > 0) {
+              return {
+                ...fbDetail,
+                title: comicItem.title,
+                resolvedSourceId: fbSrc.id,
+                resolvedSourceName: `${fbSrc.name} (自动转源)`,
+                chapters: fbDetail.chapters.map((ch) => ({ ...ch, sourceId: fbSrc.id })),
+              };
+            }
+          }
+        } catch {
+          // continue next fallback
+        }
+      }
+    }
+
     return {
       title: comicItem.title,
       cover: comicItem.cover,
       description: comicItem.remarks || '',
-      chapters: list.map((ch) => ({
-        name: ch.name || `第${ch.index + 1}话`,
-        url: `${pathWord}::${ch.uuid}`,
-      })),
+      chapters,
+      errorReason:
+        chapters.length === 0
+          ? '拷贝漫画当前触发风控限制返回空目录（未在备选源匹配到同名全集），可点击下方「切换其他漫源搜索」尝试原名。'
+          : '',
     };
   }
 
