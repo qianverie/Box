@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { parseLrc } from './GlobalAudioBar.jsx';
 import CrossMediaBar from './CrossMediaBar.jsx';
+import { sortItemsByRelevance } from '../utils/animeGrouping.js';
 
 function formatCount(n) {
   const num = Number(n || 0);
@@ -1017,11 +1018,23 @@ export default function MusicView({
   }
 
   if (subPage === 'search') {
-    const allTracks = searchResults.flatMap((g) => g.items || []);
+    const priorityMap = new Map();
+    sources.forEach((s, idx) => priorityMap.set(s.id, s.priority ?? idx + 1));
+    const allTracks = sortItemsByRelevance(
+      searchResults.flatMap((g) =>
+        (g.items || []).map((item) => (item.sourceId ? item : { ...item, sourceId: g.sourceId }))
+      ),
+      searchQuery,
+      priorityMap
+    );
     const visibleTracks =
       selectedSourceId === 'ALL'
         ? allTracks
-        : searchResults.find((g) => g.sourceId === selectedSourceId)?.items || [];
+        : sortItemsByRelevance(
+            searchResults.find((g) => g.sourceId === selectedSourceId)?.items || [],
+            searchQuery,
+            priorityMap
+          );
 
     return (
       <div className="max-w-6xl mx-auto px-6 sm:px-10 py-8 space-y-6 pb-20">

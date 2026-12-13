@@ -9,7 +9,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import AnimeCard from './AnimeCard.jsx';
-import { buildAnimeGroupInfo, groupSearchResults } from '../utils/animeGrouping.js';
+import { buildAnimeGroupInfo, groupSearchResults, sortItemsByRelevance } from '../utils/animeGrouping.js';
 
 export default function SearchView({
   query,
@@ -35,8 +35,8 @@ export default function SearchView({
   }, [sources]);
 
   const groupedAll = useMemo(
-    () => groupSearchResults(results, priorityMap),
-    [results, priorityMap]
+    () => groupSearchResults(results, priorityMap, query),
+    [results, priorityMap, query]
   );
 
   const groupByKeyMap = useMemo(() => {
@@ -48,8 +48,8 @@ export default function SearchView({
   const singleSourceItems = useMemo(() => {
     if (selectedSourceId === 'ALL') return [];
     const group = results.find((r) => r.sourceId === selectedSourceId);
-    return group?.items || [];
-  }, [results, selectedSourceId]);
+    return sortItemsByRelevance(group?.items || [], query, priorityMap);
+  }, [results, selectedSourceId, query, priorityMap]);
 
   const totalHits = useMemo(
     () => results.reduce((acc, g) => acc + (g.items?.length || 0), 0),

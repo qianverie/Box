@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { BookOpen, Loader2, Plus, Search, Trash2, CheckCircle2, XCircle } from 'lucide-react';
 import AnimeCard from './AnimeCard.jsx';
+import { sortItemsByRelevance } from '../utils/animeGrouping.js';
 
 export default function ComicView({
   subPage, // 'discover' | 'search' | 'library' | 'sources'
@@ -76,11 +77,23 @@ export default function ComicView({
   }
 
   if (subPage === 'search') {
-    const allItems = searchResults.flatMap((g) => g.items || []);
+    const priorityMap = new Map();
+    sources.forEach((s, idx) => priorityMap.set(s.id, s.priority ?? idx + 1));
+    const allItems = sortItemsByRelevance(
+      searchResults.flatMap((g) =>
+        (g.items || []).map((item) => (item.sourceId ? item : { ...item, sourceId: g.sourceId }))
+      ),
+      searchQuery,
+      priorityMap
+    );
     const visibleItems =
       selectedSourceId === 'ALL'
         ? allItems
-        : searchResults.find((g) => g.sourceId === selectedSourceId)?.items || [];
+        : sortItemsByRelevance(
+            searchResults.find((g) => g.sourceId === selectedSourceId)?.items || [],
+            searchQuery,
+            priorityMap
+          );
 
     return (
       <div className="max-w-7xl mx-auto px-6 sm:px-10 py-8 space-y-6 pb-16">
