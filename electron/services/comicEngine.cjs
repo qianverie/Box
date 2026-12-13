@@ -2,6 +2,18 @@ const vm = require('vm');
 const crypto = require('crypto');
 const { JSDOM } = require('jsdom');
 
+function normalizeComicTitle(raw = '') {
+  const trad = '蓮國龍劍滅宮飯進級獨電鋸隸與樂隊記時畫話傳邊萬門風雲戀愛學園書聖將開關無為個們來裡說見動實體戰術師義頭顏氣長飛機車點變雙發過這還對題錯總結線網紅藍綠黃歲終';
+  const simp = '莲国龙剑灭宫饭进级独电锯隶与乐队记时画话传边万门风云恋爱学园书圣将开关无为个们来里说见动实体战术师义头颜气长飞机车点变双发过这还对题错总结线网红蓝绿黄岁终';
+  let s = String(raw || '').toLowerCase().replace(/[\s·・:：!！?？~～()（）【】\[\]—\-_「」『』,，.。]+/g, '');
+  let out = '';
+  for (const ch of s) {
+    const idx = trad.indexOf(ch);
+    out += idx >= 0 ? simp[idx] : ch;
+  }
+  return out;
+}
+
 function decryptCopyMangaPayload(enc, key = '0p0zzpvv.nmn.oop') {
   try {
     if (!enc || typeof enc !== 'string' || enc.length <= 16) return null;
@@ -167,6 +179,7 @@ async function searchSingleComicSource(source, keyword, streamProxy) {
       for (const el of cards) {
         const a = el.querySelector('.title a, a[href*="/manhua-"]');
         if (!a || !a.href || !a.href.includes('/manhua-')) continue;
+        if (/\/manhua-(list|rank|new|update|jp|hk|kr|finish|serial|tag)/i.test(a.href)) continue;
         if (seen.has(a.href)) continue;
 
         const title = (
@@ -468,14 +481,15 @@ async function fetchComicDetails(source, comicItem, streamProxy) {
       }
     }
 
-    // Auto-fallback to XManhua / Manhuaren if CopyManga triggers risk-control empty catalog
+    // Auto-fallback to XManhua / Manhuaren ONLY on exact normalized title match
     if (chapters.length === 0 && comicItem.title) {
+      const targetNorm = normalizeComicTitle(comicItem.title);
       for (const fallbackId of ['xmanhua', 'manhuaren']) {
         const fbSrc = DEFAULT_COMIC_SOURCES.find((s) => s.id === fallbackId);
         if (!fbSrc) continue;
         try {
           const sr = await searchSingleComicSource(fbSrc, comicItem.title, streamProxy);
-          const candidate = sr?.items?.[0];
+          const candidate = (sr?.items || []).find((it) => normalizeComicTitle(it.title) === targetNorm);
           if (candidate) {
             const fbDetail = await fetchComicDetails(fbSrc, candidate, streamProxy);
             if (fbDetail?.chapters?.length > 0) {
