@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -346,13 +347,14 @@ export default function MusicView({
 
   const renderLoginModal = () => {
     if (!loginModalOpen) return null;
-    return (
+    // Keep fixed positioning relative to the viewport, outside the transformed page.
+    return createPortal(
       <div
         className="anim-backdrop fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
         onClick={() => setLoginModalOpen(false)}
       >
         <div
-          className="anim-modal w-full max-w-md rounded-3xl border border-white/[0.12] bg-[#0e1017]/95 p-6 shadow-2xl space-y-5"
+          className="anim-modal w-full max-w-md max-h-full overflow-y-auto rounded-3xl border border-white/[0.12] bg-[#0e1017]/95 p-6 shadow-2xl space-y-5"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="flex items-center justify-between">
@@ -492,7 +494,8 @@ export default function MusicView({
             </form>
           )}
         </div>
-      </div>
+      </div>,
+      document.body
     );
   };
 
