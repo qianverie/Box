@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from 'react';
-import Hls from 'hls.js';
 import {
   Play,
   Pause,
@@ -44,6 +43,7 @@ export default function VideoPlayer({
   sniffing,
   sniffMessage,
   episode,
+  selectionNotice,
   resumeTime, transfer,
   settings,
   effectiveSpeed,
@@ -51,6 +51,7 @@ export default function VideoPlayer({
   effectiveSkipOutro,
   hasNext,
   onNextEpisode,
+  onPosition,
   onProgress,
   onRetrySniff,
   onCancelSniff,
@@ -61,8 +62,10 @@ export default function VideoPlayer({
   const videoRef = useRef(null);
   const hlsRef = useRef(null);
   const hideTimerRef = useRef(null);
+  const toastTimerRef = useRef(null);
   const outroTriggeredRef = useRef(false);
   const lastSavedAtRef = useRef(0);
+  const playback = useRef({ from: null, advanced: false });
 
   // Long-press 3x boost refs
   const keyHoldTimerRef = useRef(null);
@@ -99,10 +102,15 @@ export default function VideoPlayer({
 
   const showToast = (msg) => {
     setToast(msg);
-    setTimeout(() => {
-      setToast((prev) => (prev === msg ? '' : prev));
-    }, 2600);
+    clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(''), 2600);
   };
+
+  useEffect(() => () => {
+    clearTimeout(toastTimerRef.current);
+    clearTimeout(hideTimerRef.current);
+    clearTimeout(ptrHoldTimerRef.current);
+  }, []);
 
   useEffect(() => {
     setSpeed(initialPlayback.current?.speed || effectiveSpeed || settings?.defaultSpeed || 1.0);
@@ -126,6 +134,9 @@ export default function VideoPlayer({
 
   useEffect(() => {
     const video = videoRef.current;
+    playback.current = { from: null, advanced: false };
+    lastSavedAtRef.current = 0;
+    setPlaying(false);
     if (!video || webMode || !streamInfo?.ok || !streamInfo?.playUrl) return;
 
     if (hlsRef.current) {
@@ -136,10 +147,8 @@ export default function VideoPlayer({
     setVideoError('');
     const playUrl = streamInfo.playUrl;
     const position = initialPlayback.current;
-    if (position && position.episodeUrl === episode?.url) {
-      video.volume = position.volume ?? 1;
-      video.muted = position.muted ?? false;
-    }
+    video.volume = volume;
+    video.muted = muted;
     const startPlayback = () => {
       if (document.documentElement.hasAttribute('data-boss-hidden')) return;
       video.playbackRate = position?.speed || speed;
@@ -147,62 +156,74 @@ export default function VideoPlayer({
     };
     const isHls = streamInfo.format === 'hls' || /\.m3u8/i.test(playUrl);
 
-    if (isHls && Hls.isSupported()) {
-      const hls = new Hls({
-        enableWorker: true,
-        lowLatencyMode: false,
-        capLevelToPlayerSize: false,
-      });
-      hlsRef.current = hls;
-      hls.loadSource(playUrl);
-      hls.attachMedia(video);
-      hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
-        const levels = (data?.levels || hls.levels || []).map((lv, index) => ({
-          index,
-          width: lv.width || 0,
-          height: lv.height || 0,
-          bitrate: lv.bitrate || 0,
-          label: lv.height ? `${lv.height}P` : `线路 ${index + 1}`,
-        }));
-        setHlsLevels(levels);
+    let disposed = false;
+    function attach(Hls) {
+      if (disposed) return;
+      if (Hls?.isSupported()) {
+        const hls = new Hls({
+          enableWorker: true,
+          lowLatencyMode: false,
+          capLevelToPlayerSize: false,
+        });
+        hlsRef.current = hls;
+        hls.loadSource(playUrl);
+        hls.attachMedia(video);
+        hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
+          const levels = (data?.levels || hls.levels || []).map((lv, index) => ({
+            index,
+            width: lv.width || 0,
+            height: lv.height || 0,
+            bitrate: lv.bitrate || 0,
+            label: lv.height ? `${lv.height}P` : `线路 ${index + 1}`,
+          }));
+          setHlsLevels(levels);
 
-        if (levels.length > 1) {
-          const best = levels.reduce((acc, cur) => {
-            if (cur.height !== acc.height) return cur.height > acc.height ? cur : acc;
-            return cur.bitrate > acc.bitrate ? cur : acc;
-          }, levels[0]);
-          hls.startLevel = best.index;
-          hls.currentLevel = best.index;
-          setCurrentLevel(best.index);
-        } else {
-          setCurrentLevel(0);
-        }
+          if (levels.length > 1) {
+            const best = levels.reduce((acc, cur) => {
+              if (cur.height !== acc.height) return cur.height > acc.height ? cur : acc;
+              return cur.bitrate > acc.bitrate ? cur : acc;
+            }, levels[0]);
+            hls.startLevel = best.index;
+            hls.currentLevel = best.index;
+            setCurrentLevel(best.index);
+          } else {
+            setCurrentLevel(0);
+          }
 
+          startPlayback();
+        });
+        hls.on(Hls.Events.LEVEL_SWITCHED, (_, data) => {
+          setCurrentLevel(data.level);
+          const lv = hls.levels?.[data.level];
+          if (lv?.width && lv?.height) {
+            setResolution({ width: lv.width, height: lv.height });
+          }
+        });
+        hls.on(Hls.Events.ERROR, (_, data) => {
+          if (data.fatal && hlsRef.current === hls) {
+            const msg = `HLS 播放异常 (${data.details})，可重试或切换「内嵌原网页播放」`;
+            reportPlaybackError(msg);
+          }
+        });
+      } else {
+        video.src = playUrl;
         startPlayback();
-      });
-      hls.on(Hls.Events.LEVEL_SWITCHED, (_, data) => {
-        setCurrentLevel(data.level);
-        const lv = hls.levels?.[data.level];
-        if (lv?.width && lv?.height) {
-          setResolution({ width: lv.width, height: lv.height });
-        }
-      });
-      hls.on(Hls.Events.ERROR, (_, data) => {
-        if (data.fatal) {
-          const msg = `HLS 播放异常 (${data.details})，可重试或切换「内嵌原网页播放」`;
-          setVideoError(msg);
-          onPlaybackError?.(msg);
-        }
-      });
-    } else {
-      video.src = playUrl;
-      startPlayback();
+      }
     }
+    if (isHls) {
+      import('hls.js').then(module => attach(module.default)).catch(() => {
+        if (disposed) return;
+        reportPlaybackError('播放器载入失败，请重试');
+      });
+    } else attach();
 
     return () => {
+      disposed = true;
+      video.pause();
       if (hlsRef.current) {
-        hlsRef.current.destroy();
+        const previous = hlsRef.current;
         hlsRef.current = null;
+        previous.destroy();
       }
     };
   }, [streamInfo?.playUrl, streamInfo?.ok, streamInfo?.format, webMode]);
@@ -223,6 +244,9 @@ export default function VideoPlayer({
 
   useEffect(() => {
     const onKeyDown = (e) => {
+      if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.isComposing ||
+          e.target?.isContentEditable || document.querySelector('dialog[open], [role="dialog"]') ||
+          [...document.querySelectorAll('[popover]')].some(el => el.getClientRects().length)) return;
       const tag = document.activeElement?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       const video = videoRef.current;
@@ -379,6 +403,13 @@ export default function VideoPlayer({
   const skipIntro = effectiveSkipIntro ?? settings?.skipIntroSec ?? 0;
   const skipOutro = effectiveSkipOutro ?? settings?.skipOutroSec ?? 0;
 
+  const reportPlaybackError = (msg) => {
+    if (!streamInfo?.ok || playback.current.failed) return;
+    playback.current.failed = true;
+    setVideoError(msg);
+    onPlaybackError?.(msg);
+  };
+
   const handleLoadedMetadata = () => {
     const video = videoRef.current;
     if (!video) return;
@@ -411,8 +442,16 @@ export default function VideoPlayer({
       setBuffered(video.buffered.end(video.buffered.length - 1));
     }
 
+    // Loading, restoring a position and skipping the intro can each fire
+    // timeupdate before a frame plays. Wait for movement after 'playing'.
+    const state = playback.current;
+    if (!streamInfo?.ok || state.failed || video.paused || video.seeking || state.from == null ||
+        !Number.isFinite(t) || t <= state.from) return;
+    state.from = t;
+    state.advanced = true;
+    onPosition?.(t);
     const now = Date.now();
-    if (now - lastSavedAtRef.current > 4000) {
+    if (!lastSavedAtRef.current || now - lastSavedAtRef.current > 4000) {
       lastSavedAtRef.current = now;
       onProgress?.(t, d);
     }
@@ -431,8 +470,15 @@ export default function VideoPlayer({
     }
   };
 
-  const handleEnded = () => {
-    onProgress?.(duration, duration);
+  const saveIfPlayed = (video) => {
+    const state = playback.current;
+    if (!state.advanced || state.failed || video.seeking || !streamInfo?.ok || !(video.currentTime > 0)) return false;
+    onProgress?.(video.currentTime, video.duration);
+    return true;
+  };
+
+  const handleEnded = (event) => {
+    if (outroTriggeredRef.current || !saveIfPlayed(event.currentTarget)) return;
     if (settings?.autoPlayNext && hasNext) {
       onNextEpisode?.();
     }
@@ -501,6 +547,7 @@ export default function VideoPlayer({
       ) : (
         <>
           <video
+            key={streamInfo?.playUrl || 'pending'}
             ref={videoRef}
             onClick={togglePlay}
             onDoubleClick={toggleFullscreen}
@@ -508,24 +555,35 @@ export default function VideoPlayer({
             onPointerUp={handleVideoPointerEnd}
             onPointerLeave={handleVideoPointerEnd}
             onPlay={() => setPlaying(true)}
-            onPause={() => {
+            onPlaying={event => {
+              playback.current.started = true;
+              playback.current.from = event.currentTarget.currentTime;
+            }}
+            onSeeking={() => { playback.current.from = null; }}
+            onSeeked={event => {
+              const video = event.currentTarget;
+              if (playback.current.started && !video.paused) playback.current.from = video.currentTime;
+            }}
+            onPause={event => {
               setPlaying(false);
-              if (videoRef.current) {
-                onProgress?.(videoRef.current.currentTime, videoRef.current.duration);
-              }
+              playback.current.started = false;
+              playback.current.from = null;
+              if (!event.currentTarget.ended) saveIfPlayed(event.currentTarget);
             }}
             onLoadedMetadata={handleLoadedMetadata}
             onResize={syncVideoResolution}
             onTimeUpdate={handleTimeUpdate}
             onEnded={handleEnded}
-            onError={() => {
-              const msg = '视频流加载失败，请重试或切换线路 / 内嵌原网页播放';
-              setVideoError(msg);
-              onPlaybackError?.(msg);
-            }}
+            onError={() => reportPlaybackError('视频流加载失败，请重试或切换线路 / 内嵌原网页播放')}
             style={filterCss ? { filter: filterCss } : undefined}
             className={`w-full h-full bg-black cursor-pointer ${activeAspectCls}`}
           />
+
+          {!sniffing && selectionNotice && (
+            <div role="status" className="absolute inset-0 flex items-center justify-center px-5 text-sm text-amber-200">
+              {selectionNotice}
+            </div>
+          )}
 
           {/* 3x Long-Press Boost Indicator */}
           {boostActive && (

@@ -25,7 +25,7 @@ function register(handle, {
   handle('rules:check', () => rules.check());
   handle('rules:open', async (_, sender) => {
     const result = await dialog.showOpenDialog(getWindow(sender), {
-      title: '预览影视规则包', filters: [{ name: '追番盒影视规则', extensions: ['json'] }],
+      title: '预览影视规则包', filters: [{ name: 'Interlude 影视规则', extensions: ['json'] }],
       properties: ['openFile'],
     });
     if (result.canceled || !result.filePaths[0]) return null;
@@ -124,13 +124,14 @@ function register(handle, {
     return true;
   });
 
-  handle('anime:pickBestSource', async ({ animeItem, matchedSources = [], episodeIndex = 0 }) => {
+  handle('anime:pickBestSource', async ({ animeItem, matchedSources = [], episodeIndex = 0, episodeName }) => {
     const cfg = store.getSettings();
     return pickBestPlayableSource({
       sources: store.getSources(),
       animeItem,
       matchedSources,
       episodeIndex,
+      episodeName,
       includeMovies: cfg.enableMovieSources !== false,
     });
   });

@@ -4,6 +4,32 @@ const titleKey = value => String(value || '').normalize('NFKC').toLowerCase().re
 const isWatching = f => (!f.mediaType || f.mediaType === 'video') && f.category !== 'nsfw' &&
   (f.status || 'watching') === 'watching';
 
+// A playback confirmation can arrive after a refresh, a removal or a change
+// in another window. Compare the notified release and the saved playhead in
+// one synchronous operation, never upserting a stale copy of the favorite.
+function acknowledgeVideoEpisode(store, { key, watchedEpisode: seen }) {
+  const list = store.getFavorites();
+  const fav = list.find(f => f.key === key);
+  if (!fav?.hasNewEpisode || !isWatching(fav) || fav.updatedAt !== seen.updatedAt ||
+      fav.latestEpisode !== seen.latestEpisode || fav.totalEpisodes !== seen.totalEpisodes) return list;
+  const played = store.getHistory().find(h => h.key === seen.historyKey);
+  if (!played || !Number.isFinite(played.currentTime) || played.currentTime <= 0 ||
+      !seen.episodeName || played.episodeName !== seen.episodeName ||
+      (played.key !== key && titleKey(played.title) !== titleKey(fav.title))) return list;
+  // Like a background check, leave the user's edit timestamp unchanged. An
+  // in-flight check can then still report a newer release after this one.
+  return store.saveFavorites(list.map(f => f === fav ? { ...f, hasNewEpisode: false } : f));
+}
+
+function caughtUpWith(played, episodes, hasNewEpisode, findEpisode) {
+  if (!played || played.episodeIndex !== episodes.length - 1) return false;
+  // Older imports can contain just an index. Keep their baseline but never
+  // use it to dismiss a pending reminder or accept a zero-time media event.
+  if (played.currentTime == null && !played.episodeName) return !hasNewEpisode;
+  if (!Number.isFinite(played.currentTime) || played.currentTime <= 0) return false;
+  return findEpisode(episodes, played.episodeName) === played.episodeIndex;
+}
+
 async function readEpisodes(src, item, history, minCount, budget) {
   const detail = await fetchSourceDetails(src, item, budget);
   if (detail.blocked) throw new Error('站点需要验证');
@@ -60,6 +86,9 @@ async function checkFavoritesUpdates(store) {
     for (const fav of queue) results.set(fav.key, { original: fav, result: await check(fav) });
   }
   await Promise.all(Array.from({ length: Math.min(4, targets.length) }, worker));
+  // Electron 33 still needs import() for the module shared with the renderer.
+  const { findEpisode } = process.features?.require_module
+    ? require('./videoEpisodes.mjs') : await import('./videoEpisodes.mjs');
 
   // Re-read after network I/O so a deletion, status change or playback event wins.
   let checkedCount = 0, newCount = 0, failedCount = 0, fallbackCount = 0;
@@ -77,8 +106,10 @@ async function checkFavoritesUpdates(store) {
     const totalEpisodes = episodes.length;
     const latestEpisode = episodes.at(-1).name || '';
     const oldCount = Number(fav.totalEpisodes) || 0;
-    const watched = latest.get(fav.key)?.episodeIndex;
-    const caughtUp = watched != null && watched + 1 >= totalEpisodes;
+    if (totalEpisodes < oldCount) return fav;
+    const played = latest.get(fav.key);
+    const watched = played?.episodeIndex;
+    const caughtUp = caughtUpWith(played, episodes, fav.hasNewEpisode, findEpisode);
     const hasNewEpisode = !caughtUp && Boolean(fav.hasNewEpisode ||
       (oldCount > 0 ? totalEpisodes > oldCount : watched != null && totalEpisodes > watched + 1));
     if (hasNewEpisode && !fav.hasNewEpisode) newCount++;
@@ -89,4 +120,4 @@ async function checkFavoritesUpdates(store) {
   return { favorites, checkedCount, newCount, failedCount, fallbackCount };
 }
 
-module.exports = { checkFavoritesUpdates };
+module.exports = { acknowledgeVideoEpisode, checkFavoritesUpdates };

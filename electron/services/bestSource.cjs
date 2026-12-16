@@ -79,8 +79,10 @@ async function pickBestPlayableSource({
   animeItem,
   matchedSources = [],
   episodeIndex = 0,
+  episodeName,
   includeMovies = true,
 }) {
+  const { findEpisode } = await import('./videoEpisodes.mjs');
   const sourcesById = new Map(sources.filter(s => s.enabled !== false && s.category !== 'nsfw' &&
     (includeMovies || s.category !== 'movie')).map((s) => [s.id, s]));
   const targetTitle = animeItem.title || '';
@@ -135,14 +137,17 @@ async function pickBestPlayableSource({
         const detail = await fetchSourceDetails(srcObj, cand);
         if (detail.blocked || !detail.roads?.length) return null;
 
-        // Find best road in this source that has episodes
+        // Probe the episode we will actually play. A preview or a different
+        // sort order can put that episode at a different index on every road.
+        let fallback = null;
         for (let rIdx = 0; rIdx < detail.roads.length; rIdx += 1) {
           const road = detail.roads[rIdx];
           if (!road.episodes?.length) continue;
-          const targetEpIdx = episodeIndex;
+          const targetEpIdx = episodeName == null ? episodeIndex : findEpisode(road.episodes, episodeName);
           const ep = road.episodes[targetEpIdx];
           if (!ep) continue;
 
+          if (!ep.directVideoUrl && !fallback) fallback = { roadIndex: rIdx, episodeIndex: targetEpIdx };
           if (ep.directVideoUrl) {
             const check = await verifyDirectMediaUrl(ep.directVideoUrl, srcObj.referer || srcObj.baseURL);
             if (check.ok) {
@@ -150,7 +155,7 @@ async function pickBestPlayableSource({
                 (DIRECT_PRIORITY_BONUS[cand.sourceId] || 50) +
                 (check.has1080 ? 30 : 0) +
                 Math.max(0, 50 - Math.round(check.latencyMs / 80)) +
-                (road.episodes.length >= episodeIndex + 1 ? 20 : 0);
+                20;
               return {
                 cand,
                 detail,
@@ -165,13 +170,11 @@ async function pickBestPlayableSource({
         }
 
         // If no verified directUrl, still keep as sniffer fallback candidate
-        const fallbackIndex = detail.roads.findIndex(road => road.episodes?.[episodeIndex] && !road.episodes[episodeIndex].directVideoUrl);
-        if (fallbackIndex >= 0) {
+        if (fallback) {
           return {
             cand,
             detail,
-            roadIndex: fallbackIndex,
-            episodeIndex,
+            ...fallback,
             verifiedDirect: false,
             latencyMs: 3000,
             score: 10 + (cand.sourceId === 'huazidm' ? 5 : 0),

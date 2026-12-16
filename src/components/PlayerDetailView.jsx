@@ -20,6 +20,14 @@ import {
 import VideoPlayer from './VideoPlayer.jsx';
 import CrossMediaBar from './CrossMediaBar.jsx';
 import { buildAnimeGroupInfo } from '../utils/animeGrouping.js';
+import { findEpisode } from '../../electron/services/videoEpisodes.mjs';
+
+const selectEpisodeNotice = '无法唯一确认原集数，已暂停续播，请手动选集或换源';
+
+function requestFromContext(ctx) {
+  if (!ctx || (ctx.episodeIndex == null && !ctx.episodeName && !ctx.currentTime)) return null;
+  return { episodeIndex: ctx.episodeIndex ?? 0, episodeName: ctx.episodeName || '' };
+}
 
 export default function PlayerDetailView({
   animeItem,
@@ -38,24 +46,26 @@ export default function PlayerDetailView({
   const [detail, setDetail] = useState(null);
   const [detailError, setDetailError] = useState('');
 
-  const [roadIndex, setRoadIndex] = useState(0);
+  const [selection, setSelection] = useState({ roadIndex: 0, episodeIndex: -1 });
+  const { roadIndex, episodeIndex } = selection;
   const transferred = useHandoff(() => {
     const video = document.querySelector('[data-cinema] video');
     const loaded = video && video.readyState >= 1;
     return {
       detail, stream:streamInfo?.ok ? streamInfo : null,
       context:currentEpisode ? {
-        manualPick:true, roadIndex, roadName:currentRoad.name, episodeIndex,
+        manualPick:true, trackingKey, roadIndex, roadName:currentRoad.name, episodeIndex,
         episodeName:currentEpisode.name, episodeUrl:currentEpisode.url,
         currentTime:loaded ? video.currentTime : lastPosition.current,
         paused:loaded ? video.paused : initialPlayContext?.paused,
         volume:video?.volume, muted:video?.muted, speed:video?.playbackRate,
-      } : initialPlayContext,
+      } : { ...switchContext(), roadIndex },
     };
   });
   const initialStream = useRef(transferred?.stream);
-  const [episodeIndex, setEpisodeIndex] = useState(initialPlayContext?.episodeIndex || 0);
-  const requestedIndex = useRef(initialPlayContext?.episodeIndex || 0);
+  // Keep the requested identity while a road is missing or ambiguous so a
+  // subsequent switch can still find it, without playing the old stream.
+  const requested = useRef(requestFromContext(initialPlayContext));
   const [resumeTime, setResumeTime] = useState(0);
 
   const [sniffing, setSniffing] = useState(false);
@@ -79,6 +89,7 @@ export default function PlayerDetailView({
   const fallbackHopsRef = useRef(initialPlayContext?.fallbackHops || 0);
   const lastPosition = useRef(initialPlayContext?.currentTime || 0);
   const resolveId = useRef(0);
+  const acknowledging = useRef(new Set());
 
   useEffect(() => {
     if (animeItem.matchedSources?.length) {
@@ -89,6 +100,7 @@ export default function PlayerDetailView({
   }, [animeItem]);
 
   const animeKey = `${animeItem.sourceId}::${animeItem.detailUrl}`;
+  const trackingKey = initialPlayContext?.trackingKey || animeKey;
   const favEntry = useMemo(
     () => favorites.find((f) => f.key === animeKey),
     [favorites, animeKey]
@@ -105,6 +117,28 @@ export default function PlayerDetailView({
       .catch(() => setAnimePref(null));
   }, [animeKey]);
 
+  const switchContext = () => ({
+    manualPick: true, trackingKey, ...requested.current, currentTime: lastPosition.current,
+  });
+
+  const selectPlayback = (list, road, index, time) => {
+    resolveId.current += 1;
+    setStreamInfo(null);
+    setSniffing(false);
+    setSelection({ roadIndex: road, episodeIndex: index });
+    const target = list[road]?.episodes?.[index];
+    if (!target) {
+      setResumeTime(0);
+      setAutoNotice(selectEpisodeNotice);
+      return;
+    }
+    // An explicit pick on a duplicate label is valid only on this road.
+    const unique = findEpisode(list[road].episodes, target.name) === index;
+    requested.current = { episodeIndex: index, episodeName: unique ? target.name : '' };
+    lastPosition.current = Number.isFinite(time) && time > 0 ? time : 0;
+    setResumeTime(lastPosition.current);
+  };
+
   const applyDetailPayload = (res, ctx) => {
     setDetail(res);
     if (res.blocked) {
@@ -112,45 +146,45 @@ export default function PlayerDetailView({
       return;
     }
     const roads = res.roads || [];
-    if (roads.length > 0) {
-      let rIdx = 0;
-      let eIdx = 0;
-      let rTime = 0;
-      if (ctx) {
-        if (typeof ctx.roadIndex === 'number' && roads[ctx.roadIndex]) {
-          rIdx = ctx.roadIndex;
-        } else if (ctx.roadName) {
-          const matchedRoad = roads.findIndex((r) => r.name === ctx.roadName);
-          if (matchedRoad >= 0) rIdx = matchedRoad;
-        }
-        if (typeof ctx.episodeIndex === 'number') {
-          eIdx = ctx.episodeIndex;
-          if (ctx.episodeName && roads[rIdx]?.episodes?.[eIdx]?.name !== ctx.episodeName) {
-            const matches = roads[rIdx]?.episodes?.map((ep,i) => ep.name === ctx.episodeName ? i : -1).filter(i => i >= 0) || [];
-            if (matches.length !== 1) {
-              setAutoNotice('目录已变化，无法确定原集数，请手动选集或换源');
-              setEpisodeIndex(-1);
-              return;
-            }
-            eIdx = matches[0];
-          }
-          if (!roads[rIdx]?.episodes?.[eIdx]) {
-            const replacement = roads.findIndex(road => road.episodes?.[eIdx]);
-            if (replacement < 0) {
-              setAutoNotice('本源缺少上次播放的集数，请手动选集或换源');
-              setEpisodeIndex(-1);
-              return;
-            }
-            rIdx = replacement;
-          }
-        }
-        rTime = ctx.currentTime || 0;
-      }
-      requestedIndex.current = eIdx;
-      setRoadIndex(rIdx);
-      setEpisodeIndex(eIdx);
-      setResumeTime(rTime);
+    if (!roads.length) return;
+    const byName = ctx?.roadName ? roads.findIndex(r => r.name === ctx.roadName) : -1;
+    const preferred = byName >= 0 ? byName : roads[ctx?.roadIndex] ? ctx.roadIndex : 0;
+    const request = requestFromContext(ctx);
+    const indices = roads.map(road => request
+      ? findEpisode(road.episodes, request.episodeName)
+      : road.episodes?.length ? 0 : -1);
+    const other = indices.findIndex(index => index >= 0);
+    const road = indices[preferred] >= 0 || other < 0 ? preferred : other;
+    selectPlayback(roads, road, indices[road], ctx?.currentTime);
+  };
+
+  const pickBest = () => window.animeBox.anime.pickBestSource({
+    animeItem, matchedSources: availableSources, episodeIndex: 0, ...requested.current,
+  });
+
+  const applyBest = (picked) => {
+    if (picked?.allSources?.length) setAvailableSources(picked.allSources);
+    if (!picked?.best) return false;
+    const { sourceItem, detail: bestDetail, roadIndex: bestRoad, latencyMs } = picked.best;
+    if (buildAnimeGroupInfo(sourceItem.title).key !== buildAnimeGroupInfo(animeItem.title).key) return false;
+    const episodes = bestDetail?.roads?.[bestRoad]?.episodes;
+    if (!episodes?.length || (requested.current && findEpisode(episodes, requested.current.episodeName) < 0)) {
+      return false;
     }
+    const ctx = { ...switchContext(), roadIndex: bestRoad };
+    setAutoNotice(`优选：${sourceItem.sourceName}${latencyMs ? ` (${latencyMs}ms)` : ''}`);
+    if (sourceItem.sourceId === animeItem.sourceId && sourceItem.detailUrl === animeItem.detailUrl) {
+      setDetailError('');
+      applyDetailPayload(bestDetail, ctx);
+    } else {
+      onSwitchAnimeSource({
+        ...sourceItem,
+        cover: sourceItem.cover || detail?.cover || animeItem.cover || bestDetail.cover || '',
+        matchedSources: picked.allSources,
+        preloadedDetail: bestDetail,
+      }, ctx);
+    }
+    return true;
   };
 
   useEffect(() => {
@@ -179,46 +213,9 @@ export default function PlayerDetailView({
       if (shouldAutoPick) {
         setLoadingHint('正在自动测活并优选最快高清片源...');
         try {
-          const picked = await window.animeBox.anime.pickBestSource({
-            animeItem,
-            matchedSources: animeItem.matchedSources || [],
-            episodeIndex: initialPlayContext?.episodeIndex || 0,
-          });
+          const picked = await pickBest();
           if (cancelled) return;
-          if (picked?.allSources?.length) {
-            setAvailableSources(picked.allSources);
-          }
-          if (picked?.best) {
-            const { sourceItem, detail: bestDet, roadIndex: bestRoadIdx, episodeIndex: bestEpIdx, latencyMs } =
-              picked.best;
-            if (
-              sourceItem.sourceId !== animeItem.sourceId ||
-              sourceItem.detailUrl !== animeItem.detailUrl
-            ) {
-              setAutoNotice(`优选：${sourceItem.sourceName}${latencyMs ? ` (${latencyMs}ms)` : ''}`);
-              onSwitchAnimeSource(
-                {
-                  ...sourceItem,
-                  cover: sourceItem.cover || animeItem.cover || bestDet?.cover || '',
-                  matchedSources: picked.allSources,
-                  preloadedDetail: bestDet,
-                },
-                {
-                  manualPick: true,
-                  roadIndex: bestRoadIdx,
-                  episodeIndex: bestEpIdx,
-                  currentTime: initialPlayContext?.currentTime || 0,
-                }
-              );
-              return;
-            }
-            applyDetailPayload(bestDet, {
-              ...initialPlayContext,
-              roadIndex: bestRoadIdx,
-              episodeIndex: bestEpIdx,
-            });
-            return;
-          }
+          if (applyBest(picked)) return;
         } catch {
           // fallback to loading clicked source directly
         }
@@ -261,14 +258,15 @@ export default function PlayerDetailView({
 
   const tryAutoFallback = (reasonMsg) => {
     if (settings?.autoSelectBestSource === false) return false;
-    if (fallbackHopsRef.current >= 4) return false;
+    if (fallbackHopsRef.current >= 4 || !requested.current?.episodeName) return false;
 
     for (let i = 0; i < roads.length; i += 1) {
-      if (i !== roadIndex && !triedRoadsRef.current.has(i) && roads[i]?.episodes?.[episodeIndex]) {
+      if (i === roadIndex || triedRoadsRef.current.has(i)) continue;
+      const index = findEpisode(roads[i].episodes, requested.current?.episodeName);
+      if (index >= 0) {
         fallbackHopsRef.current += 1;
         setAutoNotice(`${reasonMsg ? `${reasonMsg}，` : ''}已自动切至「${roads[i].name}」`);
-        setResumeTime(lastPosition.current);
-        setRoadIndex(i);
+        selectPlayback(roads, i, index, lastPosition.current);
         return true;
       }
     }
@@ -286,7 +284,7 @@ export default function PlayerDetailView({
           cover: nextSource.cover || detail?.cover || animeItem.cover || '',
           matchedSources: availableSources,
         },
-        { manualPick: true, episodeIndex, currentTime: lastPosition.current,
+        { ...switchContext(),
           failedSourceIds: [...failedSourceIdsRef.current], fallbackHops: fallbackHopsRef.current }
       );
       return true;
@@ -305,9 +303,11 @@ export default function PlayerDetailView({
     try {
       const res = await window.animeBox.anime.resolveStream(animeItem.sourceId, ep);
       if (id !== resolveId.current) return;
-      if (!res.ok) {
+      if (!res.ok || !res.playUrl) {
         const switched = tryAutoFallback('当前线路解析失败');
         if (switched) return;
+        setStreamInfo({ ...res, ok: false });
+        return;
       }
       setStreamInfo(res);
     } catch (err) {
@@ -324,49 +324,42 @@ export default function PlayerDetailView({
   useEffect(() => {
     if (currentEpisode) {
       if (initialStream.current && currentEpisode.url === initialPlayContext?.episodeUrl) {
+        triedRoadsRef.current.add(roadIndex);
         setStreamInfo(initialStream.current);
         initialStream.current = null;
       } else startResolveStream(currentEpisode);
-      if (favEntry?.hasNewEpisode && currentEpisodes.length >= (favEntry.totalEpisodes || 0) && episodeIndex >= currentEpisodes.length - 1) {
-        onToggleFavorite(
-          {
-            ...favEntry,
-            hasNewEpisode: false,
-            latestEpisode: currentEpisode.name,
-            totalEpisodes: currentEpisodes.length,
-          },
-          true
-        );
-      }
     }
-  }, [currentEpisode?.url, roadIndex, episodeIndex]);
+  }, [currentEpisode, selection]);
+
+  const resetFallback = () => {
+    fallbackHopsRef.current = 0;
+    triedRoadsRef.current.clear();
+    failedSourceIdsRef.current.clear();
+    setAutoNotice('');
+  };
+
+  const handleSelectRoad = (idx) => {
+    if (idx === roadIndex) return;
+    resetFallback();
+    setEpFilter('');
+    const index = findEpisode(roads[idx].episodes, requested.current?.episodeName);
+    selectPlayback(roads, idx, index, lastPosition.current);
+  };
 
   const handleSelectEpisode = (idx) => {
-    fallbackHopsRef.current = 0;
-    triedRoadsRef.current = new Set();
-    failedSourceIdsRef.current.clear();
-    lastPosition.current = 0;
-    setResumeTime(0);
-    requestedIndex.current = idx;
-    setEpisodeIndex(idx);
+    if (idx === episodeIndex) return;
+    resetFallback();
+    selectPlayback(roads, roadIndex, idx, 0);
   };
 
   const handleNextEpisode = () => {
-    if (episodeIndex + 1 < currentEpisodes.length) {
-      fallbackHopsRef.current = 0;
-      triedRoadsRef.current = new Set();
-      setResumeTime(0);
-      failedSourceIdsRef.current.clear();
-      lastPosition.current = 0;
-      requestedIndex.current = episodeIndex + 1;
-      setEpisodeIndex(episodeIndex + 1);
-    }
+    if (currentEpisode && episodeIndex + 1 < currentEpisodes.length) handleSelectEpisode(episodeIndex + 1);
   };
 
-  const handleProgress = (currentTime, duration) => {
-    if (!currentEpisode) return;
-    if (currentTime > 0) lastPosition.current = currentTime;
-    onSaveHistory({
+  const handleProgress = async (currentTime, duration) => {
+    if (!currentEpisode || !streamInfo?.ok || !Number.isFinite(currentTime) || currentTime <= 0) return;
+    lastPosition.current = currentTime;
+    const record = {
       key: animeKey,
       title: detail?.title || animeItem.title,
       cover: detail?.cover || animeItem.cover || '',
@@ -378,9 +371,36 @@ export default function PlayerDetailView({
       episodeIndex,
       episodeName: currentEpisode.name,
       episodeUrl: currentEpisode.url,
-      currentTime: currentTime || 0,
-      duration: duration || 0,
-    });
+      currentTime,
+      duration: Number.isFinite(duration) ? duration : 0,
+    };
+    try {
+      await onSaveHistory(record);
+      if (episodeIndex !== currentEpisodes.length - 1) return;
+      for (const fav of favorites) {
+        if (!fav.hasNewEpisode || (fav.key !== animeKey && fav.key !== trackingKey)) continue;
+        if (acknowledging.current.has(fav.key)) continue;
+        // An alternate source can include trailers. Match the actual notified
+        // episode and keep the original favorite's catalogue and source intact.
+        if (fav.key === animeKey && currentEpisodes.length < (fav.totalEpisodes || 0)) continue;
+        const notified = fav.latestEpisode || (fav.key === animeKey ? currentEpisode.name : '');
+        if (findEpisode(currentEpisodes, notified) !== episodeIndex) continue;
+        acknowledging.current.add(fav.key);
+        try {
+          await onToggleFavorite({
+            key: fav.key, hasNewEpisode: false,
+            watchedEpisode: {
+              historyKey: animeKey, episodeName: currentEpisode.name,
+              updatedAt: fav.updatedAt, latestEpisode: fav.latestEpisode, totalEpisodes: fav.totalEpisodes,
+            },
+          }, true);
+        } finally {
+          acknowledging.current.delete(fav.key);
+        }
+      }
+    } catch {
+      setAutoNotice('播放进度未能保存，将在继续播放时重试');
+    }
   };
 
   const handleDiscoverAllSources = async (strictOnly = false) => {
@@ -439,31 +459,16 @@ export default function PlayerDetailView({
 
   const handleForceAutoPickBest = async () => {
     if (discoveringSources) return;
+    const id = resolveId.current;
     setDiscoveringSources(true);
     setAutoNotice('正在对可用片源逐个测活优选...');
     try {
-      const picked = await window.animeBox.anime.pickBestSource({
-        animeItem,
-        matchedSources: availableSources,
-        episodeIndex: requestedIndex.current,
-      });
-      if (picked?.allSources?.length) setAvailableSources(picked.allSources);
-      if (picked?.best) {
-        const { sourceItem, detail: bestDet, roadIndex: bestRoadIdx, episodeIndex: bestEpIdx, latencyMs } =
-          picked.best;
-        setAutoNotice(`优选：${sourceItem.sourceName}${latencyMs ? ` (${latencyMs}ms)` : ''}`);
-        onSwitchAnimeSource(
-          {
-            ...sourceItem,
-            cover: sourceItem.cover || detail?.cover || animeItem.cover || '',
-            matchedSources: picked.allSources,
-            preloadedDetail: bestDet,
-          },
-          { manualPick: true, roadIndex: bestRoadIdx, episodeIndex: bestEpIdx, currentTime: lastPosition.current }
-        );
-      } else {
-        setAutoNotice('未检测到更优的直连源，可尝试切「内嵌原网页播放」');
-      }
+      const picked = await pickBest();
+      if (id !== resolveId.current) return;
+      resetFallback();
+      if (!applyBest(picked)) setAutoNotice('未找到可确认当前集的可用源，可手动换源或选集');
+    } catch {
+      if (id === resolveId.current) setAutoNotice('优选失败，请稍后重试或手动换源');
     } finally {
       setDiscoveringSources(false);
     }
@@ -476,15 +481,15 @@ export default function PlayerDetailView({
     ) {
       return;
     }
-    fallbackHopsRef.current = 0;
-    setAutoNotice('');
+    const sameWork = buildAnimeGroupInfo(targetSourceItem.title).key === buildAnimeGroupInfo(animeItem.title).key;
+    resetFallback();
     onSwitchAnimeSource(
       {
         ...targetSourceItem,
         cover: targetSourceItem.cover || detail?.cover || animeItem.cover || '',
         matchedSources: availableSources,
       },
-      { manualPick: true, episodeIndex: requestedIndex.current, currentTime: lastPosition.current }
+      sameWork ? switchContext() : { manualPick: true, episodeIndex: -1 }
     );
   };
 
@@ -671,14 +676,19 @@ export default function PlayerDetailView({
           sniffMessage={loadingDetail ? loadingHint : ''}
           episode={currentEpisode}
           resumeTime={resumeTime}
+          selectionNotice={!currentEpisode && episodeIndex < 0 && roads.length ? selectEpisodeNotice : ''}
           settings={settings}
           effectiveSpeed={animePref?.preferredSpeed}
           effectiveSkipIntro={animePref?.skipIntroSec}
           effectiveSkipOutro={animePref?.skipOutroSec}
           hasNext={episodeIndex >= 0 && episodeIndex + 1 < currentEpisodes.length}
           onNextEpisode={handleNextEpisode}
+          onPosition={time => { lastPosition.current = time; }}
           onProgress={handleProgress}
-          onRetrySniff={() => startResolveStream(currentEpisode)}
+          onRetrySniff={() => {
+            setResumeTime(lastPosition.current);
+            startResolveStream(currentEpisode);
+          }}
           onCancelSniff={() => {
             resolveId.current += 1;
             window.animeBox.anime.cancelSniff().catch(() => {});
@@ -794,18 +804,7 @@ export default function PlayerDetailView({
                   {roads.map((road, idx) => (
                     <button
                       key={`${road.name}-${idx}`}
-                      onClick={() => {
-                        fallbackHopsRef.current = 0;
-                        triedRoadsRef.current.clear();
-                        failedSourceIdsRef.current.clear();
-                        setRoadIndex(idx);
-                        if (!road.episodes?.[requestedIndex.current]) {
-                          setEpisodeIndex(-1);
-                          setAutoNotice('本线路缺少当前集，请重新选集');
-                        }
-                        else { setEpisodeIndex(requestedIndex.current); setAutoNotice(''); }
-                        setResumeTime(lastPosition.current);
-                      }}
+                      onClick={() => handleSelectRoad(idx)}
                       className={`px-3 py-1 rounded-lg border transition-colors cursor-pointer active:scale-[0.97] ${
                         idx === roadIndex
                           ? 'bg-white/15 text-white border-white/25 font-medium'

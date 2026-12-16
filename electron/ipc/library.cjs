@@ -1,5 +1,5 @@
 const { createProgress } = require('../services/progress.cjs');
-const { checkFavoritesUpdates } = require('../services/updater.cjs');
+const { acknowledgeVideoEpisode, checkFavoritesUpdates } = require('../services/updater.cjs');
 
 function register(handle, { store, filterClean }, invoke) {
   const progress = createProgress(store, invoke);
@@ -17,7 +17,9 @@ function register(handle, { store, filterClean }, invoke) {
   });
 
   handle('favorites:list', () => filterClean(store.getFavorites()));
-  handle('favorites:upsert', (item) => filterClean(store.upsertFavorite(item)));
+  handle('favorites:upsert', (item) => filterClean(
+    item?.watchedEpisode ? acknowledgeVideoEpisode(store, item) : store.upsertFavorite(item)
+  ));
   handle('favorites:remove', (key) => filterClean(store.removeFavorite(key)));
   handle('favorites:checkUpdates', async () => {
     const res = await checkFavoritesUpdates(store);

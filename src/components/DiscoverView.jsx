@@ -1,6 +1,5 @@
 import Jacket from './Jacket.jsx';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import Hls from 'hls.js';
 import {
   Play,
   Pause,
@@ -153,41 +152,53 @@ export default function DiscoverView({
     const playUrl = previewStream.playUrl;
     const isHls = previewStream.format === 'hls' || /\.m3u8/i.test(playUrl);
 
-    if (isHls && Hls.isSupported()) {
-      const hls = new Hls({
-        enableWorker: true,
-        lowLatencyMode: false,
-        capLevelToPlayerSize: false,
-      });
-      heroHlsRef.current = hls;
-      hls.loadSource(playUrl);
-      hls.attachMedia(video);
-      hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
-        const levels = data?.levels || hls.levels || [];
-        if (levels.length > 1) {
-          let bestIdx = 0;
-          for (let i = 1; i < levels.length; i += 1) {
-            if ((levels[i].height || 0) > (levels[bestIdx].height || 0)) bestIdx = i;
+    let disposed = false;
+    function attach(Hls) {
+      if (disposed) return;
+      if (Hls?.isSupported()) {
+        const hls = new Hls({
+          enableWorker: true,
+          lowLatencyMode: false,
+          capLevelToPlayerSize: false,
+        });
+        heroHlsRef.current = hls;
+        hls.loadSource(playUrl);
+        hls.attachMedia(video);
+        hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
+          const levels = data?.levels || hls.levels || [];
+          if (levels.length > 1) {
+            let bestIdx = 0;
+            for (let i = 1; i < levels.length; i += 1) {
+              if ((levels[i].height || 0) > (levels[bestIdx].height || 0)) bestIdx = i;
+            }
+            hls.startLevel = bestIdx;
+            hls.currentLevel = bestIdx;
           }
-          hls.startLevel = bestIdx;
-          hls.currentLevel = bestIdx;
-        }
+          video.muted = heroMuted;
+          video.play().catch(() => {});
+        });
+        hls.on(Hls.Events.ERROR, (_, data) => {
+          if (data.fatal) {
+            stopHeroPreview();
+            setPreviewError('预览流加载中断，请点击「立即播放」进影院自动换线');
+          }
+        });
+      } else {
+        video.src = playUrl;
         video.muted = heroMuted;
         video.play().catch(() => {});
-      });
-      hls.on(Hls.Events.ERROR, (_, data) => {
-        if (data.fatal) {
-          stopHeroPreview();
-          setPreviewError('预览流加载中断，请点击「立即播放」进影院自动换线');
-        }
-      });
-    } else {
-      video.src = playUrl;
-      video.muted = heroMuted;
-      video.play().catch(() => {});
+      }
     }
+    if (isHls) {
+      import('hls.js').then(module => attach(module.default)).catch(() => {
+        if (disposed) return;
+        stopHeroPreview();
+        setPreviewError('预览播放器载入失败，请重试');
+      });
+    } else attach();
 
     return () => {
+      disposed = true;
       if (heroHlsRef.current) {
         heroHlsRef.current.destroy();
         heroHlsRef.current = null;

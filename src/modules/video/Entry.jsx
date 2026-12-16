@@ -17,6 +17,7 @@ export default function VideoEntry({
   return (
     detail?.item ? (
       <PlayerDetailView
+        key={JSON.stringify([detail.item.sourceId, detail.item.detailUrl])}
         animeItem={detail?.item}
         initialPlayContext={detail?.context}
         favorites={favorites}
