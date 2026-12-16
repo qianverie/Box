@@ -68,6 +68,7 @@ export default function GlobalAudioBar({
     const outside = event => { if (!audioDock.contains(event.target)) setQueueOpen(false); };
     const escape = event => {
       if (event.key !== 'Escape') return;
+      event.preventDefault();
       setQueueOpen(false);
       audioDock.querySelector('[aria-label="播放队列"]')?.focus();
     };
@@ -135,7 +136,7 @@ export default function GlobalAudioBar({
   const subtitle = dormant ? (resumeAt ? '继续播放 · ' + formatSec(resumeAt) : '')
     : resolvedTrack?.ok === false ? (resolvedTrack.reason || '播放失败，按播放重试') : '';
   const lastWrite = useRef(0);
-  const previousQueue = useRef(queue);
+  const previous = useRef({queue,resolvedTrack});
   const persist = () => {
     const audio = audioRef.current;
     if (!playUrl || !audio?.readyState || audio.getAttribute('src') !== playUrl) return;
@@ -144,13 +145,15 @@ export default function GlobalAudioBar({
   };
 
   useEffect(() => {
-    if (previousQueue.current !== queue && dormant) saveSession(queue,currentIndex,resumeAt);
-    previousQueue.current = queue;
+    if (dormant && (previous.current.queue !== queue || previous.current.resolvedTrack !== resolvedTrack)) {
+      saveSession(queue,currentIndex,resumeAt);
+    }
+    previous.current = {queue,resolvedTrack};
     if (!playUrl) return;
     persist();
     window.addEventListener('pagehide',persist);
     return () => window.removeEventListener('pagehide',persist);
-  }, [playUrl,queue,currentIndex,dormant,resumeAt]);
+  }, [playUrl,queue,currentIndex,dormant,resumeAt,resolvedTrack]);
 
   const lyrics = useMemo(() => parseLrc(resolvedTrack?.lyric || ''), [resolvedTrack?.lyric]);
   const line = lyricIndex(lyrics,currentTime);
@@ -162,7 +165,7 @@ export default function GlobalAudioBar({
     notifyLine.current?.(audioRef.current?.currentTime || 0);
   }, [line, lyrics]);
 
-  useEffect(() => {
+  React.useLayoutEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
     if (!playUrl) {
@@ -185,20 +188,20 @@ export default function GlobalAudioBar({
       if (seek) audio.currentTime = seek;
       if (resumeAt) start();
     };
+    const pause = () => {
+      audio.removeEventListener('loadedmetadata', ready);
+      audio.pause();
+      setPlaying(false);
+    };
+    externalPauseSignal?.addEventListener('pause', pause);
     audio.addEventListener('loadedmetadata', ready, {once:true});
     audio.src = playUrl;
     if (!resumeAt) start();
-    return () => audio.removeEventListener('loadedmetadata',ready);
-  }, [resolvedTrack]);
-
-  useEffect(() => {
-    if (!externalPauseSignal) return;
-    const audio = audioRef.current;
-    if (audio && !audio.paused) {
-      audio.pause();
-      setPlaying(false);
-    }
-  }, [externalPauseSignal]);
+    return () => {
+      externalPauseSignal?.removeEventListener('pause', pause);
+      audio.removeEventListener('loadedmetadata', ready);
+    };
+  }, [resolvedTrack, externalPauseSignal]);
 
   useEffect(() => {
     window.animeBox?.audio?.syncState({
@@ -218,6 +221,11 @@ export default function GlobalAudioBar({
     else audio.pause();
   };
 
+  const interrupt = React.useCallback(() => {
+    if (transport?.pauseGlobalAudio) transport.pauseGlobalAudio();
+    else audioRef.current?.pause();
+  }, [transport]);
+
   useEffect(() => {
     const unsubAction = window.animeBox?.appEvents?.onAudioAction((action) => {
       if (action === 'toggle') {
@@ -228,16 +236,12 @@ export default function GlobalAudioBar({
         onNext?.(loopMode);
       }
     });
-    const unsubBoss = window.animeBox?.appEvents?.onBossHide(() => {
-      const audio = audioRef.current;
-      if (audio) audio.pause();
-      setPlaying(false);
-    });
+    const unsubBoss = window.animeBox?.appEvents?.onBossHide(interrupt);
     return () => {
       unsubAction?.();
       unsubBoss?.();
     };
-  }, [loopMode, onPrev, onNext, playUrl, onResume]);
+  }, [loopMode, onPrev, onNext, playUrl, onResume, interrupt]);
 
   // Sleep timer countdown
   useEffect(() => {
@@ -245,22 +249,18 @@ export default function GlobalAudioBar({
       setSleepRemainingSec(0);
       return undefined;
     }
+    const deadline = Date.now() + sleepMin * 60000;
     setSleepRemainingSec(sleepMin * 60);
     const t = setInterval(() => {
-      setSleepRemainingSec((prev) => {
-        if (prev <= 1) {
-          clearInterval(t);
-          setSleepMin(0);
-          const audio = audioRef.current;
-          if (audio) audio.pause();
-          setPlaying(false);
-          return 0;
-        }
-        return prev - 1;
-      });
+      const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      setSleepRemainingSec(remaining);
+      if (remaining) return;
+      clearInterval(t);
+      setSleepMin(0);
+      interrupt();
     }, 1000);
     return () => clearInterval(t);
-  }, [sleepMin]);
+  }, [sleepMin, interrupt]);
 
 
 
@@ -365,7 +365,12 @@ export default function GlobalAudioBar({
         onPlay={() => setPlaying(true)}
         onPause={() => { setPlaying(false); persist(); }}
         onSeeked={persist}
-        onPlaying={persist}
+        onPlaying={e => {
+          const audio = e.currentTarget;
+          if (!playUrl || audio.paused || audio.getAttribute('src') !== playUrl) return;
+          transport?.confirmPlayback?.(track);
+          persist();
+        }}
         onTimeUpdate={() => {
           const t = audioRef.current?.currentTime || 0;
           const d = audioRef.current?.duration || 0;

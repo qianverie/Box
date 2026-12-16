@@ -6,7 +6,7 @@ import { command, useWindowEvent } from './useWorkspace';
 // Send track metadata separately from lyric line changes.
 export function usePlaybackBridge(popup, connected, local) {
   const [transport] = useState(() => createTransport(popup === 'music'
-    ? payload => command('music-control', payload) : null));
+    ? payload => command('music-control', payload) : null, local));
   const [remote, setRemote] = useState({});
   const [playing, setPlaying] = useState(false);
   const track = local.audioQueue[local.audioIndex];

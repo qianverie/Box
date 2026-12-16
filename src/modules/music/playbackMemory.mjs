@@ -86,6 +86,34 @@ export function resumeSecond(seconds, duration) {
 const same = (a,b) => String(a?.id) === String(b?.id) &&
   (a?.sourceId || a?.provider || 'netease') === (b?.sourceId || b?.provider || 'netease');
 
+// The detached player sends a structured clone, even when selecting within the same queue.
+export function sameSongOrder(a, b) {
+  return a === b || (a.length === b.length && a.every((song, i) => same(song, b[i])));
+}
+
+// Remember successful starts only. Look up by song instead of slot because "play next" moves rows.
+export function createPlayHistory() {
+  const heard = [];
+  return {
+    clear() { heard.length = 0; },
+    record(song) {
+      if (!song || same(heard.at(-1), song)) return;
+      const {id, sourceId, provider} = song;
+      heard.push({id, sourceId, provider});
+      if (heard.length > MAX_TRACKS) heard.shift();
+    },
+    previous(songs, index) {
+      while (heard.length) {
+        const last = heard.pop();
+        if (same(last, songs[index])) continue;
+        const at = songs.findIndex(song => same(song, last));
+        if (at >= 0) return at;
+      }
+      return null;
+    },
+  };
+}
+
 export function insertNext({songs,index},song) {
   if (!songs.length) return {songs:[song],index:0};
   if (same(songs[index],song)) return {songs,index};
@@ -96,7 +124,7 @@ export function insertNext({songs,index},song) {
 
 export function stepIndex(songs,index,delta,mode,random = Math.random) {
   if (delta === 1 && songs[index+1]?.queuedNext) return index+1;
-  if (mode === 'shuffle' && songs.length > 1) {
+  if (mode === 'shuffle' && delta === 1 && songs.length > 1) {
     const n = Math.floor(random() * (songs.length-1));
     return n >= index ? n+1 : n;
   }

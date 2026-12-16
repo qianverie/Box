@@ -1,11 +1,12 @@
 import { createSpectrum } from './spectrum.mjs';
 
 // One port per renderer. Frequent time updates never re-render the module tree.
-export function createTransport(send) {
+export function createTransport(send, {confirmPlayback, pauseGlobalAudio} = {}) {
   const listeners = new Set();
   let current = null;
   let handler = null;
   return {
+    confirmPlayback, pauseGlobalAudio,
     spectrum: createSpectrum(),
     bind(fn) {
       handler = fn;
