@@ -1,0 +1,33 @@
+{
+  "schema": "interlude.module/v1",
+  "id": "comic",
+  "name": "漫画",
+  "version": "1.0.0",
+  "kind": "module",
+  "order": 2,
+  "icon": "BookOpen",
+  "searchPlaceholder": "搜索漫画名称 / 作者...",
+  "tabs": [
+    {
+      "id": "discover",
+      "label": "发现"
+    },
+    {
+      "id": "search",
+      "label": "搜漫"
+    },
+    {
+      "id": "library",
+      "label": "书架"
+    },
+    {
+      "id": "downloads",
+      "label": "缓存"
+    }
+  ],
+  "search": {
+    "provider": "comic",
+    "scoped": true
+  },
+  "sourceLabel": "漫画漫源"
+}

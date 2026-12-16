@@ -1,11 +1,56 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+// Reflect the frame actually created by the host, including after a renderer reload.
+if (typeof document !== 'undefined' && process.platform === 'win32') {
+  window.addEventListener('DOMContentLoaded', () => {
+    const root = document.documentElement;
+    root.setAttribute('data-windows', '');
+    if (process.argv.includes('--interlude-native-frame')) root.dataset.nativeFrame = 'true';
+  }, { once: true });
+}
+
+// An async media response may arrive after the one-time pause event.
+if (typeof document !== 'undefined') {
+  let hidden = false;
+  const mark = value => {
+    hidden = value;
+    document.documentElement?.toggleAttribute('data-boss-hidden', value);
+  };
+  ipcRenderer.on('app:bossHide', () => mark(true));
+  ipcRenderer.on('app:bossRestore', () => mark(false));
+  document.addEventListener('DOMContentLoaded', () => mark(hidden), {once:true});
+  document.addEventListener('play', e => {
+    if (hidden && e.target instanceof HTMLMediaElement) e.target.pause();
+  }, true);
+}
+
 contextBridge.exposeInMainWorld('animeBox', {
+  modules: {
+    get: () => ipcRenderer.invoke('modules:get'),
+    update: command => ipcRenderer.invoke('modules:update', command),
+    install: () => ipcRenderer.invoke('modules:install'),
+  },
+  windows: {
+    command: message => ipcRenderer.invoke('windows:command', message),
+    onEvent: callback => {
+      const listener = (_event, message) => callback(message);
+      ipcRenderer.on('windows:event', listener);
+      return () => ipcRenderer.removeListener('windows:event', listener);
+    },
+  },
   windowControls: {
     minimize: () => ipcRenderer.invoke('window:minimize'),
     toggleMaximize: () => ipcRenderer.invoke('window:toggleMaximize'),
     close: () => ipcRenderer.invoke('window:close'),
     isMaximized: () => ipcRenderer.invoke('window:isMaximized'),
+  },
+  rules: {
+    status: () => ipcRenderer.invoke('rules:status'),
+    checkDue: () => ipcRenderer.invoke('rules:checkDue'),
+    check: () => ipcRenderer.invoke('rules:check'),
+    open: () => ipcRenderer.invoke('rules:open'),
+    apply: (token) => ipcRenderer.invoke('rules:apply', token),
+    rollback: () => ipcRenderer.invoke('rules:rollback'),
   },
   sources: {
     list: () => ipcRenderer.invoke('sources:list'),
@@ -31,6 +76,13 @@ contextBridge.exposeInMainWorld('animeBox', {
     feeds: (page = 1, force = false) => ipcRenderer.invoke('discover:feeds', { page, force }),
     index: (params) => ipcRenderer.invoke('discover:index', params),
   },
+  progress: {
+    canUndo: key => ipcRenderer.invoke('progress:canUndo', key),
+    search: payload => ipcRenderer.invoke('progress:search', payload),
+    preview: payload => ipcRenderer.invoke('progress:preview', payload),
+    apply: payload => ipcRenderer.invoke('progress:apply', payload),
+    undo: key => ipcRenderer.invoke('progress:undo', key),
+  },
   favorites: {
     list: () => ipcRenderer.invoke('favorites:list'),
     upsert: (item) => ipcRenderer.invoke('favorites:upsert', item),
@@ -46,7 +98,6 @@ contextBridge.exposeInMainWorld('animeBox', {
     start: (payload) => ipcRenderer.invoke('downloads:start', payload),
     comicChapter: (payload) => ipcRenderer.invoke('downloads:comicChapter', payload),
     novelExport: (payload) => ipcRenderer.invoke('downloads:novelExport', payload),
-    musicTrack: (payload) => ipcRenderer.invoke('downloads:musicTrack', payload),
     cancel: (id) => ipcRenderer.invoke('downloads:cancel', id),
     remove: (id, deleteFile = false) => ipcRenderer.invoke('downloads:remove', { id, deleteFile }),
     showInFolder: (filePath) => ipcRenderer.invoke('downloads:showInFolder', filePath),
@@ -65,7 +116,7 @@ contextBridge.exposeInMainWorld('animeBox', {
     list: () => ipcRenderer.invoke('history:list'),
     upsert: (item) => ipcRenderer.invoke('history:upsert', item),
     remove: (key) => ipcRenderer.invoke('history:remove', key),
-    clear: () => ipcRenderer.invoke('history:clear'),
+    clear: type => ipcRenderer.invoke('history:clear', type),
   },
   settings: {
     get: () => ipcRenderer.invoke('settings:get'),
@@ -107,7 +158,6 @@ contextBridge.exposeInMainWorld('animeBox', {
   },
   proxy: {
     imageUrl: (url, referer = '') => ipcRenderer.invoke('proxy:imageUrl', { url, referer }),
-    audioUrl: (url, referer = '') => ipcRenderer.invoke('proxy:audioUrl', { url, referer }),
   },
   audio: {
     syncState: (state) => ipcRenderer.invoke('audio:syncState', state),
@@ -124,10 +174,12 @@ contextBridge.exposeInMainWorld('animeBox', {
     sourcesList: () => ipcRenderer.invoke('novel:sourcesList'),
     sourcesSave: (list) => ipcRenderer.invoke('novel:sourcesSave', list),
     importLegado: (rawJson) => ipcRenderer.invoke('novel:importLegado', rawJson),
-    discover: () => ipcRenderer.invoke('novel:discover'),
+    discover: (refresh = false) => ipcRenderer.invoke('novel:discover', refresh === true),
     searchAll: (keyword, scope = 'all') => ipcRenderer.invoke('novel:searchAll', { keyword, scope }),
-    details: (sourceId, novelItem) => ipcRenderer.invoke('novel:details', { sourceId, novelItem }),
-    chapterContent: (sourceId, chapter) => ipcRenderer.invoke('novel:chapterContent', { sourceId, chapter }),
+    details: (sourceId, novelItem, refresh = false) => ipcRenderer.invoke('novel:details', { sourceId, novelItem, refresh }),
+    chapterContent: (sourceId, chapter, bookUrl) => ipcRenderer.invoke('novel:chapterContent', { sourceId, chapter, bookUrl }),
+    cachedChapters: (sourceId, bookUrl, chapters) => ipcRenderer.invoke('novel:cachedChapters', { sourceId, bookUrl, chapters }),
+    clearCache: (sourceId, bookUrl) => ipcRenderer.invoke('novel:clearCache', { sourceId, bookUrl }),
   },
   tts: {
     voices: () => ipcRenderer.invoke('tts:voices'),
@@ -135,12 +187,15 @@ contextBridge.exposeInMainWorld('animeBox', {
   },
   music: {
     sourcesList: () => ipcRenderer.invoke('music:sourcesList'),
-    sourcesSave: (list) => ipcRenderer.invoke('music:sourcesSave', list),
+    openOfficial: track => ipcRenderer.invoke('music:openOfficial', track),
     discover: (opts) => ipcRenderer.invoke('music:discover', opts),
     searchAll: (keyword) => ipcRenderer.invoke('music:searchAll', keyword),
+    trackInfo: (track) => ipcRenderer.invoke('music:trackInfo', track),
     resolveTrack: (track) => ipcRenderer.invoke('music:resolveTrack', track),
     playlistsList: () => ipcRenderer.invoke('music:playlistsList'),
     playlistsSave: (lists) => ipcRenderer.invoke('music:playlistsSave', lists),
+    editPlaylist: change => ipcRenderer.invoke('music:editPlaylist', change),
+    neteaseQrCancel: key => ipcRenderer.invoke('music:neteaseQrCancel', key),
     neteaseStatus: (opts) => ipcRenderer.invoke('music:neteaseStatus', opts),
     neteaseQrCreate: () => ipcRenderer.invoke('music:neteaseQrCreate'),
     neteaseQrCheck: (unikey) => ipcRenderer.invoke('music:neteaseQrCheck', unikey),
@@ -157,13 +212,13 @@ contextBridge.exposeInMainWorld('animeBox', {
     updateMeta: (patch) => ipcRenderer.invoke('usage:updateMeta', patch),
   },
   platforms: {
+    onNewTab: (callback) => {
+      const receive = (_, payload) => callback(payload);
+      ipcRenderer.on('platforms:newTab', receive);
+      return () => ipcRenderer.removeListener('platforms:newTab', receive);
+    },
     list: () => ipcRenderer.invoke('platforms:list'),
+    defaults: () => ipcRenderer.invoke('platforms:defaults'),
     save: (list) => ipcRenderer.invoke('platforms:save', list),
-  },
-  iptv: {
-    subsList: () => ipcRenderer.invoke('iptv:subsList'),
-    subsSave: (list) => ipcRenderer.invoke('iptv:subsSave', list),
-    channels: () => ipcRenderer.invoke('iptv:channels'),
-    importFile: () => ipcRenderer.invoke('iptv:importFile'),
   },
 });

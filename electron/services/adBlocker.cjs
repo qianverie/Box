@@ -91,6 +91,18 @@ const recentBlocked = [];
 const MAX_RECENT = 80;
 const sessionState = new WeakMap();
 let customDomainsGetter = () => [];
+let onStats, statsTimer;
+
+function setStatsListener(listener) {
+  clearTimeout(statsTimer);
+  statsTimer = null;
+  onStats = listener;
+}
+
+function publishStats() {
+  statsTimer = null;
+  onStats?.(getBlockedStats());
+}
 
 function setCustomDomainsGetter(fn) {
   customDomainsGetter = typeof fn === 'function' ? fn : () => [];
@@ -98,6 +110,7 @@ function setCustomDomainsGetter(fn) {
 
 function recordBlocked(category, url, reason = '') {
   blockedCount += 1;
+  if (onStats && !statsTimer) statsTimer = setTimeout(publishStats, 1000);
   let host = '';
   try {
     host = new URL(url).hostname;
@@ -231,13 +244,16 @@ function getBlockedStats() {
 function clearBlockedStats() {
   blockedCount = 0;
   recentBlocked.length = 0;
+  clearTimeout(statsTimer);
+  publishStats();
+  return getBlockedStats();
 }
 
 module.exports = {
   isAdUrl,
   matchAdRule,
   recordBlocked,
-  setCustomDomainsGetter,
+  setCustomDomainsGetter, setStatsListener,
   attachAdBlocker: attachSessionHub,
   addSniffObservers,
   getBlockedStats,

@@ -1,0 +1,33 @@
+{
+  "schema": "interlude.module/v1",
+  "id": "novel",
+  "name": "小说",
+  "version": "1.0.0",
+  "kind": "module",
+  "order": 3,
+  "icon": "FileText",
+  "searchPlaceholder": "搜索轻小说 / 网文书名...",
+  "tabs": [
+    {
+      "id": "discover",
+      "label": "发现"
+    },
+    {
+      "id": "search",
+      "label": "搜书"
+    },
+    {
+      "id": "library",
+      "label": "书架"
+    },
+    {
+      "id": "downloads",
+      "label": "导出"
+    }
+  ],
+  "search": {
+    "provider": "novel",
+    "scoped": true
+  },
+  "sourceLabel": "小说书源"
+}

@@ -4,8 +4,6 @@ import {
   CheckCircle2,
   ExternalLink,
   Loader2,
-  RefreshCw,
-  Search,
   XCircle,
 } from 'lucide-react';
 import AnimeCard from './AnimeCard.jsx';
@@ -20,9 +18,9 @@ export default function SearchView({
   results,
   sources,
   onSelectAnime,
-  onRetrySearch,
 }) {
   const [selectedSourceId, setSelectedSourceId] = useState('ALL');
+  React.useEffect(() => setSelectedSourceId('ALL'), [query]);
 
   const { sourceMap, priorityMap } = useMemo(() => {
     const sMap = new Map();
@@ -59,55 +57,20 @@ export default function SearchView({
   return (
     <div className="max-w-7xl mx-auto px-6 sm:px-10 py-8 space-y-6 pb-16">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div>
-          <p className="text-[11px] text-zinc-500 uppercase tracking-widest mb-1">Federated Search</p>
-          <h1 className="text-2xl font-bold text-white flex items-center gap-2.5 tracking-tight">
-            <Search className="w-5 h-5 text-zinc-300" />
-            {query ? `“${query}” 的聚合搜索结果` : '全源聚合搜索'}
-          </h1>
-          <p className="text-xs text-zinc-400 mt-1.5">
-            {loading
-              ? '正在并发检索所有已启用片源并合并同名同季条目...'
-              : `已合并为 ${groupedAll.length} 部条目（来自 ${results.length} 个片源共 ${totalHits} 条命中，进入播放页可自动测速或切换来源）`}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-white/[0.03] border border-white/[0.06]">
-            {[
-              { id: 'all', label: '动漫+影视' },
-              { id: 'anime', label: '只看动漫' },
-              ...(settings?.enableMovieSources !== false ? [{ id: 'movie', label: '只看影视' }] : []),
-            ].map((item) => (
-              <button
-                key={item.id}
+      <div className="il-search-meta">
+        {(settings?.enableMovieSources !== false || scope === 'movie') &&
+          <div role="group" aria-label="搜索范围">
+            {[['all','全部'],['anime','动漫'],['movie','影视']].map(([id,label]) => (
+              <button key={id} aria-pressed={scope === id}
+                disabled={id === 'movie' && settings?.enableMovieSources === false}
                 onClick={() => {
+                  if (id === scope) return;
                   setSelectedSourceId('ALL');
-                  onScopeChange?.(item.id);
-                }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                  scope === item.id
-                    ? 'bg-white/[0.12] text-white'
-                    : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.04]'
-                }`}
-              >
-                {item.label}
-              </button>
+                  onScopeChange?.(id);
+                }}>{label}</button>
             ))}
-          </div>
-
-          {query && (
-            <button
-              onClick={() => onRetrySearch(query, scope)}
-              disabled={loading}
-              className="h-9 px-3.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-medium text-zinc-200 flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              <span>{loading ? '检索中' : '重新检索'}</span>
-            </button>
-          )}
-        </div>
+          </div>}
+        {!loading && query && <span>{groupedAll.length} 部 · {results.length} 个片源 · {totalHits} 条结果</span>}
       </div>
 
       {/* Source Status Bar */}
@@ -178,7 +141,7 @@ export default function SearchView({
       {loading ? (
         <div className="flex flex-col items-center justify-center py-24 gap-3 text-zinc-400">
           <Loader2 className="w-7 h-7 animate-spin text-zinc-200" />
-          <p className="text-sm">正在多线程并发检索各片源，请稍候...</p>
+          <p className="text-sm">正在搜索…</p>
         </div>
       ) : selectedSourceId === 'ALL' ? (
         groupedAll.length > 0 ? (
@@ -217,15 +180,8 @@ export default function SearchView({
         ) : query ? (
           <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-14 text-center space-y-2">
             <p className="text-zinc-200 font-medium">当前筛选下暂无命中结果</p>
-            <p className="text-xs text-zinc-500">
-              如果部分站点提示需要验证，可点击上方片源栏里的「原站」完成验证后重搜，或切换至其他启用片源。
-            </p>
           </div>
-        ) : (
-          <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-14 text-center text-sm text-zinc-500">
-            在顶部搜索栏输入作品名称（按 Ctrl+K 聚焦）即可开始多源聚合搜索。
-          </div>
-        )
+        ) : null
       ) : singleSourceItems.length > 0 ? (
         <div className="anim-stagger grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
           {singleSourceItems.map((item, idx) => {
@@ -250,7 +206,7 @@ export default function SearchView({
         </div>
       ) : (
         <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-14 text-center text-sm text-zinc-500">
-          该片源下暂无命中条目，请切换回「去重聚合」查看其他片源。
+          该片源暂无结果
         </div>
       )}
     </div>

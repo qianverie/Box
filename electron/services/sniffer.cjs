@@ -9,17 +9,11 @@ const DEFAULT_UA =
 const STREAM_URL_RE = /\.(m3u8|mp4|flv|webm)(\?|$|#)/i;
 const IGNORE_MEDIA_RE = /(\/ad\/|advert|preview_ad|favicon|\.ts(\?|$)|\.m4s(\?|$)|\.key(\?|$))/i;
 
-let activeSniffWin = null;
-
-function cancelActiveSniff() {
-  if (activeSniffWin && !activeSniffWin.isDestroyed()) {
-    try {
-      activeSniffWin.destroy();
-    } catch {
-      // ignore
-    }
-  }
-  activeSniffWin = null;
+// Each playback window and download owns its own request lifetime.
+const active = new Map();
+function cancelActiveSniff(owner) {
+  if (owner !== undefined) active.get(owner)?.abort();
+  else for (const controller of active.values()) controller.abort();
 }
 
 function guessFormat(url, contentType = '') {
@@ -30,18 +24,15 @@ function guessFormat(url, contentType = '') {
   return 'mp4';
 }
 
-async function tryFastHttpExtract(episodeUrl, referer, ua) {
+async function tryFastHttpExtract(episodeUrl, referer, ua, signal) {
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
     const resp = await fetch(episodeUrl, {
       headers: {
         'User-Agent': ua,
         Referer: referer || episodeUrl,
       },
-      signal: controller.signal,
+      signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
     });
-    clearTimeout(timer);
     if (!resp.ok) return null;
     const ct = resp.headers.get('content-type') || '';
     if (ct.includes('video/') || ct.includes('mpegurl')) {
@@ -66,8 +57,21 @@ async function tryFastHttpExtract(episodeUrl, referer, ua) {
   }
 }
 
-async function resolveEpisodeStream({ episode, source: rawSource, adBlockEnabledFn, timeoutMs = 16000 }) {
-  cancelActiveSniff();
+async function resolveEpisodeStream({ owner = 'player', signal, ...options }) {
+  cancelActiveSniff(owner);
+  const controller = new AbortController();
+  active.set(owner, controller);
+  try {
+    const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    return await resolveForOwner(options, combined);
+  } finally {
+    if (active.get(owner) === controller) active.delete(owner);
+  }
+}
+
+const cancelled = () => ({ok:false, blocked:false, reason:'解析已取消'});
+async function resolveForOwner({ episode, source: rawSource, adBlockEnabledFn, timeoutMs = 16000 }, signal) {
+  if (signal.aborted) return cancelled();
   const source = getEffectiveSource(rawSource);
   const referer = source?.referer || source?.baseURL || episode.url;
   const ua = source?.userAgent || DEFAULT_UA;
@@ -98,7 +102,8 @@ async function resolveEpisodeStream({ episode, source: rawSource, adBlockEnabled
     return { ok: false, blocked: false, reason: '无效的剧集播放地址' };
   }
 
-  const fast = await tryFastHttpExtract(episode.url, referer, ua);
+  const fast = await tryFastHttpExtract(episode.url, referer, ua, signal);
+  if (signal.aborted) return cancelled();
   if (fast?.blocked) {
     return { ok: false, blocked: true, reason: fast.reason };
   }
@@ -115,7 +120,6 @@ async function resolveEpisodeStream({ episode, source: rawSource, adBlockEnabled
 
   // Fallback to real offscreen BrowserWindow sniffing
   const snifferSession = session.fromPartition('persist:anime-browser');
-  snifferSession.setUserAgent(ua);
 
   return new Promise((resolve) => {
     let settled = false;
@@ -135,7 +139,8 @@ async function resolveEpisodeStream({ episode, source: rawSource, adBlockEnabled
         backgroundThrottling: false,
       },
     });
-    activeSniffWin = win;
+    win.webContents.setUserAgent(ua);
+    const ownerId = win.webContents.id;
     win.webContents.setAudioMuted(true);
     attachWebContentsSanitizer(win.webContents, adBlockEnabledFn, 'sniffer');
 
@@ -145,7 +150,7 @@ async function resolveEpisodeStream({ episode, source: rawSource, adBlockEnabled
       clearTimeout(timeoutTimer);
       clearInterval(pollTimer);
       removeObservers();
-      if (activeSniffWin === win) activeSniffWin = null;
+      signal.removeEventListener('abort', onAbort);
       if (!win.isDestroyed()) {
         try {
           win.destroy();
@@ -155,6 +160,9 @@ async function resolveEpisodeStream({ episode, source: rawSource, adBlockEnabled
       }
       resolve(payload);
     };
+
+    const onAbort = () => finish(cancelled());
+    signal.addEventListener('abort', onAbort, {once:true});
 
     const acceptStream = (url, contentType = '', method = 'network-sniff') => {
       if (!url || !url.startsWith('http')) return;
@@ -171,11 +179,13 @@ async function resolveEpisodeStream({ episode, source: rawSource, adBlockEnabled
 
     removeObservers = addSniffObservers(snifferSession, adBlockEnabledFn, {
       onRequest: (details) => {
+        if (details.webContentsId !== ownerId) return;
         if (STREAM_URL_RE.test(details.url) && !IGNORE_MEDIA_RE.test(details.url)) {
           acceptStream(details.url, '', 'webrequest-sniff');
         }
       },
       onHeaders: (details) => {
+        if (details.webContentsId !== ownerId) return;
         const ctHeader =
           details.responseHeaders?.['content-type']?.[0] ||
           details.responseHeaders?.['Content-Type']?.[0] ||

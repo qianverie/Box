@@ -4,6 +4,13 @@ const DEFAULT_UA =
 const FEED_CACHE_TTL_MS = 10 * 60 * 1000;
 const feedCache = new Map();
 const indexCache = new Map();
+function rememberPage(cache, key, data) {
+  const cutoff = Date.now() - FEED_CACHE_TTL_MS;
+  for (const [id, page] of cache) if (page.fetchedAt <= cutoff) cache.delete(id);
+  cache.delete(key);
+  cache.set(key, data);
+  while (cache.size > 32) cache.delete(cache.keys().next().value);
+}
 
 async function fetchJson(url, timeoutMs = 9000) {
   const controller = new AbortController();
@@ -20,13 +27,28 @@ async function fetchJson(url, timeoutMs = 9000) {
   }
 }
 
-async function fetchAnimeFeed(page = 1) {
+function getProviders(sources) {
+  const providers = {};
+  for (const id of ['huazidm', 'giriGiriLove', 'lzzy', 'ikunzy', 'guangsuzy']) {
+    const src = sources.find(s => s.id === id && s.enabled !== false && s.category !== 'nsfw');
+    const apiUrl = src?.searchApiConfig?.request?.url;
+    if (apiUrl) providers[id] = { id, name: src.title, apiUrl };
+  }
+  return providers;
+}
+
+function feedUrl(provider, params) {
+  if (!provider) throw new Error('片源不可用');
+  const url = new URL(provider.apiUrl);
+  for (const [key, value] of new URLSearchParams(params)) url.searchParams.set(key, value);
+  return url.toString();
+}
+
+async function fetchAnimeFeed(page, providers) {
   const limit = 12;
   const offset = (Math.max(1, page) - 1) * limit;
   try {
-    const j = await fetchJson(
-      `https://m3u8.girigirilove.com/api.php/Vod/get_list?offset=${offset}&limit=${limit}`
-    );
+    const j = await fetchJson(feedUrl(providers.giriGiriLove, { offset, limit }));
     const rows = j?.info?.rows || [];
     if (rows.length > 0) {
       return rows.map((row) => ({
@@ -45,7 +67,7 @@ async function fetchAnimeFeed(page = 1) {
   }
 
   try {
-    const j = await fetchJson(`https://www.huazidm.com/api/videos?page=${page}&pageSize=${limit}`);
+    const j = await fetchJson(feedUrl(providers.huazidm, { page, pageSize: limit }));
     return (j?.list || []).map((row) => ({
       title: row.vodName,
       cover: row.vodPic || '',
@@ -92,14 +114,10 @@ async function fetchMacCmsCategoryFeed(providers, typeId, category, page = 1) {
   return [];
 }
 
-const MOVIE_PROVIDERS = [
-  { id: 'lzzy', name: '量子影视', apiUrl: 'https://cj.lziapi.com/api.php/provide/vod' },
-  { id: 'ikunzy', name: 'iKun 影视', apiUrl: 'https://ikunzyapi.com/api.php/provide/vod' },
-  { id: 'guangsuzy', name: '光速影视', apiUrl: 'https://api.guangsuapi.com/api.php/provide/vod' },
-];
-
-async function fetchDiscoverFeeds({ includeMovies = true, page = 1, force = false } = {}) {
-  const cacheKey = `${includeMovies ? 1 : 0}:${page}`;
+async function fetchDiscoverFeeds({ includeMovies = true, page = 1, force = false, sources = [] } = {}) {
+  const providers = getProviders(sources);
+  const movieProviders = [providers.lzzy, providers.ikunzy, providers.guangsuzy].filter(Boolean);
+  const cacheKey = JSON.stringify({ includeMovies, page, providers });
   const cached = feedCache.get(cacheKey);
   if (!force && cached && Date.now() - cached.fetchedAt < FEED_CACHE_TTL_MS) {
     return cached;
@@ -111,12 +129,12 @@ async function fetchDiscoverFeeds({ includeMovies = true, page = 1, force = fals
   const seriesTypeId = seriesTypeIds[(Math.max(1, page) - 1) % seriesTypeIds.length];
 
   const [anime, movies, series] = await Promise.all([
-    fetchAnimeFeed(page),
+    fetchAnimeFeed(page, providers),
     includeMovies
-      ? fetchMacCmsCategoryFeed(MOVIE_PROVIDERS, movieTypeId, 'movie', page)
+      ? fetchMacCmsCategoryFeed(movieProviders, movieTypeId, 'movie', page)
       : Promise.resolve([]),
     includeMovies
-      ? fetchMacCmsCategoryFeed(MOVIE_PROVIDERS, seriesTypeId, 'movie', page)
+      ? fetchMacCmsCategoryFeed(movieProviders, seriesTypeId, 'movie', page)
       : Promise.resolve([]),
   ]);
 
@@ -127,7 +145,7 @@ async function fetchDiscoverFeeds({ includeMovies = true, page = 1, force = fals
     movies,
     series,
   };
-  feedCache.set(cacheKey, result);
+  rememberPage(feedCache, cacheKey, result);
   return result;
 }
 
@@ -182,7 +200,8 @@ const IKUN_EXTRA_MOVIE_MAP = {
   动画片: 22,
 };
 
-async function fetchMacCmsMergedIndex(provider, typeIds, year, page) {
+async function fetchMacCmsMergedIndex(provider, typeIds, year, page, category) {
+  if (!provider) return { items: [], total: 0, page, pageCount: 1 };
   const ids = Array.isArray(typeIds) ? typeIds : [typeIds];
   const responses = await Promise.all(
     ids.map(async (tid) => {
@@ -242,6 +261,7 @@ async function fetchMacCmsMergedIndex(provider, typeIds, year, page) {
 }
 
 async function fetchIndexCatalog({
+  sources = [],
   channel = 'anime',
   genre = 'all',
   year = 'all',
@@ -253,7 +273,8 @@ async function fetchIndexCatalog({
     return { items: [], total: 0, page: 1, pageCount: 1 };
   }
 
-  const cacheKey = JSON.stringify({ channel, genre, year, sort, page });
+  const providers = getProviders(sources);
+  const cacheKey = JSON.stringify({ channel, genre, year, sort, page, providers });
   const cached = indexCache.get(cacheKey);
   if (cached && Date.now() - cached.fetchedAt < FEED_CACHE_TTL_MS) {
     return cached;
@@ -272,7 +293,7 @@ async function fetchIndexCatalog({
       else if (genre !== 'all') params.set('q', genre);
 
       try {
-        const j = await fetchJson(`https://www.huazidm.com/api/videos?${params.toString()}`);
+        const j = await fetchJson(feedUrl(providers.huazidm, params));
         const list = j?.list || [];
         if (list.length > 0 || genre !== 'all') {
           const out = {
@@ -291,7 +312,7 @@ async function fetchIndexCatalog({
             page,
             pageCount: Math.max(1, Math.ceil((j?.total || list.length) / 18)),
           };
-          indexCache.set(cacheKey, out);
+          rememberPage(indexCache, cacheKey, out);
           return out;
         }
       } catch {
@@ -301,13 +322,13 @@ async function fetchIndexCatalog({
 
     const typeId = LZZY_TYPE_MAP.anime_maccms[genre] || 30;
     const out = await fetchMacCmsMergedIndex(
-      { id: 'lzzy', name: '量子影视', apiUrl: 'https://cj.lziapi.com/api.php/provide/vod' },
+      providers.lzzy,
       typeId,
       year,
       page,
       'anime'
     );
-    indexCache.set(cacheKey, out);
+    rememberPage(indexCache, cacheKey, out);
     return out;
   }
 
@@ -321,12 +342,9 @@ async function fetchIndexCatalog({
     return { items: [], total: 0, page: 1, pageCount: 1 };
   }
 
-  const provider = useIkun
-    ? { id: 'ikunzy', name: 'iKun 影视', apiUrl: 'https://ikunzyapi.com/api.php/provide/vod' }
-    : { id: 'lzzy', name: '量子影视', apiUrl: 'https://cj.lziapi.com/api.php/provide/vod' };
-
+  const provider = useIkun ? providers.ikunzy : providers.lzzy;
   const out = await fetchMacCmsMergedIndex(provider, typeIds, year, page, 'movie');
-  indexCache.set(cacheKey, out);
+  rememberPage(indexCache, cacheKey, out);
   return out;
 }
 

@@ -44,7 +44,7 @@ export default function VideoPlayer({
   sniffing,
   sniffMessage,
   episode,
-  resumeTime,
+  resumeTime, transfer,
   settings,
   effectiveSpeed,
   effectiveSkipIntro,
@@ -56,6 +56,7 @@ export default function VideoPlayer({
   onCancelSniff,
   onPlaybackError,
 }) {
+  const initialPlayback = useRef(transfer);
   const containerRef = useRef(null);
   const videoRef = useRef(null);
   const hlsRef = useRef(null);
@@ -75,8 +76,8 @@ export default function VideoPlayer({
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [buffered, setBuffered] = useState(0);
-  const [volume, setVolume] = useState(1);
-  const [muted, setMuted] = useState(false);
+  const [volume, setVolume] = useState(transfer?.volume ?? 1);
+  const [muted, setMuted] = useState(transfer?.muted ?? false);
   const [speed, setSpeed] = useState(effectiveSpeed || settings?.defaultSpeed || 1.0);
   const [showSpeedMenu, setShowSpeedMenu] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
@@ -104,7 +105,7 @@ export default function VideoPlayer({
   };
 
   useEffect(() => {
-    setSpeed(effectiveSpeed || settings?.defaultSpeed || 1.0);
+    setSpeed(initialPlayback.current?.speed || effectiveSpeed || settings?.defaultSpeed || 1.0);
   }, [effectiveSpeed, settings?.defaultSpeed, episode?.url]);
 
   useEffect(() => {
@@ -134,6 +135,16 @@ export default function VideoPlayer({
 
     setVideoError('');
     const playUrl = streamInfo.playUrl;
+    const position = initialPlayback.current;
+    if (position && position.episodeUrl === episode?.url) {
+      video.volume = position.volume ?? 1;
+      video.muted = position.muted ?? false;
+    }
+    const startPlayback = () => {
+      if (document.documentElement.hasAttribute('data-boss-hidden')) return;
+      video.playbackRate = position?.speed || speed;
+      if (!position?.paused || position.episodeUrl !== episode?.url) video.play().catch(() => {});
+    };
     const isHls = streamInfo.format === 'hls' || /\.m3u8/i.test(playUrl);
 
     if (isHls && Hls.isSupported()) {
@@ -167,8 +178,7 @@ export default function VideoPlayer({
           setCurrentLevel(0);
         }
 
-        video.playbackRate = speed;
-        video.play().catch(() => {});
+        startPlayback();
       });
       hls.on(Hls.Events.LEVEL_SWITCHED, (_, data) => {
         setCurrentLevel(data.level);
@@ -186,8 +196,7 @@ export default function VideoPlayer({
       });
     } else {
       video.src = playUrl;
-      video.playbackRate = speed;
-      video.play().catch(() => {});
+      startPlayback();
     }
 
     return () => {
@@ -377,7 +386,11 @@ export default function VideoPlayer({
     const dur = video.duration || 0;
     setDuration(dur);
 
-    if (resumeTime && resumeTime > 3 && (!dur || resumeTime < dur - 5)) {
+    const position = initialPlayback.current;
+    initialPlayback.current = null;
+    if (position && position.episodeUrl === episode?.url && Number.isFinite(position.currentTime)) {
+      video.currentTime = position.currentTime;
+    } else if (resumeTime && resumeTime > 3 && (!dur || resumeTime < dur - 5)) {
       video.currentTime = resumeTime;
       showToast(`已为你从 ${formatTime(resumeTime)} 续播`);
     } else if (skipIntro > 0 && dur > skipIntro + 10) {
@@ -461,7 +474,7 @@ export default function VideoPlayer({
       {webMode && episode?.url ? (
         <div className="w-full h-full flex flex-col bg-[#0b0e18]">
           <div className="h-9 px-3 bg-white/5 border-b border-white/10 flex items-center justify-between text-xs text-slate-300 shrink-0">
-            <span className="truncate">内嵌网页播放（已启用去广告拦截）：{episode.name}</span>
+            <span className="truncate">内嵌网页播放：{episode.name}</span>
             <div className="flex items-center gap-2">
               <button
                 onClick={() => setWebMode(false)}
@@ -517,7 +530,7 @@ export default function VideoPlayer({
           {/* 3x Long-Press Boost Indicator */}
           {boostActive && (
             <div className="absolute top-4 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-full bg-violet-600/85 backdrop-blur-md border border-violet-300/30 text-xs font-semibold text-white z-20 animate-pulse">
-              ▶▶ 3.0x 倍速快进中（松手恢复）
+              ▶▶ 3.0x 倍速快进中
             </div>
           )}
 
@@ -554,7 +567,7 @@ export default function VideoPlayer({
                 {sniffMessage || '正在解析与嗅探高清视频流...'}
               </div>
               <div className="text-xs text-zinc-400 max-w-md">
-                {episode?.name ? `正在准备「${episode.name}」并自动过滤站点广告脚本` : '请稍候...'}
+                {episode?.name ? `正在准备「${episode.name}」` : '请稍候...'}
               </div>
               <div className="flex items-center gap-2 mt-1">
                 <button

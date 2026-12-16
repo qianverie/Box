@@ -1,90 +1,92 @@
-const { fetchSourceDetails } = require('./sourceEngine.cjs');
+const { fetchSourceDetails, searchSource } = require('./sourceEngine.cjs');
 
-async function runWithConcurrency(items, limit, worker) {
-  const results = new Array(items.length);
-  let cursor = 0;
+const titleKey = value => String(value || '').normalize('NFKC').toLowerCase().replace(/\s+/g, '');
+const isWatching = f => (!f.mediaType || f.mediaType === 'video') && f.category !== 'nsfw' &&
+  (f.status || 'watching') === 'watching';
 
-  async function next() {
-    while (cursor < items.length) {
-      const idx = cursor;
-      cursor += 1;
-      results[idx] = await worker(items[idx], idx);
-    }
-  }
-
-  const runners = Array.from({ length: Math.min(limit, items.length) }, () => next());
-  await Promise.all(runners);
-  return results;
+async function readEpisodes(src, item, history, minCount, budget) {
+  const detail = await fetchSourceDetails(src, item, budget);
+  if (detail.blocked) throw new Error('站点需要验证');
+  const roads = (detail.roads || []).filter(r => r.episodes?.length);
+  if (!roads.length) throw new Error('集数为空，请检查规则');
+  const selected = roads.find(r => r.name === history?.roadName && r.episodes.length >= minCount)
+    || roads.sort((a,b) => b.episodes.length - a.episodes.length)[0];
+  if (selected.episodes.length < minCount) throw new Error('集数减少，已保留原记录');
+  return selected.episodes;
 }
 
 async function checkFavoritesUpdates(store) {
-  const favorites = store.getFavorites();
-  const sourcesMap = new Map(store.getSources().map((s) => [s.id, s]));
-  const historyMap = new Map(store.getHistory().map((h) => [h.key, h]));
+  const settings = store.getSettings();
+  const enabled = store.getSources().filter(s => s.enabled !== false && s.category !== 'nsfw'
+    && (settings.enableMovieSources !== false || s.category !== 'movie'));
+  const targets = store.getFavorites().filter(isWatching);
+  const history = new Map(store.getHistory().map(h => [h.key, h]));
+  const results = new Map();
+  const queue = targets.values();
+  const deadline = Date.now() + 45000;
 
-  const targets = favorites.filter(
-    (f) =>
-      (f.status || 'watching') === 'watching' &&
-      f.category !== 'nsfw' &&
-      sourcesMap.has(f.sourceId)
-  );
-
-  let newCount = 0;
-  const updatesByKey = new Map();
-
-  await runWithConcurrency(targets, 4, async (fav) => {
-    const src = sourcesMap.get(fav.sourceId);
-    try {
-      const detail = await fetchSourceDetails(src, {
-        title: fav.title,
-        cover: fav.cover,
-        sourceId: fav.sourceId,
-        sourceName: fav.sourceName,
-        detailUrl: fav.detailUrl,
-      });
-      if (detail.blocked || !detail.roads?.length) return;
-
-      const hist = historyMap.get(fav.key);
-      const preferredRoad =
-        (hist?.roadName && detail.roads.find((r) => r.name === hist.roadName)) ||
-        detail.roads[0];
-      const eps = preferredRoad?.episodes || [];
-      if (eps.length === 0) return;
-
-      const latestEpName = eps[eps.length - 1]?.name || '';
-      const totalEpisodes = eps.length;
-      const watchedIdx = typeof hist?.episodeIndex === 'number' ? hist.episodeIndex : -1;
-
-      const prevCount = Number(fav.totalEpisodes) || 0;
-      const hasNew =
-        (watchedIdx >= 0 && totalEpisodes > watchedIdx + 1) ||
-        (prevCount > 0 && totalEpisodes > prevCount) ||
-        (Boolean(fav.latestEpisode) && Boolean(latestEpName) && fav.latestEpisode !== latestEpName && totalEpisodes >= prevCount);
-
-      if (hasNew) newCount += 1;
-
-      updatesByKey.set(fav.key, {
-        latestEpisode: latestEpName,
-        totalEpisodes,
-        hasNewEpisode: hasNew,
-        lastCheckedAt: Date.now(),
-      });
-    } catch {
-      // ignore transient network failure for individual favorite
+  async function check(fav) {
+    const source = enabled.find(s => s.id === fav.sourceId);
+    const hist = history.get(fav.key);
+    const minCount = Math.max(Number(fav.totalEpisodes) || 0, (hist?.episodeIndex ?? -1) + 1);
+    const remaining = limit => Math.max(1, Math.min(limit, deadline - Date.now()));
+    if (Date.now() >= deadline) return { checkError: '本轮超时，请重试' };
+    let reason = '片源已移除或停用';
+    if (source) {
+      try {
+        return { episodes: await readEpisodes(source, fav, hist, minCount, remaining(5500)), updateVia: '' };
+      } catch (err) {
+        reason = /^(站点需要|集数|详情)/.test(err.message) ? err.message : '暂时无法访问片源';
+      }
     }
-  });
+    if (settings.autoSelectBestSource !== false && titleKey(fav.title)) {
+      const alternatives = enabled.filter(s => s.id !== fav.sourceId &&
+        (s.category || 'anime') === (fav.category || source?.category || 'anime'));
+      for (const alt of alternatives.slice(0, 2)) {
+        if (Date.now() >= deadline) break;
+        try {
+          const group = await searchSource(alt, fav.title, remaining(2600));
+          const hits = group.items.filter(i => titleKey(i.title) === titleKey(fav.title));
+          if (hits.length !== 1 || Date.now() >= deadline) continue;
+          const episodes = await readEpisodes(alt, hits[0], hist, minCount, remaining(3000));
+          return { episodes, updateVia: alt.title || alt.name || alt.id };
+        } catch { /* An unavailable fallback must not overwrite the last successful result. */ }
+      }
+    }
+    return { checkError: reason };
+  }
 
-  const nextFavorites = favorites.map((fav) => {
-    const patch = updatesByKey.get(fav.key);
-    return patch ? { ...fav, ...patch } : fav;
-  });
+  async function worker() {
+    for (const fav of queue) results.set(fav.key, { original: fav, result: await check(fav) });
+  }
+  await Promise.all(Array.from({ length: Math.min(4, targets.length) }, worker));
 
-  store.saveFavorites(nextFavorites);
-  return {
-    favorites: nextFavorites,
-    checkedCount: targets.length,
-    newCount,
-  };
+  // Re-read after network I/O so a deletion, status change or playback event wins.
+  let checkedCount = 0, newCount = 0, failedCount = 0, fallbackCount = 0;
+  const latest = new Map(store.getHistory().map(h => [h.key,h]));
+  const favorites = store.getFavorites().map(fav => {
+    const entry = results.get(fav.key);
+    if (!entry || !isWatching(fav) || entry.original.updatedAt !== fav.updatedAt) return fav;
+    const { episodes, updateVia, checkError } = entry.result;
+    if (checkError) {
+      failedCount++;
+      return { ...fav, checkError, lastAttemptAt: Date.now() };
+    }
+    checkedCount++;
+    if (updateVia) fallbackCount++;
+    const totalEpisodes = episodes.length;
+    const latestEpisode = episodes.at(-1).name || '';
+    const oldCount = Number(fav.totalEpisodes) || 0;
+    const watched = latest.get(fav.key)?.episodeIndex;
+    const caughtUp = watched != null && watched + 1 >= totalEpisodes;
+    const hasNewEpisode = !caughtUp && Boolean(fav.hasNewEpisode ||
+      (oldCount > 0 ? totalEpisodes > oldCount : watched != null && totalEpisodes > watched + 1));
+    if (hasNewEpisode && !fav.hasNewEpisode) newCount++;
+    return { ...fav, latestEpisode, totalEpisodes, hasNewEpisode, updateVia, checkError: '',
+      lastCheckedAt: Date.now(), lastAttemptAt: Date.now() };
+  });
+  if (checkedCount || failedCount) store.saveFavorites(favorites);
+  return { favorites, checkedCount, newCount, failedCount, fallbackCount };
 }
 
 module.exports = { checkFavoritesUpdates };

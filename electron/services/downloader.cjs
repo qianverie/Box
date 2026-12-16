@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
-const { resolveEpisodeStream } = require('./sniffer.cjs');
+const { orderedParts, writeDownload } = require('./downloadStream.cjs');
 const { buildZipBuffer, buildEpubBuffer, fetchNovelChapterContent } = require('./novelEngine.cjs');
 const { fetchComicPages } = require('./comicEngine.cjs');
 
@@ -15,6 +15,18 @@ function sanitizeFileName(name) {
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 90);
+}
+
+// Reject obvious site error pages, including HTML served as a media type.
+// Some legitimate CDNs use a generic MIME type, so no strict allow-list here.
+function checkMedia(prefix, contentType) {
+  if (!prefix.length) throw Error('下载内容为空，请检查来源');
+  const type = (contentType || '').split(';')[0].trim().toLowerCase();
+  const text = prefix.subarray(0,512).toString('utf8').trimStart();
+  if (['text/html','application/xhtml+xml','application/json','application/problem+json'].includes(type) ||
+      /^(?:<!doctype\s+html|<(?:html|head|body|script|title|form|div|h1)\b|\{\s*"[^"]+"\s*:)/i.test(text)) {
+    throw Error('来源返回了网页或错误信息，未保存为媒体文件');
+  }
 }
 
 function findFfmpegPath() {
@@ -39,6 +51,8 @@ class DownloadManager {
     this.adBlockEnabledFn = adBlockEnabledFn || (() => true);
     this.ffmpegPath = findFfmpegPath();
     this.activeControllers = new Map();
+    this.pending = new Set();
+    this.closing = false;
     this.tasks = this.store.getDownloads().map((t) =>
       t.status === 'downloading' || t.status === 'resolving'
         ? { ...t, status: 'failed', error: '应用重启导致任务中断' }
@@ -46,6 +60,7 @@ class DownloadManager {
     );
     this.store.saveDownloads(this.tasks);
     this._lastEmitAt = 0;
+    this._lastSaveAt = 0;
   }
 
   list() {
@@ -53,14 +68,16 @@ class DownloadManager {
   }
 
   _persistAndNotify(force = false) {
-    try {
-      if (fs.existsSync(this.store.dataDir)) {
-        this.store.saveDownloads(this.tasks);
-      }
-    } catch {
-      // ignore write errors if dataDir is tearing down
-    }
     const now = Date.now();
+    // Byte progress is volatile. Always checkpoint creation, state changes and removals.
+    if (force || now - this._lastSaveAt >= 1000) {
+      this._lastSaveAt = now;
+      try {
+        if (fs.existsSync(this.store.dataDir)) this.store.saveDownloads(this.tasks);
+      } catch (error) {
+        console.warn('无法保存下载进度', error.message);
+      }
+    }
     if (force || now - this._lastEmitAt > 350) {
       this._lastEmitAt = now;
       this.onProgressBroadcast(this.tasks);
@@ -68,12 +85,20 @@ class DownloadManager {
   }
 
   _updateTask(id, patch, forceBroadcast = false) {
-    if (!this.tasks.some((t) => t.id === id)) return;
-    this.tasks = this.tasks.map((t) => (t.id === id ? { ...t, ...patch } : t));
-    this._persistAndNotify(forceBroadcast);
+    const task = this.tasks.find(t => t.id === id);
+    if (!task || ['completed', 'cancelled', 'failed'].includes(task.status)) return;
+    Object.assign(task, patch);
+    this._persistAndNotify(forceBroadcast || !!patch.status);
+  }
+
+  async shutdown() {
+    this.closing = true;
+    for (const controller of this.activeControllers.values()) controller.abort();
+    await Promise.allSettled([...this.pending]);
   }
 
   _createAndRunTask(taskFields, runner) {
+    if (this.closing) throw new Error('正在退出，无法启动下载');
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const task = {
       id,
@@ -94,8 +119,11 @@ class DownloadManager {
     const controller = new AbortController();
     this.activeControllers.set(id, controller);
 
-    Promise.resolve()
-      .then(() => runner(id, controller))
+    const job = Promise.resolve()
+      .then(() => {
+        controller.signal.throwIfAborted();
+        return runner(id, controller);
+      })
       .catch((err) => {
         if (controller.signal.aborted) {
           this._updateTask(id, { status: 'cancelled', speedBps: 0 }, true);
@@ -105,7 +133,9 @@ class DownloadManager {
       })
       .finally(() => {
         this.activeControllers.delete(id);
+        this.pending.delete(job);
       });
+    this.pending.add(job);
 
     return task;
   }
@@ -153,32 +183,29 @@ class DownloadManager {
         let completed = 0;
         let downloadedBytes = 0;
 
-        let cursor = 0;
-        const workers = Array.from({ length: Math.min(4, rawUrls.length) }, async () => {
-          while (cursor < rawUrls.length) {
-            if (controller.signal.aborted) throw new Error('已取消');
-            const idx = cursor++;
-            const imgUrl = rawUrls[idx];
-            const resp = await fetch(imgUrl, { headers, signal: controller.signal });
-            if (!resp.ok) throw new Error(`第 ${idx + 1} 页下载失败 (${resp.status})`);
-            const buf = Buffer.from(await resp.arrayBuffer());
-            const ct = resp.headers.get('content-type') || '';
-            const ext = ct.includes('webp') ? 'webp' : ct.includes('png') ? 'png' : 'jpg';
-            files[idx] = { name: `${String(idx + 1).padStart(4, '0')}.${ext}`, data: buf };
-            completed += 1;
-            downloadedBytes += buf.length;
-            this._updateTask(id, {
-              percent: Math.round((completed / rawUrls.length) * 100),
-              downloadedBytes,
-            });
-          }
-        });
-        await Promise.all(workers);
+        const fetchPage = async ({url,index}, signal) => {
+          const resp = await fetch(url, { headers, signal });
+          if (!resp.ok) throw new Error('第 ' + (index + 1) + ' 页下载失败 (' + resp.status + ')');
+          const data = Buffer.from(await resp.arrayBuffer());
+          const ct = resp.headers.get('content-type') || '';
+          checkMedia(data,ct);
+          const ext = ct.includes('webp') ? 'webp' : ct.includes('png') ? 'png' : 'jpg';
+          return { name: String(index + 1).padStart(4,'0') + '.' + ext, data };
+        };
+        const parts = rawUrls.map((url,index) => ({url,index}));
+        for await (const file of orderedParts(parts, fetchPage, controller.signal, 4)) {
+          files[completed++] = file;
+          downloadedBytes += file.data.length;
+          this._updateTask(id, { percent:Math.round(completed / rawUrls.length * 98), downloadedBytes });
+        }
+        controller.signal.throwIfAborted();
 
         let finalPath = '';
         if (format === 'folder') {
+          let suffix = 1;
           finalPath = path.join(downloadDir, baseName);
-          fs.mkdirSync(finalPath, { recursive: true });
+          while (fs.existsSync(finalPath)) finalPath = path.join(downloadDir, baseName + ' (' + suffix++ + ')');
+          fs.mkdirSync(finalPath);
           for (const f of files) {
             fs.writeFileSync(path.join(finalPath, f.name), f.data);
           }
@@ -221,6 +248,7 @@ class DownloadManager {
         if (!chapters?.length) throw new Error('章节列表为空');
         this._updateTask(id, { status: 'downloading' }, true);
 
+        const failed = [];
         const loaded = new Array(chapters.length);
         let done = 0;
         let downloadedBytes = 0;
@@ -232,21 +260,27 @@ class DownloadManager {
             const ch = chapters[idx];
             try {
               const res = await fetchNovelChapterContent(source, ch);
-              const text = res?.text || '（本章节内容抓取失败）';
+              if (res?.ok === false || !res?.text?.trim()) throw Error('正文为空');
+              const text = res.text;
               loaded[idx] = { title: ch.name, text };
               downloadedBytes += Buffer.byteLength(text, 'utf8');
             } catch {
-              loaded[idx] = { title: ch.name, text: '（本章节加载超时）' };
+              failed.push(ch.name || '第' + (idx + 1) + '章');
             }
             done += 1;
             this._updateTask(id, {
-              percent: Math.round((done / chapters.length) * 100),
+              percent: Math.round((done / chapters.length) * 98),
               downloadedBytes,
             });
           }
         });
         await Promise.all(workers);
+        controller.signal.throwIfAborted();
 
+        if (failed.length) {
+          throw Error(failed.length + '/' + chapters.length + ' 章加载失败，未导出。请重试或换源（' +
+            failed.slice(0, 3).join('、') + (failed.length > 3 ? '等' : '') + '）');
+        }
         const ext = format === 'txt' ? 'txt' : 'epub';
         const finalPath = this._uniqueFilePath(downloadDir, baseName, ext);
         if (ext === 'txt') {
@@ -276,59 +310,9 @@ class DownloadManager {
     );
   }
 
-  async enqueueMusicTrack({ track, resolved }) {
-    const downloadDir = path.join(this.store.getSettings().downloadDir, 'Music');
-    fs.mkdirSync(downloadDir, { recursive: true });
-    const rawUrl = resolved?.rawUrl || resolved?.playUrl;
-    if (!rawUrl) throw new Error('缺少可用音频下载地址');
-    const isFlac = /\.flac(\?|$)/i.test(rawUrl) || Number(resolved?.br) >= 700;
-    const ext = isFlac ? 'flac' : 'mp3';
-    const baseName = sanitizeFileName(`${track.artist || '未知'} - ${track.title}`);
-
-    return this._createAndRunTask(
-      {
-        mediaType: 'music',
-        animeTitle: track.title,
-        episodeName: `${track.artist || '未知'} · ${ext.toUpperCase()}`,
-        sourceName: track.sourceName || '',
-        category: 'music',
-      },
-      async (id, controller) => {
-        this._updateTask(id, { status: 'downloading' }, true);
-        const resp = await fetch(rawUrl, {
-          headers: this._buildHeaders('https://music.163.com/', DEFAULT_UA),
-          signal: controller.signal,
-        });
-        if (!resp.ok) throw new Error(`下载失败 HTTP ${resp.status}`);
-        const buf = Buffer.from(await resp.arrayBuffer());
-        const finalPath = this._uniqueFilePath(downloadDir, baseName, ext);
-        fs.writeFileSync(finalPath, buf);
-        if (resolved?.lyric) {
-          const lrcPath = finalPath.replace(/\.[^.]+$/, '.lrc');
-          fs.writeFileSync(lrcPath, resolved.lyric, 'utf8');
-        }
-        this._updateTask(
-          id,
-          {
-            status: 'completed',
-            percent: 100,
-            downloadedBytes: buf.length,
-            totalBytes: buf.length,
-            speedBps: 0,
-            filePath: finalPath,
-          },
-          true
-        );
-      }
-    );
-  }
-
   cancel(id) {
     const ctrl = this.activeControllers.get(id);
-    if (ctrl) {
-      ctrl.abort();
-      this.activeControllers.delete(id);
-    }
+    ctrl?.abort();
     this._updateTask(id, { status: 'cancelled', speedBps: 0 }, true);
     return this.tasks;
   }
@@ -351,7 +335,9 @@ class DownloadManager {
   async _runDownload(id, baseName, downloadDir, episode, source, preStreamInfo, controller) {
     let stream = preStreamInfo;
     if (!stream?.ok || !stream?.rawStreamUrl) {
+      const { resolveEpisodeStream } = require('./sniffer.cjs');
       stream = await resolveEpisodeStream({
+        owner:id, signal:controller.signal,
         episode,
         source,
         adBlockEnabledFn: this.adBlockEnabledFn,
@@ -376,8 +362,6 @@ class DownloadManager {
     } else {
       await this._downloadDirectFile(id, baseName, downloadDir, streamUrl, referer, ua, controller);
     }
-
-    this.activeControllers.delete(id);
   }
 
   _buildHeaders(referer, ua) {
@@ -400,69 +384,48 @@ class DownloadManager {
     });
     if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`);
 
-    const totalBytes = Number(resp.headers.get('content-length')) || 0;
     const extMatch = url.match(/\.(mp4|flv|webm|mkv)(\?|$)/i);
     const ext = extMatch ? extMatch[1].toLowerCase() : 'mp4';
     const outPath = this._uniqueFilePath(downloadDir, baseName, ext);
-    const tmpPath = `${outPath}.part`;
+    const size = await this._writeResponse(id, resp, outPath, controller.signal);
+    this._updateTask(id, {
+      status: 'completed', percent: 100, downloadedBytes: size, totalBytes: size,
+      speedBps: 0, filePath: outPath,
+    }, true);
+  }
 
-    const writer = fs.createWriteStream(tmpPath);
-    const reader = resp.body.getReader();
-    let downloadedBytes = 0;
-    let lastSampleTime = Date.now();
-    let lastSampleBytes = 0;
-
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (controller.signal.aborted) throw new Error('已取消');
-        writer.write(Buffer.from(value));
-        downloadedBytes += value.byteLength;
-
-        const now = Date.now();
-        const elapsed = (now - lastSampleTime) / 1000;
-        let speedBps = 0;
-        if (elapsed >= 0.5) {
-          speedBps = Math.round((downloadedBytes - lastSampleBytes) / elapsed);
-          lastSampleTime = now;
-          lastSampleBytes = downloadedBytes;
-        }
-        const percent = totalBytes > 0 ? Math.min(99, Math.round((downloadedBytes / totalBytes) * 100)) : 0;
-        this._updateTask(id, {
-          downloadedBytes,
-          totalBytes,
-          percent,
-          ...(speedBps ? { speedBps } : {}),
-        });
-      }
-      await new Promise((res, rej) => {
-        writer.end((err) => (err ? rej(err) : res()));
+  async _writeResponse(id, response, path, signal) {
+    const totalBytes = Number(response.headers.get('content-length')) || 0;
+    let bytes = 0;
+    let lastTime = Date.now();
+    let lastBytes = 0;
+    const report = () => {
+      const now = Date.now();
+      const elapsed = now - lastTime;
+      if (elapsed < 500) return;
+      this._updateTask(id, {
+        downloadedBytes:bytes, totalBytes,
+        percent:totalBytes ? Math.min(99, Math.round(bytes / totalBytes * 100)) : 0,
+        speedBps:Math.round((bytes - lastBytes) * 1000 / elapsed),
       });
-      fs.renameSync(tmpPath, outPath);
-      this._updateTask(
-        id,
-        {
-          status: 'completed',
-          percent: 100,
-          downloadedBytes,
-          totalBytes: downloadedBytes,
-          speedBps: 0,
-          filePath: outPath,
-        },
-        true
-      );
-    } catch (err) {
-      writer.destroy();
-      if (fs.existsSync(tmpPath)) {
-        try {
-          fs.unlinkSync(tmpPath);
-        } catch {
-          // ignore
+      lastTime = now;
+      lastBytes = bytes;
+    };
+    await writeDownload(path, async function* () {
+      const prefix = Buffer.alloc(512);
+      const type = response.headers.get('content-type');
+      for await (const chunk of response.body) {
+        if (bytes < prefix.length) {
+          prefix.set(chunk.subarray(0, prefix.length - bytes), bytes);
+          if (bytes + chunk.byteLength >= prefix.length) checkMedia(prefix, type);
         }
+        bytes += chunk.byteLength;
+        report();
+        yield chunk;
       }
-      throw err;
-    }
+      if (bytes < prefix.length) checkMedia(prefix.subarray(0, bytes), type);
+    }, signal);
+    return bytes;
   }
 
   async _downloadHls(id, baseName, downloadDir, m3u8Url, referer, ua, controller) {
@@ -522,12 +485,11 @@ class DownloadManager {
         if (method === 'AES-128' && uri) {
           const keyUrl = new URL(uri, finalUrl).toString();
           const keyResp = await fetch(keyUrl, { headers, signal: controller.signal });
-          if (keyResp.ok) {
-            currentKey = {
-              keyBuf: Buffer.from(await keyResp.arrayBuffer()),
-              ivBuf: ivHex ? Buffer.from(ivHex.padStart(32, '0'), 'hex') : null,
-            };
-          }
+          if (!keyResp.ok) throw Error('分片信息加载失败，未保存文件');
+          currentKey = {
+            keyBuf: Buffer.from(await keyResp.arrayBuffer()),
+            ivBuf: ivHex ? Buffer.from(ivHex.padStart(32, '0'), 'hex') : null,
+          };
         } else if (method === 'NONE') {
           currentKey = null;
         }
@@ -543,20 +505,19 @@ class DownloadManager {
 
     if (segments.length === 0) throw new Error('M3U8 列表为空');
 
-    const segBuffers = new Array(segments.length);
     let doneCount = 0;
     let downloadedBytes = 0;
     let lastSampleAt = Date.now();
     let lastSampleBytes = 0;
-    let cursor = 0;
 
-    const downloadOne = async (seg) => {
+    const downloadOne = async (seg, signal) => {
       for (let attempt = 0; attempt < 3; attempt += 1) {
-        if (controller.signal.aborted) throw new Error('已取消');
+        signal.throwIfAborted();
         try {
-          const r = await fetch(seg.url, { headers, signal: controller.signal });
+          const r = await fetch(seg.url, { headers, signal });
           if (!r.ok) throw new Error(`HTTP ${r.status}`);
           let buf = Buffer.from(await r.arrayBuffer());
+          checkMedia(buf, r.headers.get('content-type'));
           if (seg.key?.keyBuf) {
             let iv = seg.key.ivBuf;
             if (!iv) {
@@ -566,7 +527,7 @@ class DownloadManager {
             const decipher = crypto.createDecipheriv('aes-128-cbc', seg.key.keyBuf, iv);
             buf = Buffer.concat([decipher.update(buf), decipher.final()]);
           }
-          segBuffers[seg.idx] = buf;
+          signal.throwIfAborted();
           doneCount += 1;
           downloadedBytes += buf.byteLength;
 
@@ -584,28 +545,15 @@ class DownloadManager {
             percent,
             ...(speedBps ? { speedBps } : {}),
           });
-          return;
+          return buf;
         } catch (err) {
-          if (attempt === 2 || controller.signal.aborted) throw err;
+          if (attempt === 2 || signal.aborted) throw err;
         }
       }
     };
 
-    const workers = Array.from({ length: Math.min(5, segments.length) }, async () => {
-      while (cursor < segments.length) {
-        const idx = cursor;
-        cursor += 1;
-        await downloadOne(segments[idx]);
-      }
-    });
-    await Promise.all(workers);
-
     const tsPath = this._uniqueFilePath(downloadDir, baseName, 'ts');
-    const outStream = fs.createWriteStream(tsPath);
-    for (const b of segBuffers) {
-      if (b) outStream.write(b);
-    }
-    await new Promise((res, rej) => outStream.end((err) => (err ? rej(err) : res())));
+    await writeDownload(tsPath, ({signal}) => orderedParts(segments, downloadOne, signal), controller.signal);
 
     let finalPath = tsPath;
     if (this.ffmpegPath) {
@@ -615,10 +563,11 @@ class DownloadManager {
           execFile(
             this.ffmpegPath,
             ['-y', '-i', tsPath, '-c', 'copy', '-bsf:a', 'aac_adtstoasc', mp4Path],
-            { windowsHide: true },
+            { windowsHide: true, signal:controller.signal },
             (err) => (err ? reject(err) : resolve())
           );
         });
+        controller.signal.throwIfAborted();
         fs.unlinkSync(tsPath);
         finalPath = mp4Path;
       } catch {
@@ -633,6 +582,10 @@ class DownloadManager {
       }
     }
 
+    if (controller.signal.aborted) {
+      await fs.promises.unlink(tsPath).catch(() => {});
+      controller.signal.throwIfAborted();
+    }
     const statSize = fs.existsSync(finalPath) ? fs.statSync(finalPath).size : downloadedBytes;
     this._updateTask(
       id,

@@ -1,3 +1,4 @@
+import Jacket from './Jacket.jsx';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Hls from 'hls.js';
 import {
@@ -6,7 +7,6 @@ import {
   Plus,
   Check,
   RefreshCw,
-  ArrowRight,
   Film,
   Volume2,
   VolumeX,
@@ -26,9 +26,6 @@ export default function DiscoverView({
   onOpenDirectItem,
   onRefreshFeeds,
   onAddFavoriteQuick,
-  onGoIndex,
-  onGoSchedule,
-  onGoSources,
   onPlaybackStarted,
 }) {
   const [heroIdx, setHeroIdx] = useState(0);
@@ -228,21 +225,12 @@ export default function DiscoverView({
   const bgmTodayId = jsDay === 0 ? 7 : jsDay;
   const todayData = days.find((d) => d.weekday?.id === bgmTodayId) || days[0];
 
-  const renderPosterRow = (title, items, actionLabel, onAction) => {
+  const renderPosterRow = (title, items) => {
     if (!items || items.length === 0) return null;
     return (
       <section className="space-y-4">
         <div className="flex items-center justify-between">
           <h2 className="text-base font-bold tracking-tight text-white">{title}</h2>
-          {actionLabel && (
-            <button
-              onClick={onAction}
-              className="text-xs text-zinc-400 hover:text-white inline-flex items-center gap-1 transition-colors cursor-pointer"
-            >
-              <span>{actionLabel}</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
-          )}
         </div>
         <div className="anim-stagger grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
           {items.slice(0, 6).map((item, idx) => (
@@ -261,15 +249,11 @@ export default function DiscoverView({
   };
 
   return (
-    <div className="pb-14">
-      {/* Full-Bleed Cinema Hero Showcase */}
+    <div className="il-cinema pb-14">
       {activeHero ? (
-        <section
-          onMouseEnter={() => setHeroHovered(true)}
-          onMouseLeave={() => setHeroHovered(false)}
-          className="relative h-[380px] sm:h-[440px] overflow-hidden border-b border-white/[0.06] flex items-end px-6 sm:px-10 pb-8"
-        >
-          {previewStream?.ok && previewStream?.playUrl ? (
+        <section onMouseEnter={() => setHeroHovered(true)} onMouseLeave={() => setHeroHovered(false)}
+          className={'il-cinema-hero' + (previewStream?.ok ? ' is-preview' : '')}>
+          {previewStream?.ok && previewStream.playUrl && (
             <video
               ref={heroVideoRef}
               autoPlay
@@ -289,53 +273,13 @@ export default function DiscoverView({
               }}
               className="absolute inset-0 w-full h-full object-cover cursor-pointer"
             />
-          ) : activeHero.cover ? (
-            <>
-              {/* Subtle Atmospheric Glow */}
-              <img
-                key={`glow-${activeHero.cover}`}
-                src={activeHero.cover}
-                alt=""
-                referrerPolicy="no-referrer"
-                className="absolute inset-0 w-full h-full object-cover scale-110 opacity-30 blur-2xl pointer-events-none"
-              />
-              {/* Crisp Unblurred Right-Stage Artwork */}
-              <img
-                key={`stage-${activeHero.cover}`}
-                src={activeHero.cover}
-                alt={activeHero.title}
-                referrerPolicy="no-referrer"
-                style={{
-                  WebkitMaskImage:
-                    'linear-gradient(to left, rgba(0,0,0,0.96) 34%, rgba(0,0,0,0.52) 68%, transparent 100%)',
-                  maskImage:
-                    'linear-gradient(to left, rgba(0,0,0,0.96) 34%, rgba(0,0,0,0.52) 68%, transparent 100%)',
-                }}
-                className="absolute right-0 top-0 h-full w-full sm:w-[68%] object-cover object-[center_20%] opacity-85 transition-opacity duration-500 pointer-events-none"
-              />
-            </>
-          ) : (
-            <div className="absolute inset-0 bg-gradient-to-br from-indigo-950/60 via-zinc-950 to-black" />
           )}
-
-          {/* Readability Scrims (Keep right side / video crisp) */}
-          <div className="absolute inset-0 bg-gradient-to-t from-[#07080c] via-[#07080c]/40 to-transparent pointer-events-none" />
-          <div className="absolute inset-0 bg-gradient-to-r from-[#07080c] via-[#07080c]/70 sm:via-[#07080c]/45 to-transparent pointer-events-none" />
-
-          <div className="relative z-10 w-full max-w-7xl mx-auto flex flex-col md:flex-row md:items-end justify-between gap-6">
-            <div className="max-w-xl space-y-3">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-200">
-                <span className="px-2.5 py-0.5 rounded-lg bg-white/15 backdrop-blur-md border border-white/15 text-white font-medium">
-                  {previewStream?.ok ? '大屏试播中' : activeHero.tag}
-                </span>
-                <span className="text-zinc-300">{activeHero.remarks || activeHero.sourceName}</span>
-                {activeHero.sourceName && (
-                  <span className="px-2 py-0.5 rounded-md bg-black/45 border border-white/10 text-[11px] text-zinc-300">
-                    {activeHero.sourceName}
-                  </span>
-                )}
+          <div className="il-film-copy">
+            <div className="il-film-titles">
+              <div className="il-byline">
+                <b>{previewStream?.ok ? '正在试播' : activeHero.tag}</b>
+                <span>{[...new Set([activeHero.remarks, activeHero.sourceName].filter(Boolean))].join(' · ')}</span>
               </div>
-
               <h1 className="text-2xl sm:text-4xl font-black tracking-tight text-white line-clamp-2 drop-shadow-md">
                 {activeHero.title}
               </h1>
@@ -352,7 +296,7 @@ export default function DiscoverView({
                 </p>
               )}
 
-              <div className="flex flex-wrap items-center gap-2.5 pt-1">
+              <div className="il-actions">
                 <button
                   onClick={() => onOpenDirectItem(activeHero)}
                   className="px-5 py-2.5 rounded-xl bg-white hover:bg-zinc-200 text-black text-xs font-semibold shadow-xl inline-flex items-center gap-2 cursor-pointer active:scale-[0.97] transition-colors"
@@ -427,74 +371,35 @@ export default function DiscoverView({
               </div>
             </div>
 
-            <div className="flex flex-col items-end gap-3.5 self-start md:self-end">
-              {/* Crisp Spotlight Poster Frame (Click to Preview in Hero) */}
-              {!previewStream?.ok && activeHero.cover && (
-                <button
-                  onClick={() => startHeroPreview(activeHero)}
-                  disabled={previewLoading}
-                  title="点击直接在大屏试播"
-                  className="hidden md:block relative w-32 lg:w-36 aspect-[2/3] rounded-2xl overflow-hidden border border-white/20 shadow-2xl bg-[#111218] group cursor-pointer"
-                >
-                  <img
-                    src={activeHero.cover}
-                    alt={activeHero.title}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
-                  />
-                  <div className="absolute inset-0 bg-black/35 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center justify-center gap-1.5">
-                    <div className="w-10 h-10 rounded-full bg-white text-black flex items-center justify-center shadow-lg">
-                      {previewLoading ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <Play className="w-4 h-4 fill-black ml-0.5" />
-                      )}
-                    </div>
-                    <span className="text-[11px] font-semibold text-white">大屏试播</span>
-                  </div>
-                </button>
-              )}
-
-              <div className="flex flex-wrap items-center gap-2">
-                {heroSlides.length > 1 && (
-                  <div className="flex items-center gap-1 p-1 rounded-xl bg-black/55 backdrop-blur-md border border-white/12">
-                    {heroSlides.map((s, idx) => (
-                      <button
-                        key={`${s.detailUrl}-${idx}`}
-                        onClick={() => {
-                          stopHeroPreview();
-                          setHeroIdx(idx);
-                        }}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] transition-colors cursor-pointer ${
-                          idx === heroIdx % heroSlides.length
-                            ? 'bg-white/18 text-white font-medium'
-                            : 'text-zinc-400 hover:text-zinc-200'
-                        }`}
-                      >
-                        0{idx + 1} · {s.title.slice(0, 6)}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                <button
-                  onClick={() => {
-                    stopHeroPreview();
-                    onRefreshFeeds();
-                  }}
-                  disabled={feedsLoading}
-                  className="h-8 px-3 rounded-xl bg-black/55 hover:bg-black/75 backdrop-blur-md border border-white/12 text-xs text-zinc-200 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${feedsLoading ? 'animate-spin' : ''}`} />
-                  <span>换一批</span>
-                </button>
-              </div>
+            <div className="il-film-switch">
+              {heroSlides.length > 1 && heroSlides.map((slide, i) =>
+                <button key={i} aria-current={activeHero === slide ? 'true' : undefined}
+                  title={slide.title} onClick={() => { stopHeroPreview(); setHeroIdx(i); }}>
+                  <span>{slide.title}</span>
+                </button>)}
+              <button title="换一批" aria-label="换一批" disabled={feedsLoading}
+                onClick={() => { stopHeroPreview(); onRefreshFeeds(); }}>
+                <RefreshCw className={feedsLoading ? 'animate-spin' : ''} size={16}/>
+              </button>
             </div>
           </div>
+          {!previewStream?.ok && <div className="il-film-art">
+            {heroSlides.map((slide,i) => {
+              const active = slide === activeHero;
+              return <button key={slide.detailUrl + ':' + i} data-feature={active || undefined}
+                title={active ? '点击直接在大屏试播' : slide.title}
+                aria-label={(active ? '试播 ' : '切换到 ') + slide.title}
+                disabled={active && previewLoading}
+                onClick={() => { if (active) startHeroPreview(activeHero); else { stopHeroPreview(); setHeroIdx(i); } }}>
+                <Jacket item={slide}/>
+                {active && <span className="il-film-play">{previewLoading ? <Loader2 className="animate-spin"/> : <Play/>}</span>}
+              </button>;
+            })}
+          </div>}
         </section>
       ) : (
-        <section className="h-64 border-b border-white/[0.06] flex items-center justify-center text-xs text-zinc-400">
-          {feedsLoading ? '正在同步流媒体精选推荐...' : '欢迎使用追番盒，点击上方搜索或片库开始浏览'}
+        <section className="il-empty" role="status">
+          {feedsLoading ? '加载中…' : <>暂无推荐<button onClick={onRefreshFeeds}><RefreshCw size={15}/>重试</button></>}
         </section>
       )}
 
@@ -504,14 +409,7 @@ export default function DiscoverView({
         {wideShowcaseItems.length > 0 && (
           <section className="space-y-4">
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold tracking-tight text-white">热播剧场 · 横屏精选</h2>
-              <button
-                onClick={onGoIndex}
-                className="text-xs text-zinc-400 hover:text-white inline-flex items-center gap-1 transition-colors cursor-pointer"
-              >
-                <span>进入片库索引筛选</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
+              <h2 className="text-base font-bold tracking-tight text-white">热播剧场</h2>
             </div>
             <div className="anim-stagger grid grid-cols-1 md:grid-cols-3 gap-4">
               {wideShowcaseItems.map((item, idx) => (
@@ -530,13 +428,13 @@ export default function DiscoverView({
         )}
 
         {/* Portrait Showcase Rows */}
-        {renderPosterRow('热播动漫精选', animeFeed, '按类型/年份筛选', onGoIndex)}
+        {renderPosterRow('热播动漫', animeFeed)}
 
         {settings?.enableMovieSources !== false &&
-          renderPosterRow('热门电影推荐', movieFeed, '浏览全部电影', onGoIndex)}
+          renderPosterRow('热门电影', movieFeed)}
 
         {settings?.enableMovieSources !== false &&
-          renderPosterRow('热播电视剧集', seriesFeed, '浏览全部剧集', onGoIndex)}
+          renderPosterRow('热播剧集', seriesFeed)}
 
         {/* Today's Broadcast */}
         {todayData?.items?.length > 0 && (
@@ -545,13 +443,6 @@ export default function DiscoverView({
               <h2 className="text-base font-bold tracking-tight text-white">
                 今日放送 · {todayData?.weekday?.cn || '每日新番'}
               </h2>
-              <button
-                onClick={onGoSchedule}
-                className="text-xs text-zinc-400 hover:text-white inline-flex items-center gap-1 cursor-pointer"
-              >
-                <span>查看完整一周时间表</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
             </div>
             <div className="anim-stagger grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
               {todayData.items.slice(0, 6).map((item) => (

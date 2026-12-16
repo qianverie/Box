@@ -1,5 +1,7 @@
+import { BookDiscovery } from './BookDiscovery.jsx';
+import { useDiscovery } from '../core/useDiscovery';
 import React, { useEffect, useState } from 'react';
-import { BookOpen, Loader2, Plus, Search, Trash2, CheckCircle2, XCircle } from 'lucide-react';
+import { Loader2, Plus, Trash2, CheckCircle2, XCircle } from 'lucide-react';
 import AnimeCard from './AnimeCard.jsx';
 import { sortItemsByRelevance } from '../utils/animeGrouping.js';
 
@@ -13,11 +15,12 @@ export default function ComicView({
   onOpenComic,
   onRemoveFavorite,
   onRemoveHistory,
+  onMigrate,
 }) {
-  const [discover, setDiscover] = useState({ items: [] });
-  const [discoverLoading, setDiscoverLoading] = useState(false);
+  const { items:discoverItems, loading:discoverLoading, retry } = useDiscovery('comic', subPage === 'discover');
   const [sources, setSources] = useState([]);
   const [selectedSourceId, setSelectedSourceId] = useState('ALL');
+  useEffect(() => setSelectedSourceId('ALL'), [searchQuery]);
   const [libTab, setLibTab] = useState('history');
 
   const [ruleOpen, setRuleOpen] = useState(false);
@@ -27,53 +30,12 @@ export default function ComicView({
     window.animeBox?.comic.sourcesList().then((s) => setSources(s || []));
   }, []);
 
-  useEffect(() => {
-    if (subPage !== 'discover') return;
-    setDiscoverLoading(true);
-    window.animeBox?.comic
-      .discover()
-      .then((res) => res && setDiscover(res))
-      .finally(() => setDiscoverLoading(false));
-  }, [subPage]);
-
   const comicFavs = favorites.filter((f) => f.mediaType === 'comic');
   const comicHist = history.filter((h) => h.mediaType === 'comic');
 
   if (subPage === 'discover') {
-    return (
-      <div className="max-w-7xl mx-auto px-6 sm:px-10 py-8 space-y-10 pb-16">
-        <div className="flex items-end justify-between">
-          <div>
-            <p className="text-[11px] text-zinc-500 uppercase tracking-widest mb-1">Comic Library</p>
-            <h1 className="text-2xl font-bold text-white flex items-center gap-2.5 tracking-tight">
-              <BookOpen className="w-5 h-5 text-zinc-300" />
-              热门漫画推荐
-            </h1>
-          </div>
-        </div>
-
-        {discoverLoading ? (
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
-            {Array.from({ length: 12 }).map((_, i) => (
-              <div key={i} className="aspect-[2/3] rounded-2xl bg-white/[0.04] animate-pulse" />
-            ))}
-          </div>
-        ) : (
-          <div className="anim-stagger grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
-            {discover.items.map((item, idx) => (
-              <AnimeCard
-                key={`${item.sourceId}-${item.detailUrl}-${idx}`}
-                title={item.title}
-                subtitle={item.remarks || item.sourceName}
-                cover={item.cover}
-                badge={item.sourceName}
-                onClick={() => onOpenComic(item)}
-              />
-            ))}
-          </div>
-        )}
-      </div>
-    );
+    return <BookDiscovery domain="comic" items={discoverItems} loading={discoverLoading}
+      retry={retry} onOpen={onOpenComic}/>;
   }
 
   if (subPage === 'search') {
@@ -97,16 +59,6 @@ export default function ComicView({
 
     return (
       <div className="max-w-7xl mx-auto px-6 sm:px-10 py-8 space-y-6 pb-16">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-          <div>
-            <p className="text-[11px] text-zinc-500 uppercase tracking-widest mb-1">Comic Search</p>
-            <h1 className="text-2xl font-bold text-white flex items-center gap-2.5">
-              <Search className="w-5 h-5 text-zinc-300" />
-              {searchQuery ? `“${searchQuery}” 的漫画搜索结果` : '漫画聚合搜索'}
-            </h1>
-          </div>
-        </div>
-
         {searchResults.length > 0 && (
           <div className="p-3 rounded-2xl bg-[#111218]/90 border border-white/[0.06] flex flex-wrap gap-1.5">
             <button
@@ -159,11 +111,11 @@ export default function ComicView({
               />
             ))}
           </div>
-        ) : (
+        ) : searchQuery ? (
           <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-14 text-center text-sm text-zinc-500">
-            在顶部搜索框输入漫画名称（如“葬送的芙莉莲”或“海贼王”）即可跨源搜索。
+            没有找到匹配的漫画
           </div>
-        )}
+        ) : null}
       </div>
     );
   }
@@ -174,8 +126,7 @@ export default function ComicView({
       <div className="max-w-7xl mx-auto px-6 sm:px-10 py-8 space-y-6 pb-16">
         <div className="flex items-end justify-between">
           <div>
-            <p className="text-[11px] text-zinc-500 uppercase tracking-widest mb-1">Comic Shelf</p>
-            <h1 className="text-2xl font-bold text-white">漫画书架与阅读记录</h1>
+            <h1 className="text-2xl font-bold text-white">漫画书架</h1>
           </div>
           <div className="inline-flex p-1 rounded-xl bg-white/[0.03] border border-white/[0.06]">
             {[
@@ -218,12 +169,15 @@ export default function ComicView({
                   onOpenComic(item, libTab === 'history' ? { chapterIndex: item.chapterIndex, pageIndex: item.pageIndex } : null)
                 }
                 actionSlot={
-                  <button
-                    onClick={() => (libTab === 'history' ? onRemoveHistory(item.key) : onRemoveFavorite(item.key))}
-                    className="p-1.5 rounded-lg bg-black/70 hover:bg-rose-500/85 text-zinc-200 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  <div className="flex gap-1 items-center">
+                    <button className="bg-black/80 text-white rounded-lg px-2 py-1 text-xs hover:bg-emerald-700 cursor-pointer" onClick={() => onMigrate(item)}>换源</button>
+                    <button
+                      onClick={() => (libTab === 'history' ? onRemoveHistory(item.key) : onRemoveFavorite(item.key))}
+                      className="p-1.5 rounded-lg bg-black/70 hover:bg-rose-500/85 text-zinc-200 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 }
               />
             ))}
@@ -242,8 +196,7 @@ export default function ComicView({
     <div className="max-w-6xl mx-auto px-6 sm:px-10 py-8 space-y-6 pb-16">
       <div className="flex items-end justify-between">
         <div>
-          <p className="text-[11px] text-zinc-500 uppercase tracking-widest mb-1">Comic Sources</p>
-          <h1 className="text-2xl font-bold text-white">漫画源管理与规则导入</h1>
+          <h1 className="text-2xl font-bold text-white">漫画源</h1>
         </div>
         <button
           onClick={() => setRuleOpen((v) => !v)}

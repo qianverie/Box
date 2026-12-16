@@ -1,3 +1,5 @@
+import { useModules } from '../modules';
+import { quickPlayList } from '../modules/music/discovery.mjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
@@ -11,16 +13,9 @@ import {
   FileText,
   Film,
   Flame,
-  LayoutGrid,
   Loader2,
-  Music2,
   NotebookPen,
   Play,
-  Radio,
-  Search,
-  ShieldCheck,
-  Sparkles,
-  Tv,
   User,
 } from 'lucide-react';
 
@@ -73,6 +68,19 @@ function formatDuration(totalSec) {
   return remM > 0 ? `${h}h ${remM}m` : `${h} 小时`;
 }
 
+function SessionDuration({ clock }) {
+  const read = () => {
+    const running = clock?.started != null ? performance.now() - clock.started : 0;
+    return formatDuration(((clock?.total || 0) + running) / 1000);
+  };
+  const [text, setText] = useState(read);
+  useEffect(() => {
+    const timer = setInterval(() => { if (!document.hidden) setText(read()); }, 1000);
+    return () => clearInterval(timer);
+  }, [clock]);
+  return text;
+}
+
 function getTimeContext(personalMode) {
   const now = new Date();
   const h = now.getHours();
@@ -82,51 +90,41 @@ function getTimeContext(personalMode) {
   const dateLabel = `${now.getMonth() + 1}/${now.getDate()} ${weeks[now.getDay()]}`;
 
   let greeting = '欢迎回来';
-  let subtitle = '全源影视、漫画、小说与无损音乐已就绪。';
   if (h >= 0 && h < 5) {
     greeting = personalMode ? '深夜好，前辈' : '夜深了';
-    subtitle = personalMode ? '还没睡的话，补一集短番或听两首轻音乐就歇息吧。' : '挑一部番剧或播一张歌单，伴你度过安静夜色。';
   } else if (h >= 5 && h < 11) {
     greeting = personalMode ? '早安，前辈' : '早安';
-    subtitle = personalMode ? '今天想先补哪部番，还是翻几章小说？' : '今日更新与全平台进度已就绪。';
   } else if (h >= 11 && h < 14) {
     greeting = personalMode ? '午安，前辈' : '午安';
-    subtitle = personalMode ? '午休时间别发呆了，点首喜欢的歌摸会鱼吧。' : '午间放松时刻 · 挑选视频、漫画或音乐。';
   } else if (h >= 14 && h < 18) {
     greeting = personalMode ? '下午好，前辈' : '下午好';
-    subtitle = '全平台登录态与书架进度已同步。';
   } else {
     greeting = personalMode ? '晚上好，前辈' : '晚上好';
-    subtitle = personalMode ? '忙完一天，今晚把追更进度一次性补齐吧？' : '黄金时段 · 追番、看漫、听歌一站切换。';
   }
-  return { clock: `${hh}:${mm}`, dateLabel, greeting, subtitle };
+  return { clock: `${hh}:${mm}`, dateLabel, greeting };
 }
 
 export default function WelcomeView({
-  brandName = '追番盒',
   personalMode = false,
   history = [],
-  favorites = [],
-  downloads = [],
   calendar = null,
   feeds = null,
   usageStats = null,
-  sessionSeconds = 0,
-  blockedCount = 0,
+  sessionClock,
   activeTrack = null,
   resolvedTrack = null,
   onNavigateDomain,
   onQuickSearch,
   onResumeHistory,
   onOpenDirectItem,
-  onPlayTrack,
+  onPlayTrack, onResumeTrack, playing,
   onOpenMusicStage,
-  onOpenAdBlock,
   onUsageMetaChange,
 }) {
   const [tick, setTick] = useState(0);
-  const [omniDomain, setOmniDomain] = useState('video');
-  const [omniQuery, setOmniQuery] = useState('');
+  const registry = useModules();
+  const video = !!registry.get('video');
+  const music = !!registry.get('music');
   const [neteaseStatus, setNeteaseStatus] = useState({ loggedIn: false, profile: null });
   const [quickPlayingMusic, setQuickPlayingMusic] = useState(false);
 
@@ -146,10 +144,19 @@ export default function WelcomeView({
   }, [usageStats?.quickNotes]);
 
   useEffect(() => {
-    window.animeBox?.music?.neteaseStatus?.({ forceRefresh: false }).then((st) => st && setNeteaseStatus(st)).catch(() => {});
+    let alive = true;
+    let request = 0;
+    const reload = () => {
+      const id = ++request;
+      setNeteaseStatus({loggedIn:false,profile:null});
+      if (music) window.animeBox?.music?.neteaseStatus?.({ forceRefresh: false })
+        .then(st => { if (alive && id === request && st) setNeteaseStatus(st); }).catch(() => {});
+    };
+    reload();
+    const off = window.animeBox.windows.onEvent(e => { if (e.type === 'netease-changed') reload(); });
     const t = setInterval(() => setTick((x) => x + 1), 30000);
-    return () => clearInterval(t);
-  }, []);
+    return () => { alive = false; off(); clearInterval(t); };
+  }, [music]);
 
   useEffect(() => {
     if (!breakTotalSec) return undefined;
@@ -181,27 +188,6 @@ export default function WelcomeView({
       // ignore
     }
   };
-
-  const counts = useMemo(() => {
-    let videoFav = 0;
-    let comicFav = 0;
-    let novelFav = 0;
-    let musicFav = 0;
-    for (const f of favorites) {
-      if (f.mediaType === 'comic') comicFav += 1;
-      else if (f.mediaType === 'novel') novelFav += 1;
-      else if (f.mediaType === 'music') musicFav += 1;
-      else videoFav += 1;
-    }
-    return {
-      videoFav,
-      comicFav,
-      novelFav,
-      musicFav,
-      activeDownloads: downloads.filter((d) => d.status === 'downloading' || d.status === 'queued').length,
-      doneDownloads: downloads.filter((d) => d.status === 'completed').length,
-    };
-  }, [favorites, downloads]);
 
   const todayDayObj = useMemo(() => {
     const days = calendar?.days || [];
@@ -245,18 +231,21 @@ export default function WelcomeView({
 
   const handleQuickPlayNetease = async () => {
     if (activeTrack) {
+      if (resolvedTrack?.awaitingPlay) onResumeTrack?.();
       onOpenMusicStage?.();
       return;
     }
     setQuickPlayingMusic(true);
     try {
       const res = await window.animeBox?.music?.discover?.({ force: false });
-      const firstList = res?.sections?.[0]?.items || [];
+      const firstList = quickPlayList(res,neteaseStatus);
       if (firstList.length > 0) {
         onPlayTrack?.(firstList[0], firstList, 0);
       } else {
         onNavigateDomain?.('music', 'discover');
       }
+    } catch {
+      onNavigateDomain?.('music', 'discover');
     } finally {
       setQuickPlayingMusic(false);
     }
@@ -295,7 +284,7 @@ export default function WelcomeView({
   };
 
   return (
-    <div className="max-w-[1380px] mx-auto px-5 sm:px-7 py-4 lg:h-[calc(100vh-52px)] flex flex-col gap-3.5 overflow-y-auto lg:overflow-hidden">
+    <div className="max-w-[1380px] mx-auto px-5 sm:px-7 py-4 lg:h-[calc(100vh-54px)] flex flex-col gap-3.5 overflow-y-auto">
       {/* Slim Top Command & Greeting Strip */}
       <header className="anim-hero shrink-0 flex flex-col lg:flex-row lg:items-center justify-between gap-3 rounded-2xl border border-white/[0.08] bg-[#0b0d14]/90 px-5 py-3">
         <div className="flex items-center gap-4 min-w-0">
@@ -303,84 +292,26 @@ export default function WelcomeView({
             <span className="text-sm font-bold font-mono text-white leading-tight">{timeCtx.clock}</span>
             <span className="text-[10px] text-zinc-400">{timeCtx.dateLabel}</span>
           </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
               <h1 className="text-lg sm:text-xl font-bold text-white tracking-tight truncate">{timeCtx.greeting}</h1>
-              <span className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/[0.06] text-[10px] text-zinc-300">
-                <Sparkles className="w-2.5 h-2.5" />
-                {brandName}
-              </span>
-            </div>
-            <p className="text-xs text-zinc-400 truncate mt-0.5">{timeCtx.subtitle}</p>
-          </div>
         </div>
 
-        {/* Right: Omni-Search + Quick Actions */}
+        {/* Random selection */}
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!omniQuery.trim()) return;
-              onQuickSearch?.(omniDomain, omniQuery.trim());
-            }}
-            className="flex items-center gap-1.5 p-1 rounded-xl bg-black/50 border border-white/[0.1] focus-within:border-white/25"
-          >
-            <div className="flex items-center gap-0.5 bg-white/[0.04] rounded-lg p-0.5">
-              {[
-                { id: 'video', label: '影视' },
-                { id: 'comic', label: '漫画' },
-                { id: 'novel', label: '小说' },
-                { id: 'music', label: '音乐' },
-              ].map((d) => (
-                <button
-                  key={d.id}
-                  type="button"
-                  onClick={() => setOmniDomain(d.id)}
-                  className={`px-2 py-1 rounded-md text-[11px] cursor-pointer transition-colors ${
-                    omniDomain === d.id ? 'bg-white text-black font-semibold' : 'text-zinc-400 hover:text-white'
-                  }`}
-                >
-                  {d.label}
-                </button>
-              ))}
-            </div>
-            <Search className="w-3.5 h-3.5 text-zinc-500 ml-1 shrink-0" />
-            <input
-              value={omniQuery}
-              onChange={(e) => setOmniQuery(e.target.value)}
-              placeholder="输入片名/书名/歌名回车直搜..."
-              className="w-36 sm:w-48 bg-transparent text-xs text-white placeholder-zinc-500 outline-none"
-            />
-            <button
-              type="submit"
-              className="px-3 py-1 rounded-lg bg-white text-black hover:bg-zinc-200 text-xs font-semibold cursor-pointer"
-            >
-              搜索
-            </button>
-          </form>
-
-          <button
+          {video && <button
             onClick={handleLuckyPick}
             className="h-9 px-3 rounded-xl bg-white/[0.05] hover:bg-white/[0.11] border border-white/[0.08] text-xs text-zinc-200 inline-flex items-center gap-1.5 cursor-pointer"
             title="随机推送一部热门番剧或电影"
           >
             <Dice5 className="w-3.5 h-3.5" />
             手气不错
-          </button>
+          </button>}
 
-          <button
-            onClick={onOpenAdBlock}
-            className="h-9 px-3 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-400/25 text-xs text-emerald-300 inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <ShieldCheck className="w-3.5 h-3.5" />
-            <span className="font-mono">{blockedCount}</span>
-          </button>
         </div>
       </header>
 
       {/* Main Single-Screen 12-Col Bento Grid */}
       <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3.5">
-        {/* Column 1 (5 cols): Visual Continue Posters + 5-Domain Portals */}
+        {/* Column 1 (5 cols): Visual Continue Posters */}
         <div className="lg:col-span-5 flex flex-col gap-3.5 min-h-0">
           {/* Continue Watching / Reading Poster Showcase */}
           <section className="flex-1 min-h-0 rounded-2xl border border-white/[0.08] bg-[#0b0d14]/90 p-4 flex flex-col justify-between gap-3">
@@ -391,12 +322,7 @@ export default function WelcomeView({
                   {history.length > 0 ? '接着上次继续' : '精选即点即看'}
                 </h2>
               </div>
-              <button
-                onClick={() => onNavigateDomain?.('video', 'library')}
-                className="text-[11px] text-zinc-400 hover:text-white inline-flex items-center gap-0.5 cursor-pointer"
-              >
-                追番架与书架 <ArrowRight className="w-3 h-3" />
-              </button>
+
             </div>
 
             {continueItems.length > 0 ? (
@@ -436,64 +362,18 @@ export default function WelcomeView({
               </div>
             ) : (
               <div className="flex-1 flex items-center justify-center text-xs text-zinc-500">
-                暂无观看记录，挑个分区开始探索吧
+                暂无观看记录
               </div>
             )}
           </section>
 
-          {/* Compact 5-Domain Quick Portal + Live Platforms */}
-          <section className="shrink-0 rounded-2xl border border-white/[0.08] bg-[#0b0d14]/90 p-3.5 space-y-2.5">
-            <div className="anim-stagger grid grid-cols-4 gap-2">
-              {[
-                { id: 'video', sub: 'discover', label: '影视番剧', count: `${counts.videoFav} 收藏`, icon: Film, tone: 'text-emerald-300 bg-emerald-500/12 border-emerald-400/20' },
-                { id: 'comic', sub: 'discover', label: '漫画馆', count: `${counts.comicFav} 书架`, icon: BookOpen, tone: 'text-sky-300 bg-sky-500/12 border-sky-400/20' },
-                { id: 'novel', sub: 'discover', label: '小说屋', count: `${counts.novelFav} 书架`, icon: FileText, tone: 'text-amber-300 bg-amber-500/12 border-amber-400/20' },
-                { id: 'music', sub: 'discover', label: '无损音乐', count: `${counts.musicFav} 红心`, icon: Music2, tone: 'text-violet-300 bg-violet-500/12 border-violet-400/20' },
-              ].map((tile) => (
-                <button
-                  key={tile.id}
-                  onClick={() => onNavigateDomain?.(tile.id, tile.sub)}
-                  className="group card-elevate rounded-xl border border-white/[0.07] bg-white/[0.025] hover:bg-white/[0.08] hover:border-white/[0.22] p-2.5 text-left cursor-pointer"
-                >
-                  <div className={`w-7 h-7 rounded-lg border flex items-center justify-center mb-2 ${tile.tone}`}>
-                    <tile.icon className="w-3.5 h-3.5" />
-                  </div>
-                  <div className="text-xs font-semibold text-white truncate">{tile.label}</div>
-                  <div className="text-[10px] text-zinc-500 mt-0.5">{tile.count}</div>
-                </button>
-              ))}
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/[0.06]">
-              <span className="text-[11px] text-zinc-400 inline-flex items-center gap-1.5">
-                <LayoutGrid className="w-3.5 h-3.5 text-rose-300" />
-                分栏直达
-              </span>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {[
-                  { label: 'B站', sub: 'webview', icon: Tv },
-                  { label: '抖音', sub: 'webview', icon: Tv },
-                  { label: '直播', sub: 'webview', icon: Radio },
-                  { label: 'IPTV 电视', sub: 'iptv', icon: Tv },
-                ].map((p) => (
-                  <button
-                    key={p.label}
-                    onClick={() => onNavigateDomain?.('platforms', p.sub)}
-                    className="px-2.5 py-1 rounded-lg bg-white/[0.04] hover:bg-white/[0.11] border border-white/[0.07] text-[11px] text-zinc-200 inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <p.icon className="w-3 h-3 text-zinc-400" />
-                    {p.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </section>
+          {!registry.list.length && <div className="text-sm text-zinc-400">所有模块均已停用，可在设置的「模块管理」中恢复。</div>}
         </div>
 
         {/* Column 2 (4 cols): Today's Bangumi Schedule + Rest Timer & Memo */}
         <div className="lg:col-span-4 flex flex-col gap-3.5 min-h-0">
           {/* Today's Bangumi */}
-          <section className="flex-1 min-h-0 rounded-2xl border border-white/[0.08] bg-[#0b0d14]/90 p-4 flex flex-col justify-between gap-3">
+          {video && <section className="flex-1 min-h-0 rounded-2xl border border-white/[0.08] bg-[#0b0d14]/90 p-4 flex flex-col justify-between gap-3">
             <div className="flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2">
                 <CalendarDays className="w-4 h-4 text-zinc-300" />
@@ -546,7 +426,7 @@ export default function WelcomeView({
                 正在同步 Bangumi 今日番表...
               </div>
             )}
-          </section>
+          </section>}
 
           {/* Compact Utility Stack: Eye-Care Countdown + Quick Watch Memo */}
           <section className="shrink-0 rounded-2xl border border-white/[0.08] bg-[#0b0d14]/90 p-3.5 space-y-2.5">
@@ -555,7 +435,7 @@ export default function WelcomeView({
                 <Coffee className="w-3.5 h-3.5 text-amber-300" />
                 <span>护眼小憩</span>
                 <span className="text-[11px] font-normal text-zinc-500 font-mono">
-                  本次 {formatDuration(sessionSeconds)}
+                  本次 <SessionDuration clock={sessionClock}/>
                 </span>
               </div>
               <div className="flex items-center gap-1">
@@ -602,7 +482,7 @@ export default function WelcomeView({
                     e.currentTarget.blur();
                   }
                 }}
-                placeholder="追番便签：记下想补的番剧、漫画或歌单（自动保存）"
+                placeholder="便签"
                 className="flex-1 bg-transparent text-xs text-zinc-200 placeholder-zinc-600 outline-none"
               />
               {memoSaved && <span className="text-[10px] text-emerald-400 shrink-0">已存</span>}
@@ -613,7 +493,7 @@ export default function WelcomeView({
         {/* Column 3 (3 cols): NetEase Cloud Hub + Compact Usage Telemetry */}
         <div className="lg:col-span-3 flex flex-col gap-3.5 min-h-0">
           {/* NetEase Account & Music Card */}
-          <section className="rounded-2xl border border-white/[0.08] bg-[#0b0d14]/90 p-4 flex flex-col justify-between gap-3 relative overflow-hidden shrink-0">
+          {music && <section className="rounded-2xl border border-white/[0.08] bg-[#0b0d14]/90 p-4 flex flex-col justify-between gap-3 relative overflow-hidden shrink-0">
             {resolvedTrack?.cover && (
               <img
                 src={resolvedTrack.cover}
@@ -621,8 +501,7 @@ export default function WelcomeView({
                 className="absolute inset-0 w-full h-full object-cover opacity-20 blur-2xl pointer-events-none"
               />
             )}
-            <div className="relative z-10 flex items-center justify-between">
-              <span className="text-[10px] text-zinc-400 uppercase tracking-widest">NetEase Sync</span>
+            <div className="relative z-10 flex items-center justify-end">
               <span
                 className={`px-2 py-0.5 rounded-full text-[10px] border ${
                   neteaseStatus.loggedIn
@@ -644,7 +523,7 @@ export default function WelcomeView({
               ) : (
                 <div className="w-10 h-10 rounded-full bg-white/[0.07] border border-white/[0.1] flex items-center justify-center shrink-0">
                   {activeTrack ? (
-                    <Disc3 className="w-5 h-5 text-white animate-spin" />
+                    <Disc3 className="w-5 h-5 text-emerald-300" />
                   ) : (
                     <User className="w-4 h-4 text-zinc-400" />
                   )}
@@ -653,17 +532,13 @@ export default function WelcomeView({
               <div className="min-w-0">
                 <div className="text-sm font-bold text-white flex items-center gap-1 truncate">
                   <span className="truncate">
-                    {neteaseStatus.loggedIn ? neteaseStatus.profile?.nickname : '挂载网易云账号'}
+                    {neteaseStatus.loggedIn ? neteaseStatus.profile?.nickname : '网易云音乐'}
                   </span>
                   {neteaseStatus.profile?.vipType > 0 && <Crown className="w-3.5 h-3.5 text-amber-300 shrink-0" />}
                 </div>
-                <div className="text-[11px] text-zinc-400 truncate mt-0.5">
-                  {activeTrack
-                    ? `正在播放：${activeTrack.title}`
-                    : neteaseStatus.loggedIn
-                    ? '红心歌单与每日推荐已同步'
-                    : '支持官方窗口一键绑定'}
-                </div>
+                {activeTrack && <div className="text-[11px] text-zinc-400 truncate mt-0.5">
+                  {resolvedTrack?.awaitingPlay ? '上次播放' : playing ? '正在播放' : '当前曲目'} · {activeTrack.title}
+                </div>}
               </div>
             </div>
 
@@ -678,7 +553,7 @@ export default function WelcomeView({
                 ) : (
                   <Play className="w-3.5 h-3.5 fill-black" />
                 )}
-                {activeTrack ? '全屏歌词舞台' : neteaseStatus.loggedIn ? '连播每日推荐' : '速听网易云精选'}
+                {activeTrack ? (resolvedTrack?.awaitingPlay ? '继续上次播放' : '全屏歌词舞台') : neteaseStatus.loggedIn ? '连播每日推荐' : '速听网易云精选'}
               </button>
               <button
                 onClick={() => onNavigateDomain?.('music', neteaseStatus.loggedIn ? 'library' : 'discover')}
@@ -687,7 +562,7 @@ export default function WelcomeView({
                 {neteaseStatus.loggedIn ? '进入我的网易云歌单' : '绑定网易云 / 搜歌'}
               </button>
             </div>
-          </section>
+          </section>}
 
           {/* Compact Telemetry Card */}
           <section className="flex-1 min-h-0 rounded-2xl border border-white/[0.08] bg-[#0b0d14]/90 p-4 flex flex-col justify-between gap-2.5">

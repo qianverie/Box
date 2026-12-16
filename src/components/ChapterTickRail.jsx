@@ -119,7 +119,7 @@ export default function ChapterTickRail({
   const progressPct = total > 1 ? Math.round((chapterIndex / (total - 1)) * 100) : 100;
 
   return createPortal(
-    <div className="fixed right-5 sm:right-6 top-1/2 -translate-y-1/2 z-50 flex items-center gap-2.5 select-none pointer-events-none">
+    <div data-chapter-rail className="fixed right-5 sm:right-6 top-1/2 -translate-y-1/2 z-50 flex items-center gap-2.5 select-none pointer-events-none">
       {/* Quick Floating Chapter Directory Popover */}
       {drawerOpen && (
         <div className="pointer-events-auto w-72 max-h-[68vh] rounded-2xl border border-white/[0.1] bg-[#0e1017]/95 backdrop-blur-2xl shadow-[0_20px_60px_rgba(0,0,0,0.65)] flex flex-col overflow-hidden animate-in fade-in duration-150">

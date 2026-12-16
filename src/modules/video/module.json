@@ -1,0 +1,42 @@
+{
+  "schema": "interlude.module/v1",
+  "id": "video",
+  "name": "影视",
+  "version": "1.0.0",
+  "kind": "module",
+  "order": 1,
+  "icon": "Film",
+  "searchPlaceholder": "搜索番剧 / 电影 / 电视剧...",
+  "tabs": [
+    {
+      "id": "discover",
+      "label": "发现"
+    },
+    {
+      "id": "search",
+      "label": "搜索"
+    },
+    {
+      "id": "index",
+      "label": "片库"
+    },
+    {
+      "id": "schedule",
+      "label": "新番"
+    },
+    {
+      "id": "library",
+      "label": "追番"
+    },
+    {
+      "id": "downloads",
+      "label": "缓存"
+    }
+  ],
+  "defaultPreferred": true,
+  "search": {
+    "provider": "anime",
+    "scoped": true
+  },
+  "sourceLabel": "影视片源"
+}

@@ -1,0 +1,16 @@
+{
+  "schema": "interlude.module/v1",
+  "id": "platforms",
+  "name": "分栏",
+  "version": "1.0.0",
+  "kind": "module",
+  "order": 5,
+  "icon": "LayoutGrid",
+  "searchPlaceholder": "全源搜索影视 / 动漫 / 歌曲...",
+  "tabs": [
+    {
+      "id": "webview",
+      "label": "站点"
+    }
+  ]
+}

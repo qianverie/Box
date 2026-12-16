@@ -1,0 +1,37 @@
+{
+  "schema": "interlude.module/v1",
+  "id": "music",
+  "name": "音乐",
+  "version": "1.0.0",
+  "kind": "module",
+  "order": 4,
+  "icon": "Music2",
+  "searchPlaceholder": "搜索歌曲 / 歌手 / 动漫 OST...",
+  "tabs": [
+    {
+      "id": "flow",
+      "label": "播放"
+    },
+    {
+      "id": "discover",
+      "label": "发现"
+    },
+    {
+      "id": "search",
+      "label": "搜歌"
+    },
+    {
+      "id": "library",
+      "label": "歌单"
+    },
+    {
+      "id": "downloads",
+      "label": "下载"
+    }
+  ],
+  "search": {
+    "provider": "music",
+    "scoped": false
+  },
+  "sourceLabel": "音乐音源"
+}

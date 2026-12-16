@@ -1,3 +1,5 @@
+import { useHandoff } from '../core/useWorkspace';
+import { locateChapter } from '../core/locateChapter.mjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
@@ -41,12 +43,19 @@ export default function ComicReader({
   const [tocRangeIdx, setTocRangeIdx] = useState(0);
   const [dlToast, setDlToast] = useState('');
 
-  const [readMode, setReadMode] = useState(settings?.comicReadMode || 'strip'); // strip | page
-  const [doublePage, setDoublePage] = useState(Boolean(settings?.comicDoublePage));
-  const [rtlFlip, setRtlFlip] = useState(true);
-  const [widthPx, setWidthPx] = useState(820);
+  const transferred = useHandoff(() => ({
+    context:currentChapter ? { chapterIndex, pageIndex, episodeName:currentChapter.name } : initialContext,
+    detail, pages:loadedChapter.current === currentChapter?.url ? pages : null,
+    readMode, doublePage, rtlFlip, widthPx,
+  }));
+  const [readMode, setReadMode] = useState(transferred?.readMode || settings?.comicReadMode || 'strip'); // strip | page
+  const [doublePage, setDoublePage] = useState(transferred?.doublePage ?? Boolean(settings?.comicDoublePage));
+  const [rtlFlip, setRtlFlip] = useState(transferred?.rtlFlip ?? true);
+  const [widthPx, setWidthPx] = useState(transferred?.widthPx ?? 820);
 
   const prefetchCacheRef = useRef(new Map());
+  const stripRef = useRef(null);
+  const loadedChapter = useRef(null);
   const readerTopRef = useRef(null);
 
   const comicKey = `comic::${comicItem.sourceId}::${comicItem.detailUrl}`;
@@ -58,8 +67,7 @@ export default function ComicReader({
     setDetailError('');
     setDetail(null);
 
-    window.animeBox?.comic
-      .details(comicItem.sourceId, comicItem)
+    (transferred?.detail ? Promise.resolve(transferred.detail) : window.animeBox.comic.details(comicItem.sourceId, comicItem))
       .then((res) => {
         if (cancelled) return;
         setDetail(res);
@@ -67,15 +75,11 @@ export default function ComicReader({
         if (!res?.chapters?.length) {
           setDetailError(res?.errorReason || '该漫画源暂无可用章节，请尝试切换其他漫画源');
         }
-        if (typeof initialContext?.chapterIndex === 'number' && res?.chapters?.[initialContext.chapterIndex]) {
-          setChapterIndex(initialContext.chapterIndex);
-          setPageIndex(initialContext.pageIndex || 0);
-          setTocRangeIdx(Math.floor(initialContext.chapterIndex / 200));
-        } else {
-          setChapterIndex(0);
-          setPageIndex(0);
-          setTocRangeIdx(0);
-        }
+        const index = locateChapter(res?.chapters, initialContext);
+        setChapterIndex(index);
+        setPageIndex(initialContext?.pageIndex || 0);
+        setTocRangeIdx(Math.floor(Math.max(index, 0) / 200));
+        if (index < 0) setDetailError('目录已变化，请重新选择章节或换源');
       })
       .catch((err) => {
         if (!cancelled) setDetailError(err.message || '漫画详情加载失败');
@@ -113,12 +117,15 @@ export default function ComicReader({
     let cancelled = false;
 
     const load = async () => {
+      loadedChapter.current = null;
+      setPages([]);
       setLoadingPages(true);
       setPageError('');
       const pageSourceId = currentChapter.sourceId || detail?.resolvedSourceId || comicItem.sourceId;
       const cacheKey = `${pageSourceId}::${currentChapter.url}`;
       try {
-        let res = prefetchCacheRef.current.get(cacheKey);
+        let res = transferred?.pages && chapterIndex === transferred.context?.chapterIndex
+          ? {ok:true, pages:transferred.pages} : prefetchCacheRef.current.get(cacheKey);
         if (!res) {
           res = await window.animeBox.comic.pages(pageSourceId, currentChapter);
         }
@@ -127,8 +134,9 @@ export default function ComicReader({
           setPages([]);
           setPageError('本话未能解析到漫画图片，可尝试切换其他漫画源');
         } else {
+          loadedChapter.current = currentChapter.url;
           setPages(res.pages);
-          setPageIndex((prev) => (prev < res.pages.length ? prev : 0));
+          setPageIndex(prev => Math.min(prev, res.pages.length - 1));
           // Silently prefetch next chapter pages
           const nextCh = chapters[chapterIndex + 1];
           if (nextCh) {
@@ -138,8 +146,10 @@ export default function ComicReader({
               window.animeBox.comic
                 .pages(nextSrcId, nextCh)
                 .then((nres) => {
-                  if (nres?.ok && nres.pages?.length) {
-                    prefetchCacheRef.current.set(nextKey, nres);
+                  if (!cancelled && nres?.ok && nres.pages?.length) {
+                    const cache = prefetchCacheRef.current;
+                    cache.set(nextKey, nres);
+                    while (cache.size > 3) cache.delete(cache.keys().next().value);
                     nres.pages.slice(0, 3).forEach((p) => {
                       const img = new Image();
                       img.src = p.url;
@@ -165,7 +175,7 @@ export default function ComicReader({
 
   // Preload next 5 images around current pageIndex
   useEffect(() => {
-    if (!pages.length) return;
+    if (!pages.length || loadedChapter.current !== currentChapter?.url) return;
     pages.slice(pageIndex + 1, pageIndex + 6).forEach((p) => {
       const img = new Image();
       img.src = p.url;
@@ -188,7 +198,26 @@ export default function ComicReader({
         duration: pages.length || 1,
       });
     }
-  }, [pageIndex, pages.length, chapterIndex]);
+  }, [pageIndex, pages, chapterIndex]);
+
+  useEffect(() => {
+    const strip = stripRef.current;
+    const main = strip?.closest('main');
+    if (!main || !pages.length || readMode !== 'strip') return;
+    const images = [...strip.children];
+    if (pageIndex > 0) images[pageIndex]?.scrollIntoView({block: 'start'});
+    let frame;
+    const track = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const line = main.getBoundingClientRect().top + main.clientHeight * 0.3;
+        const visible = images.findIndex(img => img.getBoundingClientRect().bottom > line);
+        if (visible >= 0) setPageIndex(visible);
+      });
+    };
+    main.addEventListener('scroll', track);
+    return () => { main.removeEventListener('scroll', track); cancelAnimationFrame(frame); };
+  }, [pages, readMode]);
 
   const stepPage = (delta) => {
     const stride = doublePage ? 2 : 1;
@@ -392,13 +421,13 @@ export default function ComicReader({
         </div>
       ) : readMode === 'strip' ? (
         <div className="flex flex-col items-center space-y-0">
-          <div style={{ maxWidth: `${widthPx}px` }} className="w-full rounded-2xl overflow-hidden bg-black shadow-2xl">
+          <div ref={stripRef} style={{ maxWidth: `${widthPx}px` }} className="w-full rounded-2xl overflow-hidden bg-black shadow-2xl">
             {pages.map((pg) => (
               <img
                 key={pg.index}
                 src={pg.url}
                 alt={`P${pg.index + 1}`}
-                loading="lazy"
+                loading="lazy" style={{ aspectRatio: 'auto 2 / 3' }}
                 className="w-full h-auto block select-none"
               />
             ))}
@@ -444,7 +473,7 @@ export default function ComicReader({
               上一页
             </button>
             <span className="font-mono">
-              第 {pageIndex + 1} / {pages.length} 页（支持方向键与空格翻页）
+              第 {pageIndex + 1} / {pages.length} 页
             </span>
             <button
               onClick={() => stepPage(1)}
@@ -466,14 +495,14 @@ export default function ComicReader({
             </div>
             <div className="flex items-center gap-2">
               <button
-                onClick={() => chapterIndex > 0 && setChapterIndex(chapterIndex - 1)}
+                onClick={() => { setChapterIndex(chapterIndex - 1); setPageIndex(0); }}
                 disabled={chapterIndex <= 0}
                 className="px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.12] text-xs text-zinc-200 disabled:opacity-40 cursor-pointer"
               >
                 上一话
               </button>
               <button
-                onClick={() => chapterIndex + 1 < chapters.length && setChapterIndex(chapterIndex + 1)}
+                onClick={() => { setDetailError(''); setChapterIndex(chapterIndex + 1); setPageIndex(0); }}
                 disabled={chapterIndex + 1 >= chapters.length}
                 className="px-3 py-1.5 rounded-xl bg-white text-black hover:bg-zinc-200 text-xs font-semibold disabled:opacity-40 cursor-pointer"
               >
@@ -532,6 +561,7 @@ export default function ComicReader({
               <button
                 key={`${ch.url}-${idx}`}
                 onClick={() => {
+                  setDetailError('');
                   setChapterIndex(idx);
                   setPageIndex(0);
                   readerTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -561,6 +591,7 @@ export default function ComicReader({
         chapterIndex={chapterIndex}
         unitLabel="话"
         onSelectChapter={(idx) => {
+          setDetailError('');
           setChapterIndex(idx);
           setPageIndex(0);
           readerTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });

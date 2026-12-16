@@ -1,0 +1,39 @@
+import React from 'react';
+import MusicView from '../../components/MusicView.jsx';
+
+export default function MusicEntry({
+  navigation: { subPage, setSubPage, detail, closeDetail, runSearchForDomain, renderDownloadsCenter },
+  library: { favorites, handleToggleFavorite },
+  player: { transport, audioQueue, audioIndex, resolvedTrack, audioCurrentTime, playMusicTrack, playing, enqueueNext },
+  search: { submittedQuery, searchLoading, searchResults },
+}) {
+  return (
+    subPage === 'downloads' && !detail ? (
+      renderDownloadsCenter()
+    ) : (
+      <MusicView
+        subPage={detail && subPage !== 'flow' ? 'stage' : subPage}
+        startFocused={!!detail?.stage}
+        searchQuery={submittedQuery}
+        searchLoading={searchLoading}
+        searchResults={searchResults}
+        favorites={favorites}
+        transport={transport}
+        audioQueue={audioQueue}
+        audioIndex={audioIndex}
+        onChangePage={setSubPage}
+        activeTrack={audioQueue[audioIndex] || null}
+        playing={playing}
+        resolvedTrack={resolvedTrack}
+        audioCurrentTime={audioCurrentTime}
+        onPlayTrack={playMusicTrack}
+        onQueueNext={enqueueNext}
+        onToggleFavorite={handleToggleFavorite}
+        onBackFromStage={closeDetail}
+        onJumpCrossMedia={(targetDom, kw) => {
+          runSearchForDomain(targetDom, kw);
+        }}
+      />
+    )
+  );
+}

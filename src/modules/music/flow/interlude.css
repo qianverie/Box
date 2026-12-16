@@ -1,0 +1,30 @@
+/* The module retains the original spectrum, album colour and lyric choreography. */
+@container (min-width:680px) and (min-aspect-ratio:11/10) {
+  #app:not(.listening) #song strong {
+    font-family: 'Segoe UI Variable Display','Segoe UI','Microsoft YaHei',sans-serif;
+    font-style:normal;
+    font-weight:750;
+    letter-spacing:-.045em;
+    transform:none;
+  }
+  #app:not(.listening) #stage {
+    clip-path:polygon(0 0, 65% 0, 65% 25%, 74% 41%, 74.7% 41%, 65.7% 25%, 65.7% 0,
+      69% 0,69% 27%,78% 43%,78.35% 43%,69.35% 27%,69.35% 0,100% 0,100% 100%,0 100%);
+  }
+  #app:not(.listening) #sleeve, #app #transport #toggle {
+    border-radius:0;
+    clip-path:polygon(0 0,100% 0,100% 81%,88% 100%,0 100%);
+  }
+  #app:not(.listening) #sleeve {
+    clip-path:polygon(0 0,100% 0,100% 92%,92% 100%,0 100%);
+  }
+  #app #tabs button[aria-current]:after {
+    height:3px;
+    transform:none;
+    background:linear-gradient(90deg,var(--fg) 44%, transparent 44% 56%,var(--fg) 56%);
+  }
+  #app:not([data-mode='tracks']) .item .thumb { border-radius:0; }
+  #app:not([data-mode='tracks']) .item[data-active] .thumb { clip-path:polygon(0 0,100% 0,100% 78%,78% 100%,0 100%); }
+  #app:not([data-mode='tracks']) .item .copy b {letter-spacing:0;}
+  #app:not([data-mode='tracks']) .item[data-active] .copy b {font-weight:730;}
+}

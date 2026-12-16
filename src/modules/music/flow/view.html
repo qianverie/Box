@@ -1,0 +1,136 @@
+<div class="surface">
+  <main id="app" data-mode="shelf">
+    <div id="stage" aria-hidden="true">
+      <div id="air"><img id="wash" alt="" draggable="false" /></div>
+      <div id="figure"></div>
+      <div id="pool"></div>
+    </div>
+    <div id="well"></div>
+    <canvas id="glow" aria-hidden="true"></canvas>
+    <canvas id="rail" aria-hidden="true"></canvas>
+    <button id="listenBack" hidden data-action="up" title="返回列表　Esc">
+      <i data-icon="ArrowLeft"></i><span>返回列表</span>
+    </button>
+    <section id="unit" aria-label="正在播放">
+      <button id="sleeve" data-action="focus" title="沉浸聆听　F">
+        <img alt="" /><span><i data-icon="Maximize2"></i></span>
+      </button>
+      <div id="playing">
+        <div id="credit">
+          <button id="song" data-action="locate" title="定位到正在播放的歌曲">
+            <strong></strong><span></span></button
+          ><button id="like" data-action="like" title="喜欢"><i data-icon="Heart"></i></button>
+        </div>
+        <div id="timebar">
+          <canvas id="spectrum" aria-hidden="true"></canvas>
+          <input
+            id="position"
+            type="range"
+            min="0"
+            max="10000"
+            step="1"
+            value="0"
+            aria-label="播放进度"
+          />
+          <div><time id="elapsed"></time><time id="duration"></time></div>
+        </div>
+        <div id="transport">
+          <button id="order" data-action="order" title="播放顺序"></button>
+          <button data-action="prev" title="上一首"><i data-icon="SkipBack"></i></button>
+          <button data-action="toggle" id="toggle" title="播放"></button>
+          <button data-action="next" title="下一首"><i data-icon="SkipForward"></i></button>
+          <button id="queue" data-action="queue" title="播放队列"><i data-icon="ListMusic"></i></button>
+        </div>
+      </div>
+    </section>
+    <div id="deck" role="group" aria-label="聆听控制">
+      <div id="volume">
+        <button id="speaker" data-action="mute" title="静音">
+          <svg viewBox="0 0 24 24">
+            <path d="M3 9h4l5-5v16l-5-5H3Z" />
+            <path class="wave1" d="M15 9q3 3 0 6" />
+            <path class="wave2" d="M18 5q6 7 0 14" />
+            <path class="cross" d="m16 9 6 6m0-6-6 6" />
+          </svg>
+        </button>
+        <label id="fader">
+          <input type="range" id="gain" min="0" max="100" value="55" aria-label="音量" />
+          <span id="teeth" aria-hidden="true"></span>
+          <output id="level" aria-hidden="true"></output>
+        </label>
+      </div>
+      <div id="switches">
+        <i class="shuttle" aria-hidden="true"></i>
+        <button id="lyricButton" data-action="lyrics" aria-pressed="false" title="歌词　L">
+          <svg viewBox="0 0 24 24">
+            <path d="M5 5h15M5 19h11" class="textOuter" />
+            <path d="M7 12h15" class="textMiddle" />
+            <path fill="currentColor" stroke="none" d="M1 9l4 3-4 3Z" />
+          </svg>
+        </button>
+        <button id="immersive" data-action="focus" title="沉浸聆听　F">
+          <svg viewBox="0 0 24 24">
+            <path class="west" d="M9 4H4v16h5" />
+            <path class="east" d="M15 4h5v16h-5" />
+            <path class="axis" d="M12 8v8" />
+          </svg>
+        </button>
+        <button id="screen" title="全屏　Shift+F" aria-label="全屏"><i data-icon="Maximize"></i></button>
+        <div id="tools">
+          <button data-action="search" title="搜索曲库　/">
+            <svg viewBox="0 0 24 24">
+              <circle cx="10.5" cy="10.5" r="6.9" />
+              <path d="m16 16 6 6" />
+            </svg>
+          </button>
+          <button data-action="account" id="account" title="网易云账号">
+            <svg viewBox="0 0 24 24">
+              <circle cx="12" cy="8" r="4" />
+              <path d="M4 20q0-5 8-5t8 5" />
+            </svg>
+          </button>
+          <button data-action="sleep" id="sleep" title="定时关闭">
+            <svg viewBox="0 0 24 24">
+              <path d="M14 3a9 9 0 1 1-9 3M7.5 4l2-1" />
+              <path class="hand" d="M12 6v6l4 2" />
+            </svg>
+          </button>
+        </div>
+      </div>
+    </div>
+    <section id="browse">
+      <header>
+        <nav id="tabs">
+          <button data-tab="0">歌单</button><button data-tab="1">专辑</button
+          ><button data-tab="2">喜欢</button>
+        </nav>
+        <button id="path" data-action="up" title="返回收藏　Esc" hidden>
+          <i data-icon="ArrowLeft"></i><span></span>
+        </button>
+        <button id="trackFind" hidden data-action="find" title="在当前列表中定位　Ctrl+F"></button>
+      </header>
+      <div id="finder" hidden>
+        <i data-icon="Search"></i
+        ><input
+          id="query"
+          type="search"
+          placeholder="歌单或已载入的音乐"
+          aria-label="搜索"
+          autocomplete="off"
+        /><button id="searchScope" hidden data-action="scope"></button>
+        <button data-action="cancel" title="关闭搜索"><i data-icon="X"></i></button>
+      </div>
+      <div id="rotor" tabindex="-1" aria-label="曲库"><div id="rows"></div></div>
+      <div id="blank" hidden></div>
+    </section>
+    <div id="verses" aria-label="同步歌词" hidden>
+      <div id="lyricStrip"></div>
+      <div id="lyricNeedle" aria-hidden="true"><i></i></div>
+    </div>
+    <button id="catch" hidden data-action="sync" title="回到当前句">
+      <i data-icon="CornerDownLeft"></i>
+    </button>
+    <div id="message" role="status" hidden></div>
+    <button id="failure" data-action="official" hidden></button>
+  </main>
+</div>

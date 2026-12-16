@@ -1,0 +1,162 @@
+#app.listening.reading #verses {
+  isolation: isolate;
+  touch-action: none;
+  cursor: grab;
+  overflow: clip;
+  inset: 3cqh 5cqw auto 48cqw;
+  height: 68cqh;
+  mask-image: linear-gradient(transparent, #000 17% 83%, transparent);
+  --inset: clamp(27px, 3.4cqw, 76px);
+}
+#app #lyricStrip {
+  width: 100%;
+  padding-left: var(--inset);
+  will-change: transform;
+}
+#app.listening.reading #verses #lyricStrip button {
+  position: relative;
+  inset: auto;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  width: calc(100% - 1.5em);
+  height: auto;
+  min-height: 10.48cqh;
+  gap: 0.27em;
+  visibility: hidden;
+  flex-direction: column;
+  cursor: pointer;
+  padding-block: 0.39em;
+  transition: none;
+  touch-action: none;
+  font:
+    540 clamp(17px, min(2.16cqw, 4.2cqh), 56px) / 1.25 var(--grotesk),
+    var(--sans);
+  font-kerning: normal;
+  letter-spacing: -0.016em;
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+#app #lyricStrip button span {
+  max-width: 100%;
+  transition: color 0.12s;
+}
+#app #lyricStrip button small {
+  max-width: 100%;
+  font: 430 0.61em/1.4 var(--sans);
+  letter-spacing: 0.028em;
+  opacity: 0.78;
+}
+#app #lyricStrip button[aria-current] span {
+  -webkit-text-stroke: 0.017em;
+}
+#app #verses:not(.dragging) #lyricStrip button:hover:not([aria-current]) {
+  opacity: 0.93 !important;
+}
+#app #verses.dragging,
+#app #verses.dragging #lyricStrip button {
+  cursor: grabbing;
+}
+
+#lyricNeedle {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: calc(var(--inset) * 0.68);
+  height: 2px;
+  background: color-mix(in srgb, var(--fg) 23%, transparent);
+  pointer-events: none;
+}
+#lyricNeedle i {
+  display: block;
+  height: 100%;
+  background: var(--fg);
+  transform-origin: left;
+  transform: scaleX(var(--read, 0));
+  transition: transform 0.18s linear;
+}
+#lyricNeedle:before,
+#lyricNeedle:after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0.6em auto;
+  height: 23cqh;
+  width: 100%;
+  background: repeating-linear-gradient(0deg, var(--fg) 0 1px, transparent 1px 1.52cqh);
+  mask-image: linear-gradient(90deg, transparent 60%, #000 60%);
+  opacity: 0.2;
+}
+#lyricNeedle:after {
+  top: 0.6em;
+  bottom: auto;
+  transform: scaleY(-1);
+}
+#app #verses.browsing #lyricNeedle {
+  height: 12px;
+  clip-path: polygon(55% 0%, 100% 50%, 55% 100%);
+  background: var(--fg);
+  transform: translateY(-5px);
+}
+#app #catch {
+  inset: 37cqh 2.4cqw auto auto;
+  transform: translateY(-50%);
+  z-index: 6;
+  width: 38px;
+  height: 38px;
+  background: var(--fg);
+  color: var(--base);
+}
+#app.listening.reading #stage #figure {
+  transition-duration: 0.5s;
+}
+@container (aspect-ratio < 11/10) or (width < 680px) {
+  #app.listening.reading #verses {
+    inset: 11cqh 7cqw auto 5cqw;
+    height: 50cqh;
+    --inset: 5cqw;
+  }
+  #app.listening.reading #verses #lyricStrip button {
+    min-height: 7.7cqh;
+    font-size: clamp(16px, min(4.7cqw, 3.6cqh), 28px);
+  }
+  #app #catch {
+    right: 2%;
+    top: 36cqh;
+  }
+}
+#app:not([data-mode='tracks']) .item .thumb {
+  transition:
+    translate 0.16s var(--ease),
+    scale 0.2s var(--ease);
+}
+#app:not([data-mode='tracks']) .item:is(:active, [data-pending]) .thumb {
+  scale: 0.9;
+  translate: 3px 0;
+  transition-duration: 65ms;
+}
+#app .item[data-pending] .copy:after {
+  content: '';
+  display: block;
+  height: 2px;
+  margin-top: 3px;
+  width: 100%;
+  transform-origin: left;
+  background: linear-gradient(90deg, transparent, var(--fg), transparent) 0 0/65% 100% no-repeat;
+  animation: fetching 0.87s linear infinite;
+}
+@keyframes fetching {
+  from {
+    background-position: -170% 0;
+  }
+  to {
+    background-position: 295% 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #app #deck *,
+  #app #verses *,
+  #app #lyricStrip {
+    animation: none !important;
+    transition: none !important;
+  }
+}

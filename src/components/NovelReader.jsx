@@ -1,9 +1,11 @@
+import { fonts, readingLayout } from '../modules/novel/readingLayout.mjs';
+import { useHandoff } from '../core/useWorkspace';
+import { locateChapter } from '../core/locateChapter.mjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bookmark,
   BookText,
-  Download,
   Headphones,
   Loader2,
   Square,
@@ -47,9 +49,39 @@ export default function NovelReader({
   const [typOpen, setTypOpen] = useState(false);
   const [exportMsg, setExportMsg] = useState('');
 
-  const [theme, setTheme] = useState(settings?.readerTheme || 'obsidian');
-  const [fontSize, setFontSize] = useState(settings?.readerFontSize || 18);
-  const [lineHeight, setLineHeight] = useState(settings?.readerLineHeight || 1.85);
+  const [attempt, setAttempt] = useState(null);
+  const [cacheState, setCacheState] = useState('');
+  const [cacheTick, setCacheTick] = useState(0);
+  const [available, setAvailable] = useState(new Set());
+  const [cacheNote, setCacheNote] = useState('');
+  const [confirmClear, setConfirmClear] = useState(false);
+  const cacheGeneration = useRef(0);
+
+  const snapshot = () => {
+    const article = articleRef.current;
+    const main = article?.closest('main');
+    let scrollRatio = loaded?.scrollRatio || 0;
+    if (article && main && article.offsetHeight > main.clientHeight) {
+      const distance = main.getBoundingClientRect().top - article.getBoundingClientRect().top;
+      scrollRatio = Math.max(0, Math.min(1, distance / (article.offsetHeight - main.clientHeight)));
+    }
+    return {
+      context:currentChapter ? { chapterIndex, episodeName:currentChapter.name, scrollRatio } : initialContext,
+      detail, text:loaded?.chapterIndex === chapterIndex ? chapterText : '', theme, fontSize, lineHeight,
+      cacheState, layout,
+    };
+  };
+  const transferred = useHandoff(snapshot);
+  const [theme, setTheme] = useState(transferred?.theme || settings?.readerTheme || 'obsidian');
+  const [fontSize, setFontSize] = useState(transferred?.fontSize || settings?.readerFontSize || 18);
+  const [lineHeight, setLineHeight] = useState(transferred?.lineHeight || settings?.readerLineHeight || 1.85);
+
+  const [layout, setLayout] = useState(() => readingLayout(transferred?.layout || settings?.readerLayout));
+  const changeLayout = patch => {
+    const next = readingLayout({...layout,...patch});
+    setLayout(next);
+    onUpdateSettings?.({ readerLayout:next });
+  };
 
   // TTS Audiobook state
   const [voices, setVoices] = useState([]);
@@ -58,9 +90,13 @@ export default function NovelReader({
   const [ttsSpeaking, setTtsSpeaking] = useState(false);
   const [activeParaIdx, setActiveParaIdx] = useState(-1);
 
-  const ttsAbortRef = useRef(false);
+  const speechRun = useRef(0);
+  const finishSegment = useRef(null);
   const ttsAudioRef = useRef(null);
   const prefetchRef = useRef(new Map());
+  const [loaded, setLoaded] = useState(null);
+  const articleRef = useRef(null);
+  const firstLoad = useRef(true);
   const topRef = useRef(null);
 
   const novelKey = `novel::${novelItem.sourceId}::${novelItem.detailUrl}`;
@@ -82,16 +118,20 @@ export default function NovelReader({
     setDetailError('');
     setDetail(null);
 
-    window.animeBox?.novel
-      .details(novelItem.sourceId, novelItem)
+    setLoaded(null);
+    setTextError('');
+    setChapterText('');
+    setCacheState('');
+    firstLoad.current = true;
+    (!attempt && transferred?.detail ? Promise.resolve(transferred.detail)
+      : window.animeBox.novel.details(novelItem.sourceId, novelItem, !!attempt))
       .then((res) => {
         if (cancelled) return;
+        if (!res?.chapters?.length) throw Error('书源没有返回有效目录');
         setDetail(res);
-        if (typeof initialContext?.chapterIndex === 'number' && res?.chapters?.[initialContext.chapterIndex]) {
-          setChapterIndex(initialContext.chapterIndex);
-        } else {
-          setChapterIndex(0);
-        }
+        const index = locateChapter(res.chapters, attempt?.context || initialContext);
+        setChapterIndex(index);
+        if (index < 0) setDetailError('目录已变化，请在目录中重新选择章节或换源');
       })
       .catch((err) => {
         if (!cancelled) setDetailError(err.message || '书籍目录加载失败');
@@ -103,10 +143,41 @@ export default function NovelReader({
     return () => {
       cancelled = true;
     };
-  }, [novelItem.sourceId, novelItem.detailUrl]);
+  }, [novelItem.sourceId, novelItem.detailUrl, attempt]);
 
   const chapters = detail?.chapters || [];
   const currentChapter = chapters[chapterIndex] || null;
+  useEffect(() => {
+    if (!tocOpen || !detail) return;
+    let active = true;
+    window.animeBox.novel.cachedChapters(novelItem.sourceId, novelItem.detailUrl, detail.chapters)
+      .then(indexes => { if (active) setAvailable(new Set(indexes)); })
+      .catch(() => { if (active) setCacheNote('本机缓存暂不可用'); });
+    return () => { active = false; };
+  }, [tocOpen, detail, cacheTick, novelKey]);
+
+  const refreshBook = () => {
+    stopTts();
+    setAttempt({context:currentChapter ? snapshot().context : (attempt?.context || initialContext)});
+    setCacheNote('');
+    setConfirmClear(false);
+    prefetchRef.current.clear();
+  };
+
+  const clearBook = async () => {
+    cacheGeneration.current++;
+    prefetchRef.current.clear();
+    setConfirmClear(false);
+    try {
+      await window.animeBox.novel.clearCache(novelItem.sourceId, novelItem.detailUrl);
+      setAvailable(new Set());
+      setCacheState('');
+      setDetail(prev => prev ? {...prev,cacheState:''} : prev);
+      setCacheNote('本书缓存已清除，阅读进度已保留');
+    } catch { setCacheNote('未能清除全部缓存，请重试'); }
+    setCacheTick(n => n + 1);
+  };
+
   const paragraphs = useMemo(
     () =>
       chapterText
@@ -121,13 +192,16 @@ export default function NovelReader({
     let cancelled = false;
 
     const loadChapter = async () => {
+      setLoaded(null);
       setLoadingText(true);
       setTextError('');
-      const key = `${novelItem.sourceId}::${currentChapter.url}`;
+      const generation = cacheGeneration.current;
+      const key = `${novelItem.sourceId}::${currentChapter.url}::${currentChapter.name}`;
       try {
-        let res = prefetchRef.current.get(key);
+        let res = !attempt && firstLoad.current && transferred?.text && chapterIndex === transferred.context?.chapterIndex
+          ? {ok:true, text:transferred.text, cacheState:transferred.cacheState} : prefetchRef.current.get(key);
         if (!res) {
-          res = await window.animeBox.novel.chapterContent(novelItem.sourceId, currentChapter);
+          res = await window.animeBox.novel.chapterContent(novelItem.sourceId, currentChapter, novelItem.detailUrl);
         }
         if (cancelled) return;
         if (!res?.ok || !res.text) {
@@ -135,7 +209,9 @@ export default function NovelReader({
           setTextError('章节正文抓取为空，请切换其他书源重试');
         } else {
           setChapterText(res.text);
-          onSaveHistory?.({
+          setCacheState(res.cacheState);
+          setCacheTick(n => n + 1);
+          const record = {
             key: novelKey,
             mediaType: 'novel',
             title: detail?.title || novelItem.title,
@@ -148,21 +224,34 @@ export default function NovelReader({
             episodeName: currentChapter.name,
             currentTime: chapterIndex + 1,
             duration: chapters.length || 1,
-          });
+            scrollRatio: firstLoad.current ? (attempt?.context || initialContext)?.scrollRatio || 0 : 0,
+          };
+          firstLoad.current = false;
+          setLoaded(record);
+          onSaveHistory?.(record);
           // Prefetch next chapter
           const nextCh = chapters[chapterIndex + 1];
           if (nextCh) {
-            const nextKey = `${novelItem.sourceId}::${nextCh.url}`;
+            const nextKey = `${novelItem.sourceId}::${nextCh.url}::${nextCh.name}`;
             if (!prefetchRef.current.has(nextKey)) {
               window.animeBox.novel
-                .chapterContent(novelItem.sourceId, nextCh)
-                .then((nres) => nres?.ok && prefetchRef.current.set(nextKey, nres))
+                .chapterContent(novelItem.sourceId, nextCh, novelItem.detailUrl)
+                .then(nres => {
+                  if (cancelled || generation !== cacheGeneration.current || !nres?.ok || !nres.text) return;
+                  const cache = prefetchRef.current;
+                  cache.set(nextKey, nres);
+                  setCacheTick(n => n + 1);
+                  while (cache.size > 3) cache.delete(cache.keys().next().value);
+                })
                 .catch(() => {});
             }
           }
         }
       } catch (err) {
-        if (!cancelled) setTextError(err.message || '章节正文加载失败');
+        if (!cancelled) {
+          setChapterText('');
+          setTextError('本章加载失败，可重试或从目录选择已缓存的章节。');
+        }
       } finally {
         if (!cancelled) setLoadingText(false);
       }
@@ -172,13 +261,40 @@ export default function NovelReader({
     return () => {
       cancelled = true;
     };
-  }, [novelItem.sourceId, currentChapter?.url]);
+  }, [novelKey, currentChapter?.url, currentChapter?.name, chapterIndex]);
 
-  const stopTts = () => {
-    ttsAbortRef.current = true;
-    setTtsSpeaking(false);
-    setActiveParaIdx(-1);
+  useEffect(() => {
+    const article = articleRef.current;
+    const main = article?.closest('main');
+    if (!main || !loaded || loaded.chapterIndex !== chapterIndex) return;
+    const top = () => main.scrollTop + article.getBoundingClientRect().top - main.getBoundingClientRect().top;
+    const span = () => Math.max(1, article.offsetHeight - main.clientHeight);
+    if (loaded.scrollRatio > 0) main.scrollTop = top() + loaded.scrollRatio * span();
+    let timer, position = loaded.scrollRatio, saved = position;
+    const flush = () => {
+      clearTimeout(timer);
+      if (position !== saved) {
+        saved = position;
+        onSaveHistory?.({ ...loaded, scrollRatio: position });
+      }
+    };
+    const track = () => {
+      if (article.offsetHeight <= main.clientHeight) return;
+      position = Math.max(0, Math.min(1, (main.scrollTop - top()) / span()));
+      clearTimeout(timer);
+      timer = setTimeout(flush, 500);
+    };
+    main.addEventListener('scroll', track);
+    return () => { main.removeEventListener('scroll', track); flush(); };
+  }, [loaded, chapterIndex]);
+
+  const interruptSpeech = () => {
+    speechRun.current++;
+    finishSegment.current?.();
+    finishSegment.current = null;
     if (ttsAudioRef.current) {
+      ttsAudioRef.current.onended = null;
+      ttsAudioRef.current.onerror = null;
       ttsAudioRef.current.pause();
       ttsAudioRef.current.removeAttribute('src');
     }
@@ -187,21 +303,29 @@ export default function NovelReader({
     } catch {}
   };
 
+  const stopTts = () => {
+    interruptSpeech();
+    setTtsSpeaking(false);
+    setActiveParaIdx(-1);
+  };
+
   const playParagraphLoop = async (startIdx, paras) => {
-    ttsAbortRef.current = false;
+    interruptSpeech();
+    const run = speechRun.current;
     setTtsSpeaking(true);
     onAudioPlaybackStarted?.();
 
     for (let i = startIdx; i < paras.length; i += 1) {
-      if (ttsAbortRef.current) return;
+      if (run !== speechRun.current) return;
       setActiveParaIdx(i);
       const text = paras[i];
       try {
         const res = await window.animeBox.tts.synthesize({ text, voice: ttsVoice, rate: ttsRate });
-        if (ttsAbortRef.current) return;
+        if (run !== speechRun.current) return;
 
         if (res?.ok && res?.dataUrl) {
           await new Promise((resolve) => {
+            finishSegment.current = resolve;
             const audio = ttsAudioRef.current || new Audio();
             ttsAudioRef.current = audio;
             audio.src = res.dataUrl;
@@ -211,20 +335,26 @@ export default function NovelReader({
           });
         } else if (res?.fallbackWebSpeech && window.speechSynthesis) {
           await new Promise((resolve) => {
+            finishSegment.current = resolve;
             const u = new SpeechSynthesisUtterance(text);
             u.lang = 'zh-CN';
             u.onend = resolve;
             u.onerror = resolve;
             window.speechSynthesis.speak(u);
           });
+        } else {
+          stopTts();
+          return;
         }
       } catch {
-        // skip paragraph errors gracefully
+        if (run === speechRun.current) stopTts();
+        return;
       }
     }
 
-    if (!ttsAbortRef.current) {
+    if (run === speechRun.current) {
       if (chapterIndex + 1 < chapters.length) {
+        setActiveParaIdx(-1);
         setChapterIndex((idx) => idx + 1);
       } else {
         stopTts();
@@ -232,12 +362,20 @@ export default function NovelReader({
     }
   };
 
-  // Continue TTS seamlessly when chapter flips while ttsSpeaking
   useEffect(() => {
-    if (ttsSpeaking && !loadingText && paragraphs.length > 0 && activeParaIdx === -1) {
+    interruptSpeech();
+    setActiveParaIdx(-1);
+  }, [chapterIndex]);
+
+  // Only speak when this exact chapter has committed. Prefetched chapters can
+  // swap without a loading transition and often have the same paragraph count.
+  useEffect(() => {
+    if (!ttsSpeaking || loadingText) return;
+    if (textError) { stopTts(); return; }
+    if (loaded?.chapterIndex === chapterIndex && paragraphs.length && activeParaIdx === -1) {
       playParagraphLoop(0, paragraphs);
     }
-  }, [loadingText, paragraphs.length]);
+  }, [loaded, chapterIndex, loadingText, textError, ttsSpeaking, activeParaIdx]);
 
   const handleToggleTts = () => {
     if (ttsSpeaking) {
@@ -278,14 +416,18 @@ export default function NovelReader({
           <div className="min-w-0">
             <h1 className="text-sm font-bold text-white truncate">{detail?.title || novelItem.title}</h1>
             <p className="text-[11px] text-zinc-400 truncate">
-              {novelItem.sourceName} · {currentChapter?.name || '加载目录...'}
+              {novelItem.sourceName} · {currentChapter?.name || (loadingDetail ? '加载目录...' : '目录')}
+              {detail?.cacheState === 'fallback' ? ' · 书源不可用，沿用本机目录'
+                : detail?.cacheState === 'incomplete' ? ' · 新目录缺章，沿用本机目录'
+                : cacheState === 'local' ? ' · 本机缓存' : ''}
+              {(cacheState === 'unsaved' || detail?.cacheState === 'unsaved') && ' · 离线缓存未写入'}
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
           <button
-            onClick={() => setTocOpen((v) => !v)}
+            onClick={() => { setTocOpen(v => !v); setConfirmClear(false); }}
             className="px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.12] border border-white/[0.08] text-xs text-zinc-200 inline-flex items-center gap-1 cursor-pointer"
           >
             <List className="w-3.5 h-3.5" />
@@ -297,12 +439,12 @@ export default function NovelReader({
             className="px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.12] border border-white/[0.08] text-xs text-zinc-200 inline-flex items-center gap-1 cursor-pointer"
           >
             <Type className="w-3.5 h-3.5" />
-            排版与听书设置
+            阅读设置
           </button>
 
           <button
             onClick={handleToggleTts}
-            disabled={!paragraphs.length}
+            disabled={loadingText || loadingDetail || !paragraphs.length}
             className={`px-3 py-1.5 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 ${
               ttsSpeaking
                 ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200'
@@ -313,21 +455,12 @@ export default function NovelReader({
             {ttsSpeaking ? '停止听书' : '听书'}
           </button>
 
-          <button
-            onClick={() => handleExport('epub')}
-            disabled={!chapters.length}
-            className="px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.12] border border-white/[0.08] text-xs text-zinc-200 inline-flex items-center gap-1 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            {exportMsg || '导出 EPUB'}
-          </button>
-          <button
-            onClick={() => handleExport('txt')}
-            disabled={!chapters.length}
-            className="px-2.5 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.12] border border-white/[0.08] text-xs text-zinc-300 cursor-pointer"
-          >
-            TXT
-          </button>
+          <select className="px-2 py-1.5 text-xs bg-transparent cursor-pointer" aria-label="导出小说"
+            value="" disabled={!chapters.length} onChange={e => { if (e.target.value) handleExport(e.target.value); }}>
+            <option className="bg-zinc-900" disabled value="">{exportMsg || '导出'}</option>
+            <option className="bg-zinc-900" value="epub">EPUB</option>
+            <option className="bg-zinc-900" value="txt">TXT</option>
+          </select>
 
           <button
             onClick={() =>
@@ -409,10 +542,26 @@ export default function NovelReader({
                 className="flex-1 accent-white"
               />
             </div>
+            <div className="grid grid-cols-3 gap-2">
+              {[
+                ['字体','family',Object.entries(fonts).map(([k,[name]]) => [k,name])],
+                ['段距','para',[0,8,16,24].map(n => [n,n + ' px'])],
+                ['页宽','width',[[0,'自适应'], ...[520,660,760,880].map(n => [n,n + ' px'])]],
+              ].map(([label,key,options]) => (
+                <label className="space-y-1 text-zinc-400" key={key}>
+                  <span>{label}</span>
+                  <select value={layout[key]} aria-label={label}
+                    className="block h-8 w-full rounded-lg bg-[#07080c] border border-white/[0.08] px-1 text-white"
+                    onChange={e => changeLayout({[key]:key === 'family' ? e.target.value : Number(e.target.value)})}>
+                    {options.map(([value,text]) => <option key={value} value={value}>{text}</option>)}
+                  </select>
+                </label>
+              ))}
+            </div>
           </div>
 
           <div className="space-y-2.5">
-            <div className="text-zinc-400 font-semibold">听书音色与语速（Edge Neural / 系统语音）</div>
+            <div className="text-zinc-400 font-semibold">听书音色与语速</div>
             <div className="flex flex-wrap gap-2">
               <select
                 value={ttsVoice}
@@ -440,9 +589,6 @@ export default function NovelReader({
                 <option value="+45%">1.5x</option>
               </select>
             </div>
-            <p className="text-[11px] text-zinc-500">
-              点击任意正文段落即可从该段开始连续朗读，播完本章自动翻至下一章。
-            </p>
           </div>
         </div>
       )}
@@ -487,6 +633,17 @@ export default function NovelReader({
               </div>
             </div>
 
+            <div className="flex flex-wrap gap-3 items-center text-xs text-zinc-400">
+              <span title="自动保留读过和预取的章节，空间不足时淘汰旧缓存">已缓存 {available.size} 章</span>
+              <button type="button" disabled={loadingText || loadingDetail} onClick={refreshBook}
+                className="cursor-pointer text-emerald-400 hover:underline disabled:opacity-50">刷新目录</button>
+              {confirmClear ? <>
+                <button type="button" className="cursor-pointer text-amber-400" onClick={clearBook}>确认清除本书缓存</button>
+                <button type="button" className="cursor-pointer" onClick={() => setConfirmClear(false)}>取消</button>
+              </> : <button type="button" className="cursor-pointer hover:underline disabled:opacity-50"
+                disabled={loadingText || loadingDetail} onClick={() => setConfirmClear(true)}>清除本书缓存</button>}
+              <span role="status">{cacheNote}</span>
+            </div>
             {!q && rangeCount > 1 && (
               <div className="flex flex-wrap gap-1.5">
                 {Array.from({ length: rangeCount }).map((_, ri) => (
@@ -511,6 +668,7 @@ export default function NovelReader({
                   key={`${ch.url}-${idx}`}
                   onClick={() => {
                     if (ttsSpeaking) setActiveParaIdx(-1);
+                    setDetailError('');
                     setChapterIndex(idx);
                     setTocOpen(false);
                     topRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -520,9 +678,9 @@ export default function NovelReader({
                       ? 'bg-white text-black border-white font-semibold'
                       : 'bg-white/[0.03] border-white/[0.07] text-zinc-300 hover:bg-white/[0.08]'
                   }`}
-                  title={ch.name}
+                  title={ch.name + (available.has(idx) ? ' · 已缓存' : '')}
                 >
-                  {ch.name}
+                  {available.has(idx) && <span className="text-emerald-500 mr-1" aria-label="已缓存">●</span>}{ch.name}
                 </button>
               ))}
             </div>
@@ -540,15 +698,16 @@ export default function NovelReader({
         <div className="rounded-3xl border border-white/[0.06] bg-[#111218] py-20 px-6 flex flex-col items-center gap-3 text-center">
           <AlertTriangle className="w-8 h-8 text-amber-400" />
           <p className="text-sm text-zinc-200">{detailError || textError}</p>
+          <button onClick={refreshBook} className="text-sm text-emerald-400 hover:underline cursor-pointer">重新加载</button>
         </div>
       ) : (
-        <article
+        <article ref={articleRef} style={{maxWidth:layout.width || '100%',marginInline:'auto'}}
           className={`rounded-3xl border p-6 sm:p-12 shadow-2xl transition-colors ${activeTheme.bg} ${activeTheme.text} ${activeTheme.border}`}
         >
           <h2 className="text-xl sm:text-2xl font-bold mb-8 pb-4 border-b border-current/10">
             {currentChapter?.name}
           </h2>
-          <div style={{ fontSize: `${fontSize}px`, lineHeight }} className="space-y-4">
+          <div style={{fontSize:`${fontSize}px`,lineHeight,fontFamily:fonts[layout.family][1],gap:layout.para}} className="flex flex-col">
             {paragraphs.map((p, idx) => (
               <p
                 key={idx}
@@ -614,6 +773,7 @@ export default function NovelReader({
         unitLabel="章"
         onSelectChapter={(idx) => {
           if (ttsSpeaking) setActiveParaIdx(-1);
+          setDetailError('');
           setChapterIndex(idx);
           topRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }}

@@ -4,9 +4,9 @@
   "description": "追番盒 - 多源聚合动漫影视桌面客户端",
   "main": "electron/main.cjs",
   "scripts": {
-    "dev": "concurrently -k \"vite\" \"wait-on http://localhost:5173 && electron .\"",
+    "dev": "concurrently -k \"vite\" \"wait-on http://localhost:5173 && electron . --dev\"",
     "dev:vite": "vite",
-    "dev:electron": "electron .",
+    "dev:electron": "electron . --dev",
     "build": "vite build",
     "start": "vite build && electron ."
   },

@@ -4,7 +4,7 @@ const QRCode = require('qrcode');
 const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-const GD_API = 'https://music-api.gdstudio.xyz/api.php';
+const {songId,mediaUrl,coverUrl} = require('./neteaseMedia.cjs');
 const NETEASE_BASE = 'https://music.163.com';
 
 const WEAPI_IV = Buffer.from('0102030405060708');
@@ -17,32 +17,10 @@ const WEAPI_PUBKEY =
   'oncaTWz7OBGLbCiK45wIDAQAB\n' +
   '-----END PUBLIC KEY-----';
 
-const DEFAULT_MUSIC_SOURCES = [
-  {
-    id: 'gd-netease',
-    name: '网易云音乐 (FLAC/320K)',
-    provider: 'netease',
-    tag: '无损直出',
-    enabled: true,
-    priority: 1,
-  },
-  {
-    id: 'netease-web',
-    name: '网易云官方通道',
-    provider: 'netease-direct',
-    tag: '榜单 · 账号同步',
-    enabled: true,
-    priority: 2,
-  },
-  {
-    id: 'gd-joox',
-    name: 'JOOX 日韩ACG曲库',
-    provider: 'joox',
-    tag: 'ACG · 日韩',
-    enabled: true,
-    priority: 3,
-  },
-];
+const DEFAULT_MUSIC_SOURCES = Object.freeze([Object.freeze({
+  id:'netease-web', name:'网易云音乐', provider:'netease-direct',
+  tag:'网易云官方渠道', enabled:true, priority:1,
+})]);
 
 function aesEncryptCbc(text, key) {
   const cipher = crypto.createCipheriv('aes-128-cbc', key, WEAPI_IV);
@@ -79,8 +57,8 @@ function extractMusicU(rawCookie = '') {
 }
 
 function wrapImg(url, streamProxy) {
-  if (!url) return '';
-  const httpsUrl = url.replace(/^http:\/\//i, 'https://');
+  const httpsUrl = mediaUrl(url);
+  if (!httpsUrl) return '';
   return streamProxy ? streamProxy.buildImageProxyUrl(httpsUrl, `${NETEASE_BASE}/`) : httpsUrl;
 }
 
@@ -91,6 +69,7 @@ async function fetchJson(url, headers = {}, timeoutMs = 9500) {
     const timer = setTimeout(() => ac.abort(), timeoutMs);
     try {
       const resp = await fetch(url, {
+        redirect:'error',
         headers: {
           'User-Agent': DEFAULT_UA,
           Accept: 'application/json',
@@ -130,6 +109,7 @@ async function weapiPost(endpoint, payload = {}, cookie = '', timeoutMs = 10000)
       const bodyObj = csrfMatch ? { ...payload, csrf_token: csrfMatch[1] } : payload;
       const url = `${NETEASE_BASE}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
       const resp = await fetch(url, {
+        redirect:'error',
         method: 'POST',
         headers: {
           'User-Agent': DEFAULT_UA,
@@ -167,11 +147,10 @@ function normalizeTrack(raw, sourceId, sourceName, provider, streamProxy = null)
     ? artistList.map((a) => (typeof a === 'string' ? a : a?.name)).filter(Boolean).join(' / ')
     : artistList || '未知歌手';
   const albumObj = raw.al || raw.album;
-  const coverRaw = albumObj?.picUrl || raw.cover || '';
+  const coverRaw = mediaUrl(albumObj?.picUrl || raw.cover);
   const picId = raw.pic_id || albumObj?.pic_str || albumObj?.pic || '';
   const durMs = Number(raw.dt || raw.duration || 0);
   const fee = Number(raw.fee || 0);
-  const hasSq = Boolean(raw.sq || raw.hr);
   return {
     id: String(raw.id),
     title: raw.name || '未知曲目',
@@ -179,13 +158,12 @@ function normalizeTrack(raw, sourceId, sourceName, provider, streamProxy = null)
     album: typeof albumObj === 'string' ? albumObj : albumObj?.name || '',
     picId: picId ? String(picId) : '',
     cover: coverRaw ? wrapImg(coverRaw, streamProxy) : '',
-    rawCover: coverRaw ? coverRaw.replace(/^http:\/\//i, 'https://') : '',
-    urlId: String(raw.url_id || raw.id),
-    lyricId: String(raw.lyric_id || raw.id),
+    rawCover: coverRaw,
+    urlId: String(raw.id),
+    lyricId: String(raw.id),
     durationSec: durMs > 0 ? Math.round(durMs / 1000) : 0,
     fee,
     vipOnly: fee === 1,
-    hasSq,
     reason: raw.reason || '',
     sourceId,
     sourceName,
@@ -204,7 +182,7 @@ async function getNeteaseAccountProfile(cookie) {
     return {
       userId: res.profile.userId,
       nickname: res.profile.nickname || '网易云用户',
-      avatarUrl: res.profile.avatarUrl || '',
+      avatarUrl: mediaUrl(res.profile.avatarUrl),
       signature: res.profile.signature || '',
       vipType: Number(res.profile.vipType || res.account?.vipType || 0),
     };
@@ -221,6 +199,7 @@ async function createNeteaseQrLogin() {
   const timer = setTimeout(() => ac.abort(), 9500);
   try {
     const resp = await fetch(`${NETEASE_BASE}/weapi/login/qrcode/unikey`, {
+      redirect:'error',
       method: 'POST',
       headers: {
         'User-Agent': DEFAULT_UA,
@@ -238,7 +217,6 @@ async function createNeteaseQrLogin() {
     }
     const setCookies = typeof resp.headers.getSetCookie === 'function' ? resp.headers.getSetCookie() : [];
     const extra = setCookies.map((c) => c.split(';')[0]).filter(Boolean).join('; ');
-    qrSessionCookies.set(data.unikey, extra ? `${initCookie}; ${extra}` : initCookie);
 
     const qrUrl = `${NETEASE_BASE}/login?codekey=${data.unikey}`;
     const qrDataUrl = await QRCode.toDataURL(qrUrl, {
@@ -246,6 +224,7 @@ async function createNeteaseQrLogin() {
       margin: 2,
       color: { dark: '#0c0d12', light: '#ffffff' },
     });
+    qrSessionCookies.set(data.unikey, extra ? initCookie + '; ' + extra : initCookie);
     return {
       ok: true,
       unikey: data.unikey,
@@ -264,6 +243,7 @@ async function checkNeteaseQrLogin(unikey) {
   try {
     const sessCookie = qrSessionCookies.get(unikey) || 'os=pc; appver=3.1.3.203419; channel=netease';
     const resp = await fetch(`${NETEASE_BASE}/weapi/login/qrcode/client/login`, {
+      redirect:'error',
       method: 'POST',
       headers: {
         'User-Agent': DEFAULT_UA,
@@ -290,7 +270,7 @@ async function checkNeteaseQrLogin(unikey) {
         code,
         status: 'scanned',
         nickname: data?.nickname || '',
-        avatarUrl: data?.avatarUrl || '',
+        avatarUrl: mediaUrl(data?.avatarUrl),
         message: '已扫码，请在手机端点击确认登录',
       };
     }
@@ -337,20 +317,35 @@ async function loginNeteaseWithCookie(rawCookie) {
 
 // ======================== NetEase Account Playlists & Charts ========================
 
-async function fetchNeteaseDailyRecommend(cookie, streamProxy) {
-  if (!cookie) return [];
-  try {
-    const res = await weapiPost('/weapi/v3/discovery/recommend/songs', {}, cookie);
-    const songs = res?.data?.dailySongs || [];
-    const reasons = new Map((res?.data?.recommendReasons || []).map((r) => [String(r.songId), r.reason]));
-    return songs.slice(0, 30).map((s) => {
-      const norm = normalizeTrack(s, 'netease-web', '每日推荐', 'netease', streamProxy);
-      if (!norm.reason && reasons.has(norm.id)) norm.reason = reasons.get(norm.id);
-      return norm;
-    });
-  } catch {
-    return [];
+// A cookie is not proof the recommendation request succeeded. Never substitute a chart here.
+async function fetchNeteaseDailyRecommend(auth, streamProxy) {
+  if (!auth?.cookie) return {status:'guest'};
+  if (!auth.profile?.userId) return {status:'unverified'};
+  const [res, profile] = await Promise.all([
+    weapiPost('/weapi/v3/discovery/recommend/songs', {}, auth.cookie),
+    getNeteaseAccountProfile(auth.cookie),
+  ]);
+  if ([301,401].includes(Number(res?.code))) return {status:'expired'};
+  if (Number(res?.code) !== 200) return {status:'unavailable'};
+  if (!profile || String(profile.userId) !== String(auth.profile.userId)) return {status:'unverified'};
+  if (res.data?.demote === true || res.data?.algReturnDemote === true) return {status:'unavailable'};
+  const songs = res.data?.dailySongs;
+  if (!Array.isArray(songs)) return {status:'unavailable'};
+  if (!songs.length) return {status:'empty'};
+  const reasons = new Map();
+  if (Array.isArray(res.data.recommendReasons)) {
+    for (const r of res.data.recommendReasons) {
+      if (r?.songId && typeof r.reason === 'string') reasons.set(String(r.songId),r.reason);
+    }
   }
+  const items = [];
+  for (const song of songs) {
+    if (!song?.id || typeof song.name !== 'string' || !song.name.trim()) continue;
+    const track = normalizeTrack(song, 'netease-web', '网易云每日推荐', 'netease', streamProxy);
+    if (typeof track.reason !== 'string' || !track.reason) track.reason = reasons.get(track.id) || '';
+    items.push(track);
+  }
+  return items.length ? {status:'ready',items} : {status:'unavailable'};
 }
 
 async function fetchNeteaseUserPlaylists(uid, cookie, streamProxy) {
@@ -427,212 +422,152 @@ async function fetchNeteasePlaylistDetail(idOrUrl, cookie = '', streamProxy = nu
   };
 }
 
-// ======================== Search & Stream Resolve ========================
-
-async function searchMusicSource(source, keyword, streamProxy = null, neteaseAuth = null) {
+// Search, player authorization and lyrics all use the same NetEase song ID.
+async function searchMusicSource(_source, keyword, streamProxy = null, neteaseAuth = null) {
+  const source = DEFAULT_MUSIC_SOURCES[0];
+  const group = {sourceId:source.id, sourceName:source.name, items:[]};
   const kw = String(keyword || '').trim();
-  if (!kw) return { sourceId: source.id, sourceName: source.name, items: [] };
-
+  if (!kw) return group;
   try {
-    if (source.provider === 'netease' || source.provider === 'joox') {
-      const url = `${GD_API}?types=search&source=${source.provider}&name=${encodeURIComponent(kw)}&count=20&pages=1`;
-      const list = await fetchJson(url);
-      if (!Array.isArray(list)) return { sourceId: source.id, sourceName: source.name, items: [] };
-      return {
-        sourceId: source.id,
-        sourceName: source.name,
-        items: list.map((row) => normalizeTrack(row, source.id, source.name, source.provider, streamProxy)),
-      };
+    const headers = { Referer:NETEASE_BASE + '/' };
+    if (neteaseAuth?.cookie) headers.Cookie = buildCookieHeader(neteaseAuth.cookie);
+    const data = await fetchJson(NETEASE_BASE + '/api/cloudsearch/pc?s=' +
+      encodeURIComponent(kw) + '&type=1&limit=20&offset=0', headers);
+    if (Number(data?.code) !== 200) {
+      group.error = [301,401].includes(Number(data?.code)) ? '网易云登录已过期，请重新登录' : '网易云搜索暂不可用，请稍后重试';
+      return group;
     }
-
-    if (source.provider === 'netease-direct') {
-      const headers = { Referer: `${NETEASE_BASE}/` };
-      if (neteaseAuth?.cookie) headers.Cookie = buildCookieHeader(neteaseAuth.cookie);
-      const url = `${NETEASE_BASE}/api/cloudsearch/pc?s=${encodeURIComponent(kw)}&type=1&limit=20&offset=0`;
-      const data = await fetchJson(url, headers);
-      const songs = data?.result?.songs || [];
-      return {
-        sourceId: source.id,
-        sourceName: source.name,
-        items: songs.map((s) => normalizeTrack(s, source.id, source.name, 'netease', streamProxy)),
-      };
-    }
-
-    return { sourceId: source.id, sourceName: source.name, items: [] };
-  } catch (err) {
-    return {
-      sourceId: source.id,
-      sourceName: source.name,
-      items: [],
-      error: err.message,
-    };
-  }
+    group.items = (data.result?.songs || []).filter(s => songId(s) && s.name)
+      .map(s => normalizeTrack(s,source.id,source.name,'netease',streamProxy));
+  } catch { group.error = '无法连接网易云搜索，请检查网络后重试'; }
+  return group;
 }
 
-async function searchMusicAll(sources, keyword, streamProxy = null, neteaseAuth = null) {
-  const enabled = (sources || DEFAULT_MUSIC_SOURCES).filter((s) => s.enabled !== false);
-  return Promise.all(enabled.map((s) => searchMusicSource(s, keyword, streamProxy, neteaseAuth)));
+async function searchMusicAll(_sources, keyword, streamProxy = null, neteaseAuth = null) {
+  // Old backups may still contain enabled third-party sources. They are inert.
+  return [await searchMusicSource(DEFAULT_MUSIC_SOURCES[0], keyword, streamProxy, neteaseAuth)];
 }
 
-async function resolveMusicTrack(track, streamProxy, neteaseAuth = null) {
-  const provider = track.provider === 'joox' ? 'joox' : 'netease';
-  const id = track.urlId || track.id;
+async function loadCover(id, track, cookie) {
+  const existing = coverUrl(track.rawCover || track.cover);
+  if (existing) return existing;
+  const data = await weapiPost('/weapi/v3/song/detail', {c:JSON.stringify([{id:Number(id)}])}, cookie, 3500);
+  const song = data?.songs?.find(s => String(s.id) === id);
+  return mediaUrl(song?.al?.picUrl || song?.album?.picUrl);
+}
 
-  let playUrl = '';
-  let br = 0;
-  let size = 0;
-  let resolvedVia = '';
-
-  // 1. If NetEase account is connected and provider is netease, try authenticated official WEAPI stream first
-  if (provider === 'netease' && neteaseAuth?.cookie) {
-    for (const level of ['lossless', 'exhigh', 'standard']) {
-      try {
-        const res = await weapiPost(
-          '/weapi/song/enhance/player/url/v1',
-          { ids: JSON.stringify([Number(id) || id]), level, encodeType: 'flac' },
-          neteaseAuth.cookie
-        );
-        const item = res?.data?.[0];
-        if (item?.url && /^https?:\/\//i.test(item.url) && !item.freeTrialInfo) {
-          playUrl = item.url;
-          br = Math.round((item.br || 320000) / 1000);
-          size = item.size || 0;
-          resolvedVia = 'netease-account';
-          break;
-        }
-      } catch {
-        // fallback below
-      }
-    }
-  }
-
-  // 2. GD Studio lossless / 320k / 192k / 128k fallback
-  if (!playUrl) {
-    for (const bitrate of ['999', '320', '192', '128']) {
-      try {
-        const j = await fetchJson(
-          `${GD_API}?types=url&source=${provider}&id=${encodeURIComponent(id)}&br=${bitrate}`
-        );
-        if (j?.url && /^https?:\/\//i.test(j.url)) {
-          playUrl = j.url;
-          br = j.br || Number(bitrate);
-          size = j.size || 0;
-          resolvedVia = 'gd-mirror';
-          break;
-        }
-      } catch {
-        // try lower bitrate
-      }
-    }
-  }
-
-  // 3. Cross-provider fallback (e.g. JOOX returns empty url / -1 or primary source rate-limited)
-  if (!playUrl && track.title) {
-    try {
-      const q = [track.title, track.artist && track.artist !== '未知歌手' ? track.artist : '']
-        .filter(Boolean)
-        .join(' ');
-      const candidates = await fetchJson(
-        `${GD_API}?types=search&source=netease&name=${encodeURIComponent(q)}&count=5&pages=1`
-      );
-      const firstId = Array.isArray(candidates) && candidates[0]?.id ? String(candidates[0].url_id || candidates[0].id) : '';
-      if (firstId) {
-        for (const bitrate of ['320', '192', '128']) {
-          const j = await fetchJson(
-            `${GD_API}?types=url&source=netease&id=${encodeURIComponent(firstId)}&br=${bitrate}`
-          );
-          if (j?.url && /^https?:\/\//i.test(j.url)) {
-            playUrl = j.url;
-            br = j.br || Number(bitrate);
-            size = j.size || 0;
-            resolvedVia = 'cross-netease-fallback';
-            break;
-          }
-        }
-      }
-    } catch {
-      // ignore cross fallback error
-    }
-  }
-
-  let cover = track.rawCover || track.cover || '';
-  if (!cover && track.picId) {
-    try {
-      const p = await fetchJson(
-        `${GD_API}?types=pic&source=${provider}&id=${encodeURIComponent(track.picId)}&size=500`
-      );
-      if (p?.url) cover = p.url;
-    } catch {
-      // ignore cover fetch error
-    }
-  }
-
-  let lyric = '';
-  let tlyric = '';
-  if (provider === 'netease') {
-    try {
-      const lr = await fetchJson(`${NETEASE_BASE}/api/song/lyric?id=${encodeURIComponent(track.lyricId || id)}&lv=1&tv=1`, {
-        Referer: `${NETEASE_BASE}/`,
-      });
-      lyric = lr?.lrc?.lyric || '';
-      tlyric = lr?.tlyric?.lyric || '';
-    } catch {
-      // ignore and fallback to GD lyric
-    }
-  }
-  if (!lyric) {
-    try {
-      const l = await fetchJson(
-        `${GD_API}?types=lyric&source=${provider}&id=${encodeURIComponent(track.lyricId || id)}`
-      );
-      lyric = l?.lyric || '';
-      tlyric = l?.tlyric || '';
-    } catch {
-      // ignore lyric fetch error
-    }
-  }
-
-  const proxiedUrl = playUrl && streamProxy ? streamProxy.buildAudioProxyUrl(playUrl, `${NETEASE_BASE}/`) : playUrl;
-  const proxiedCover =
-    cover && !cover.startsWith('http://127.0.0.1') && streamProxy
-      ? streamProxy.buildImageProxyUrl(cover.replace(/^http:\/\//i, 'https://'), `${NETEASE_BASE}/`)
-      : cover;
-
+// Metadata is independent of stream authorization. A paused, restored
+// session can display its own art and lyrics without requesting a URL.
+async function fetchTrackInfo(track, streamProxy, cookie = '') {
+  const id = songId(track);
+  if (!id) return null;
+  const [cover,lyrics] = await Promise.all([
+    loadCover(id,track,cookie).catch(() => ''),
+    fetchJson(NETEASE_BASE+'/api/song/lyric?id='+id+'&lv=1&tv=1',
+      {Referer:NETEASE_BASE+'/'},3500).catch(() => null),
+  ]);
   return {
-    ok: Boolean(playUrl),
-    playUrl: proxiedUrl || playUrl,
-    rawUrl: playUrl,
-    cover: proxiedCover || cover,
-    br,
-    size,
-    lyric,
-    tlyric,
-    resolvedVia,
-    reason: playUrl ? '' : '暂无可用音源直链，可尝试切换 JOOX 或绑定网易云 VIP 账号',
+    cover:wrapImg(cover,streamProxy),
+    lyric:typeof lyrics?.lrc?.lyric === 'string' ? lyrics.lrc.lyric : '',
+    tlyric:typeof lyrics?.tlyric?.lyric === 'string' ? lyrics.tlyric.lyric : '',
+  };
+}
+
+const failure = (code,reason) => ({ok:false,code,reason});
+async function resolveMusicTrack(track, streamProxy, neteaseAuth = null) {
+  const id = songId(track);
+  if (!id) return failure('legacy','这首旧收藏没有可核对的网易云编号，请重新搜歌');
+  const cookie = neteaseAuth?.cookie || '';
+  let item, url;
+  // Request only qualities available to this session. Never retry as a guest on denial.
+  for (const level of cookie ? ['lossless','exhigh','standard'] : ['standard']) {
+    let response;
+    try {
+      response = await weapiPost('/weapi/song/enhance/player/url/v1', {
+        ids:JSON.stringify([Number(id)]), level, encodeType:level === 'lossless' ? 'flac' : 'mp3',
+      }, cookie);
+    } catch (error) {
+      if (error.message === 'HTTP 401') return failure('login','网易云登录已过期，请重新登录');
+      return failure('network','暂时无法连接网易云，请稍后重试');
+    }
+    const status = Number(response?.code);
+    if (status === 301 || status === 401) return failure('login','请重新登录网易云后再播放');
+    if (status !== 200) return failure('unavailable','网易云暂未提供播放，请在官方页面查看');
+    item = response.data?.[0];
+    if (!item) break;
+    if (String(item.id) !== id) return failure('mismatch','网易云返回的歌曲编号不匹配，已停止播放');
+    if (item.freeTrialInfo || item.freeTrialInfoV2 || item.trial === true) {
+      return failure('preview','网易云仅提供试听，请在官方页面查看完整播放权限');
+    }
+    if ([301,401].includes(Number(item.code))) return failure('login','请重新登录网易云后再播放');
+    if ([403,404,451].includes(Number(item.code))) break;
+    if (!item.url) continue;
+    if (Number(item.code) !== 200) break;
+    url = mediaUrl(item.url);
+    if (!url) return failure('address','网易云播放地址无法核实，已停止播放');
+    break;
+  }
+  if (!url) {
+    if (!cookie) return failure('login','网易云暂未提供完整播放，请登录后重试');
+    if (track.vipOnly || track.fee === 1) return failure('membership','当前账号未获完整播放权限，请在网易云查看会员权益');
+    return failure('rights','网易云暂未开放播放，请查看账号权限或歌曲版权状态');
+  }
+
+  const info = await fetchTrackInfo(track,streamProxy,cookie);
+  return {
+    ok:true,
+    playUrl:streamProxy ? streamProxy.buildAudioProxyUrl(url,NETEASE_BASE+'/') : url,
+    ...info,
+    br:Number(item.br)>0 ? Math.round(Number(item.br)/1000) : 0,
+    format:['mp3','flac','aac','m4a','wav'].includes(item.type) ? item.type.toUpperCase() : '',
+    level:typeof item.level === 'string' ? item.level : '',
+    size:Number(item.size)||0,
+    resolvedVia:cookie ? 'netease-account' : 'netease-public',
+    reason:'',
   };
 }
 
 // ======================== NetEase Official Discover ========================
 
-const musicDiscoverCache = new Map();
+// Only one signed-in account owns this process. Never reuse another session's result.
+let discovery;
+function resetMusicDiscover() {
+  discovery = undefined;
+}
 
-async function fetchMusicDiscover(streamProxy, neteaseAuth = null, force = false) {
-  const cacheKey = String(neteaseAuth?.profile?.userId || 'anon');
-  const cached = musicDiscoverCache.get(cacheKey);
-  if (!force && cached && Date.now() - cached.at < 10 * 60 * 1000) {
-    return cached.data;
+function fetchMusicDiscover(streamProxy, auth = null, force = false) {
+  const now = Date.now();
+  const key = auth?.cookie
+    ? crypto.createHash('sha256').update(JSON.stringify([auth.profile?.userId,auth.cookie])).digest('hex')
+    : 'guest';
+  const day = Math.floor((now + 8*3600000) / 86400000);
+  if (!force && discovery?.key === key && discovery.day === day && now-discovery.at < 600000) {
+    return discovery.result;
   }
+  const entry = {key,day,at:now};
+  discovery = entry;
+  entry.result = loadMusicDiscover(streamProxy,auth).then(data => {
+    // A failed personal request must be retried, even if public charts loaded successfully.
+    if (discovery === entry && data.dailyStatus !== 'ready' &&
+        !(data.dailyStatus === 'guest' && data.sections.length)) resetMusicDiscover();
+    return data;
+  }, error => {
+    if (discovery === entry) resetMusicDiscover();
+    throw error;
+  });
+  return entry.result;
+}
 
+async function loadMusicDiscover(streamProxy, neteaseAuth) {
   const cookie = neteaseAuth?.cookie || '';
   const headers = { Referer: `${NETEASE_BASE}/` };
-  if (cookie) headers.Cookie = buildCookieHeader(cookie);
-
-  const [toplistRes, acgPlaylistRes, acgListRes, jpListRes, dailyRes] = await Promise.allSettled([
+  const [toplistRes, acgPlaylistRes, acgListRes, jpListRes, dailyRes, hotRes] = await Promise.allSettled([
     fetchJson(`${NETEASE_BASE}/api/toplist/detail`, headers),
-    weapiPost('/weapi/v6/playlist/detail', { id: '71385702', n: 24, s: 0 }, cookie),
+    weapiPost('/weapi/v6/playlist/detail', { id: '71385702', n: 24, s: 0 }),
     fetchJson(`${NETEASE_BASE}/api/playlist/list?cat=ACG&order=hot&limit=8`, headers),
     fetchJson(`${NETEASE_BASE}/api/playlist/list?cat=${encodeURIComponent('日语')}&order=hot&limit=6`, headers),
-    cookie ? fetchNeteaseDailyRecommend(cookie, streamProxy) : Promise.resolve([]),
+    fetchNeteaseDailyRecommend(neteaseAuth, streamProxy),
+    cookie ? null : weapiPost('/weapi/v6/playlist/detail', {id:'3778678',n:20,s:0}),
   ]);
 
   const allToplists = toplistRes.status === 'fulfilled' ? toplistRes.value?.list || [] : [];
@@ -679,41 +614,24 @@ async function fetchMusicDiscover(streamProxy, neteaseAuth = null, force = false
     acgPlaylistRes.status === 'fulfilled' ? acgPlaylistRes.value?.playlist?.tracks || [] : []
   ).map((t) => normalizeTrack(t, 'netease-web', '云音乐 ACG 榜', 'netease', streamProxy));
 
-  let dailyTracks = dailyRes.status === 'fulfilled' ? dailyRes.value : [];
-  if (dailyTracks.length === 0) {
-    // Guest fallback: NetEase Hot Chart top tracks with full album covers
-    try {
-      const hotRes = await weapiPost('/weapi/v6/playlist/detail', { id: '3778678', n: 20, s: 0 }, cookie);
-      dailyTracks = (hotRes?.playlist?.tracks || []).map((t) =>
-        normalizeTrack(t, 'netease-web', '网易云热歌榜', 'netease', streamProxy)
-      );
-    } catch {
-      dailyTracks = acgTracks;
-    }
-  }
-
+  const daily = dailyRes.status === 'fulfilled' ? dailyRes.value : {status:'unavailable'};
   const sections = [];
-  if (cookie && dailyTracks.length > 0) {
-    sections.push({ key: 'daily', title: '今日私人每日推荐', subtitle: '基于你的网易云听歌偏好定制', items: dailyTracks.slice(0, 16) });
+  if (daily.status === 'ready') {
+    sections.push({ key:'daily', title:'网易云每日推荐', subtitle:'来自当前登录账号的今日歌单', items:daily.items });
   }
   if (acgTracks.length > 0) {
     sections.push({ key: 'acg', title: '云音乐 ACG 热门榜', subtitle: '动漫 OP / ED / 原声实时榜', items: acgTracks.slice(0, 16) });
   }
-  if (!cookie && dailyTracks.length > 0) {
-    sections.push({ key: 'hot', title: '网易云全网热歌榜', subtitle: '实时热播单曲', items: dailyTracks.slice(0, 16) });
+  const hot = hotRes.status === 'fulfilled' ? hotRes.value?.playlist?.tracks : null;
+  if (!cookie && Array.isArray(hot) && hot.length) {
+    sections.push({ key:'hot', title:'网易云热歌榜', subtitle:'公开榜单',
+      items:hot.slice(0,16).map(t => normalizeTrack(t,'netease-web','网易云热歌榜','netease',streamProxy)) });
   }
-
-  const result = {
-    account: neteaseAuth?.profile ? { ...neteaseAuth.profile, loggedIn: true } : { loggedIn: false },
-    charts,
-    playlists: playlists.slice(0, 12),
-    sections,
+  return {
+    dailyStatus: daily.status,
+    account: cookie && neteaseAuth.profile?.userId ? { ...neteaseAuth.profile, loggedIn:true } : { loggedIn:false },
+    charts, playlists:playlists.slice(0,12), sections,
   };
-
-  if (charts.length > 0 || sections.length > 0) {
-    musicDiscoverCache.set(cacheKey, { at: Date.now(), data: result });
-  }
-  return result;
 }
 
 module.exports = {
@@ -721,7 +639,10 @@ module.exports = {
   searchMusicAll,
   searchMusicSource,
   resolveMusicTrack,
+  fetchTrackInfo,
   fetchMusicDiscover,
+  resetMusicDiscover,
+  cancelNeteaseQr: key => qrSessionCookies.delete(key),
   createNeteaseQrLogin,
   checkNeteaseQrLogin,
   loginNeteaseWithCookie,

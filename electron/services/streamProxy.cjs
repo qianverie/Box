@@ -1,4 +1,5 @@
 const http = require('http');
+const {mediaUrl,fetchMedia} = require('./neteaseMedia.cjs');
 const { Readable } = require('stream');
 const { recordBlocked } = require('./adBlocker.cjs');
 
@@ -46,6 +47,8 @@ class StreamProxyServer {
     this.inFlightImages = new Map();
     this.negativeImageCache = new Map();
     this.maxImageCacheEntries = 600;
+    this.maxImageCacheBytes = 64 * 1024 * 1024;
+    this.imageCacheBytes = 0;
   }
 
   async start() {
@@ -77,7 +80,35 @@ class StreamProxyServer {
     return this.port;
   }
 
+  _cacheImage(key, buf, contentType) {
+    if (buf.length > Math.min(6 * 1024 * 1024, this.maxImageCacheBytes)) return;
+    // Hits move their entry to the end of the map. Evict the least recently read images first.
+    const old = this.imageCache.get(key);
+    if (old) {
+      this.imageCache.delete(key);
+      this.imageCacheBytes -= old.buf.length;
+    }
+    while (this.imageCache.size && (this.imageCache.size >= this.maxImageCacheEntries ||
+           this.imageCacheBytes + buf.length > this.maxImageCacheBytes)) {
+      const first = this.imageCache.keys().next().value;
+      this.imageCacheBytes -= this.imageCache.get(first).buf.length;
+      this.imageCache.delete(first);
+    }
+    this.imageCache.set(key, {buf, contentType});
+    this.imageCacheBytes += buf.length;
+  }
+
+  _cacheFailure(key, failure) {
+    this.negativeImageCache.delete(key);
+    if (this.negativeImageCache.size >= this.maxImageCacheEntries)
+      this.negativeImageCache.delete(this.negativeImageCache.keys().next().value);
+    this.negativeImageCache.set(key, failure);
+  }
+
   stop() {
+    this.imageCache.clear();
+    this.negativeImageCache.clear();
+    this.imageCacheBytes = 0;
     if (this.server) {
       this.server.close();
       this.server = null;
@@ -107,6 +138,7 @@ class StreamProxyServer {
   }
 
   buildAudioProxyUrl(targetUrl, referer = '', ua = '') {
+    targetUrl = mediaUrl(targetUrl);
     if (!this.port || !targetUrl) return targetUrl;
     const params = new URLSearchParams();
     params.set('url', targetUrl);
@@ -172,12 +204,13 @@ class StreamProxyServer {
         const timer = setTimeout(() => controller.abort(new Error('Image fetch timeout')), IMAGE_FETCH_TIMEOUT_MS);
 
         try {
-          let upstream = await fetch(target, {
+          const official = referer === 'https://music.163.com/' || mediaUrl(target);
+          let upstream = await (official ? fetchMedia : fetch)(target, {
             headers,
             redirect: 'follow',
             signal: controller.signal,
           });
-          if ((upstream.status === 403 || upstream.status === 401) && headers.Referer) {
+          if (!official && (upstream.status === 403 || upstream.status === 401) && headers.Referer) {
             upstream = await fetch(target, {
               headers: {
                 'User-Agent': ua,
@@ -190,7 +223,7 @@ class StreamProxyServer {
 
           if (!upstream.ok) {
             const errResult = { ok: false, status: upstream.status, message: `Image HTTP ${upstream.status}` };
-            this.negativeImageCache.set(cacheKey, { status: errResult.status, message: errResult.message, at: Date.now() });
+            this._cacheFailure(cacheKey, { status: errResult.status, message: errResult.message, at: Date.now() });
             return errResult;
           }
 
@@ -201,24 +234,18 @@ class StreamProxyServer {
 
           if (buf.length === 0 || contentType === 'text/html') {
             const errResult = { ok: false, status: 502, message: 'Invalid image payload' };
-            this.negativeImageCache.set(cacheKey, { status: 502, message: errResult.message, at: Date.now() });
+            this._cacheFailure(cacheKey, { status: 502, message: errResult.message, at: Date.now() });
             return errResult;
           }
 
-          if (buf.length <= 6 * 1024 * 1024) {
-            if (this.imageCache.size >= this.maxImageCacheEntries) {
-              const oldestKey = this.imageCache.keys().next().value;
-              this.imageCache.delete(oldestKey);
-            }
-            this.imageCache.set(cacheKey, { buf, contentType });
-          }
+          this._cacheImage(cacheKey, buf, contentType);
 
           return { ok: true, buf, contentType };
         } catch (err) {
           const isAbort = err?.name === 'AbortError' || String(err?.message || '').includes('timeout');
           const status = isAbort ? 504 : 502;
           const message = isAbort ? 'Image timeout' : `Image error: ${err?.message || 'fetch failed'}`;
-          this.negativeImageCache.set(cacheKey, { status, message, at: Date.now() });
+          this._cacheFailure(cacheKey, { status, message, at: Date.now() });
           return { ok: false, status, message };
         } finally {
           clearTimeout(timer);
@@ -299,7 +326,8 @@ class StreamProxyServer {
     const controller = new AbortController();
     req.on('close', () => controller.abort());
 
-    const upstream = await fetch(target, {
+    const music = reqUrl.pathname === '/proxy-audio';
+    const upstream = await (music ? fetchMedia : fetch)(target, {
       method: req.method === 'HEAD' ? 'HEAD' : 'GET',
       headers,
       redirect: 'follow',
@@ -313,6 +341,12 @@ class StreamProxyServer {
       contentType.toLowerCase().includes('mpegurl') ||
       contentType.toLowerCase().includes('m3u8');
 
+    if (music && isM3u8) {
+      await upstream.body?.cancel();
+      res.writeHead(415);
+      res.end('Expected NetEase audio');
+      return;
+    }
     if (isM3u8 && req.method !== 'HEAD') {
       const playlistText = await upstream.text();
       const cleaned = this.shouldFilterM3u8Ads()

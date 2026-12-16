@@ -1,3 +1,4 @@
+import RuleUpdates from './RuleUpdates.jsx';
 import React, { useState } from 'react';
 import {
   Activity,
@@ -17,6 +18,8 @@ import {
 export default function SourcesView({
   sources,
   settings,
+  onRulesChanged,
+  onUpdateSettings,
   onSaveSources,
   onUpdateBaseUrl,
   onResetDefaults,
@@ -26,6 +29,7 @@ export default function SourcesView({
   const [probeMap, setProbeMap] = useState({});
   const [editingId, setEditingId] = useState(null);
   const [domainDraft, setDomainDraft] = useState('');
+  const [domainError, setDomainError] = useState('');
 
   const [importOpen, setImportOpen] = useState(false);
   const [jsonInput, setJsonInput] = useState('');
@@ -79,10 +83,15 @@ export default function SourcesView({
   };
 
   const handleSaveDomain = async (srcId) => {
-    if (!domainDraft.trim().startsWith('http')) return;
-    await onUpdateBaseUrl(srcId, domainDraft.trim());
-    setEditingId(null);
-    setDomainDraft('');
+    try {
+      await onUpdateBaseUrl(srcId, domainDraft.trim());
+      setEditingId(null);
+      setDomainDraft('');
+      setDomainError('');
+      setProbeMap(prev => ({ ...prev, [srcId]: undefined }));
+    } catch {
+      setDomainError('无法保存，请检查域名格式和写入权限');
+    }
   };
 
   const handleImportJson = () => {
@@ -140,14 +149,10 @@ export default function SourcesView({
     <div className="max-w-7xl mx-auto px-6 sm:px-10 py-8 space-y-6 pb-16">
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div>
-          <p className="text-[11px] text-zinc-500 uppercase tracking-widest mb-1">Source Studio</p>
           <h1 className="text-2xl font-bold text-white flex items-center gap-2.5 tracking-tight">
             <Globe className="w-5 h-5 text-zinc-300" />
             片源工坊与域名热管理
           </h1>
-          <p className="text-xs text-zinc-400 mt-1.5">
-            打驴、路漫漫等站点若更换新域名，可直接点「改域名」热替换；完全兼容 Kazumi JSON 规则格式。
-          </p>
         </div>
 
         <div className="flex flex-wrap gap-2">
@@ -190,6 +195,17 @@ export default function SourcesView({
           </button>
         </div>
       </div>
+
+      <RuleUpdates
+        sources={sources}
+        autoCheck={settings?.checkVideoRules === true}
+        onAutoCheck={enabled => onUpdateSettings({ checkVideoRules: enabled })}
+        onChanged={next => {
+          setProbeMap({});
+          setEditingId(null);
+          onRulesChanged(next);
+        }}
+      />
 
       {/* KazumiRules Online Browser */}
       {repoOpen && (
@@ -302,6 +318,7 @@ export default function SourcesView({
                   <div className="min-w-0 space-y-1">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-sm font-bold text-white">{src.title || src.name}</span>
+                      {src.version && <span className="text-xs text-zinc-500">v{src.version}</span>}
                       {src.tag && (
                         <span className="px-2 py-0.5 rounded-md bg-white/[0.06] border border-white/[0.08] text-[10px] text-zinc-300">
                           {src.tag}
@@ -311,9 +328,6 @@ export default function SourcesView({
                         {src.searchMode === 'api' ? 'API' : 'XPath'}
                       </span>
                     </div>
-                    {src.description && (
-                      <p className="text-xs text-zinc-400 leading-relaxed">{src.description}</p>
-                    )}
                   </div>
 
                   {/* Toggle Switch */}
@@ -332,6 +346,7 @@ export default function SourcesView({
                   </button>
                 </div>
 
+                {isEditing && domainError && <p className="text-xs text-amber-300">{domainError}</p>}
                 {/* Base URL / Hot Replace */}
                 {isEditing ? (
                   <div className="flex items-center gap-2">
@@ -360,6 +375,7 @@ export default function SourcesView({
                     <span className="text-zinc-400 truncate font-mono">{src.baseURL}</span>
                     <button
                       onClick={() => {
+                        setDomainError('');
                         setEditingId(src.id);
                         setDomainDraft(src.baseURL || '');
                       }}

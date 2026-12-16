@@ -58,6 +58,7 @@ export default function AnimeCard({
 
   return (
     <div
+      data-poster={variant}
       onClick={onClick}
       className="group cursor-pointer space-y-2 select-none"
     >

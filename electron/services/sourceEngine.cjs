@@ -82,21 +82,42 @@ function getEffectiveSource(source) {
 }
 
 function updateSourceBaseUrl(source, newBaseUrl) {
-  let oldOrigin = source._originalBaseOrigin || '';
-  if (!oldOrigin && source.baseURL) {
-    try {
-      oldOrigin = new URL(source.baseURL).origin;
-    } catch {
-      oldOrigin = '';
+  const url = new URL(newBaseUrl.trim());
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+    throw new Error('请输入有效的 HTTP 或 HTTPS 域名');
+  }
+  const oldOrigin = new URL(source.baseURL).origin;
+  const previous = source._previousDetailUrls || [];
+  const updated = getEffectiveSource({
+    ...source,
+    _previousDetailUrls: [...previous, { origin: oldOrigin, template: source.searchApiConfig?.sourceTemplate || '' }].slice(-16),
+    _originalBaseOrigin: oldOrigin,
+    baseURL: url.href.replace(/\/+$/, ''),
+  });
+  updated._originalBaseOrigin = source._originalBaseOrigin || oldOrigin;
+  return updated;
+}
+
+// Migrate at request time so saved favorites and history retain their original keys.
+function resolveDetailTarget(source, target) {
+  if (!/^https?:\/\//i.test(target)) return target;
+  const previous = source._previousDetailUrls || [];
+  const nextTemplate = source.searchApiConfig?.sourceTemplate;
+  if (nextTemplate?.includes('@source')) {
+    for (const { template } of previous) {
+      if (!template?.includes('@source')) continue;
+      const [prefix, suffix] = template.split('@source');
+      if (target.startsWith(prefix) && target.endsWith(suffix)) {
+        const id = target.slice(prefix.length, target.length - suffix.length);
+        if (/^[a-zA-Z0-9_-]+$/.test(id)) return nextTemplate.replace('@source', id);
+      }
     }
   }
-  const normalized = newBaseUrl.trim().replace(/\/+$/, '');
-  const updated = {
-    ...source,
-    _originalBaseOrigin: oldOrigin || undefined,
-    baseURL: normalized,
-  };
-  return getEffectiveSource(updated);
+  const url = new URL(target);
+  if (url.origin === source._originalBaseOrigin || previous.some(p => p.origin === url.origin)) {
+    return new URL(source.baseURL).origin + url.pathname + url.search + url.hash;
+  }
+  return target;
 }
 
 function evalJsonPath(data, pathExpr) {
@@ -252,10 +273,13 @@ async function httpRequest(url, { method = 'GET', headers = {}, query = {}, time
   };
   if (referer && !reqHeaders.Referer) reqHeaders.Referer = referer;
 
+  const deadline = Date.now() + timeoutMs;
   let lastErr = null;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error('请求超时');
+    const timer = setTimeout(() => controller.abort(), remaining);
     try {
       const resp = await performFetch(target.toString(), {
         method,
@@ -263,7 +287,8 @@ async function httpRequest(url, { method = 'GET', headers = {}, query = {}, time
         redirect: 'follow',
         signal: controller.signal,
       });
-      if ((resp.status === 429 || resp.status >= 502) && attempt === 0) {
+      if (resp.status >= 502 && attempt === 0) {
+        await resp.body?.cancel().catch(() => {});
         await new Promise((r) => setTimeout(r, 400));
         continue;
       }
@@ -291,7 +316,7 @@ function replacePlaceholders(template, vars) {
   return out;
 }
 
-async function searchSource(rawSource, keyword) {
+async function searchSource(rawSource, keyword, timeoutMs = 12000) {
   const source = getEffectiveSource(rawSource);
   const start = Date.now();
   try {
@@ -303,6 +328,7 @@ async function searchSource(rawSource, keyword) {
       }
       const reqUrl = replacePlaceholders(cfg.request.url, { keyword });
       const res = await httpRequest(reqUrl, {
+        timeoutMs,
         method: cfg.request.method || 'GET',
         headers: cfg.request.headers || {},
         query,
@@ -373,6 +399,7 @@ async function searchSource(rawSource, keyword) {
 
     const searchUrl = replacePlaceholders(source.searchURL, { keyword: encodeURIComponent(keyword) });
     const res = await httpRequest(searchUrl, {
+      timeoutMs,
       userAgent: source.userAgent,
       referer: source.referer || source.baseURL,
     });
@@ -389,6 +416,7 @@ async function searchSource(rawSource, keyword) {
       };
     }
 
+    if (!res.ok) throw new Error('搜索返回 HTTP ' + res.status);
     const dom = new JSDOM(res.text, { url: res.url || searchUrl });
     const doc = dom.window.document;
     const listNodes = evalXPathNodes(doc, source.searchList, doc);
@@ -433,9 +461,9 @@ async function searchSource(rawSource, keyword) {
   }
 }
 
-async function fetchSourceDetails(rawSource, animeItem) {
+async function fetchSourceDetails(rawSource, animeItem, timeoutMs = 12000) {
   const source = getEffectiveSource(rawSource);
-  const target = animeItem.detailUrl;
+  const target = resolveDetailTarget(source, animeItem.detailUrl);
 
   if (source.chapterMode === 'api' && source.chapterApiConfig?.request?.url) {
     const cfg = source.chapterApiConfig;
@@ -445,6 +473,7 @@ async function fetchSourceDetails(rawSource, animeItem) {
       query[k] = replacePlaceholders(v, { source: target });
     }
     const res = await httpRequest(reqUrl, {
+      timeoutMs,
       method: cfg.request.method || 'GET',
       headers: cfg.request.headers || {},
       query,
@@ -582,6 +611,7 @@ async function fetchSourceDetails(rawSource, animeItem) {
 
   // XPath detail parsing
   const res = await httpRequest(target, {
+    timeoutMs,
     userAgent: source.userAgent,
     referer: source.referer || source.baseURL,
   });
@@ -598,6 +628,7 @@ async function fetchSourceDetails(rawSource, animeItem) {
     };
   }
 
+  if (!res.ok) throw new Error('详情返回 HTTP ' + res.status);
   const dom = new JSDOM(res.text, { url: res.url || target });
   const doc = dom.window.document;
   const roadNodes = evalXPathNodes(doc, source.chapterRoads, doc);
@@ -652,13 +683,27 @@ async function probeSourceConnectivity(rawSource) {
   const source = getEffectiveSource(rawSource);
   const start = Date.now();
   try {
-    const res = await httpRequest(source.baseURL, {
+    const probeUrl = replacePlaceholders(source.searchApiConfig?.request?.url || source.baseURL, { keyword: encodeURIComponent('动画') });
+    const res = await httpRequest(probeUrl, {
+      query: Object.fromEntries(Object.entries(source.searchApiConfig?.request?.query || {}).map(([k,v]) => [k, replacePlaceholders(v, { keyword: '动画' })])),
+      headers: source.searchApiConfig?.request?.headers || {},
       timeoutMs: 8000,
       userAgent: source.userAgent,
     });
     const challenge = detectChallengePage(res.text);
     if (challenge) {
       return { ok: false, status: res.status, latencyMs: Date.now() - start, message: '触发站点验证（需浏览器访问）' };
+    }
+    if (res.ok && source.searchMode === 'api') {
+      try {
+        const data = JSON.parse(res.text);
+        const path = source.searchApiConfig?.listPath?.replace(/\[\*\]$/, '');
+        if (path && !evalJsonPath(data, path).some(list => Array.isArray(list))) {
+          return { ok: false, status: res.status, latencyMs: Date.now() - start, message: '搜索列表结构已变化，请检查规则' };
+        }
+      } catch {
+        return { ok: false, status: res.status, latencyMs: Date.now() - start, message: '接口未返回 JSON，请检查规则' };
+      }
     }
     return {
       ok: res.ok,
@@ -703,6 +748,7 @@ async function fetchKazumiRule(ruleName) {
 
 module.exports = {
   getEffectiveSource,
+  resolveDetailTarget,
   updateSourceBaseUrl,
   searchSource,
   fetchSourceDetails,

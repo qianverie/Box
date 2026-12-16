@@ -27,16 +27,14 @@ export default function DownloadsView({
   onCancel,
   onRemove,
   onShowInFolder,
-  onChooseDir,
 }) {
   return (
     <div className="max-w-6xl mx-auto px-6 sm:px-10 py-8 space-y-6 pb-16">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <p className="text-[11px] text-zinc-500 uppercase tracking-widest mb-1">Offline Cache</p>
           <h1 className="text-2xl font-bold text-white flex items-center gap-2.5 tracking-tight">
             <Download className="w-5 h-5 text-zinc-300" />
-            离线缓存下载中心
+            离线缓存
           </h1>
           <p className="text-xs text-zinc-400 mt-1.5 font-mono truncate max-w-2xl">
             缓存目录：{downloadDir || '默认下载目录'}
@@ -44,12 +42,6 @@ export default function DownloadsView({
         </div>
 
         <div className="flex items-center gap-2">
-          <button
-            onClick={onChooseDir}
-            className="h-9 px-3.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-medium text-zinc-200 cursor-pointer transition-colors"
-          >
-            更改保存目录
-          </button>
           <button
             onClick={() => onShowInFolder('')}
             className="h-9 px-4 rounded-xl bg-white text-black hover:bg-zinc-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
@@ -63,9 +55,6 @@ export default function DownloadsView({
       {downloads.length === 0 ? (
         <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-14 text-center space-y-2">
           <p className="text-sm text-zinc-300 font-medium">暂无离线缓存任务</p>
-          <p className="text-xs text-zinc-500">
-            进入任意作品播放页点击「缓存本集」，会自动剥离贴片广告并合并保存为本地 MP4/TS 文件。
-          </p>
         </div>
       ) : (
         <div className="space-y-3">

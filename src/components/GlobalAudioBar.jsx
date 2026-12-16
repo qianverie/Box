@@ -1,4 +1,6 @@
+import { restoreControls, saveControls, saveSession, resumeSecond } from '../modules/music/playbackMemory.mjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Play,
   Pause,
@@ -11,29 +13,13 @@ import {
   Shuffle,
   Clock,
   ChevronDown,
-  ChevronUp,
   Disc3,
   ListMusic,
   X,
 } from 'lucide-react';
 
-export function parseLrc(raw = '') {
-  const lines = [];
-  for (const row of String(raw || '').split(/\r?\n/)) {
-    const matches = [...row.matchAll(/\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]/g)];
-    if (!matches.length) continue;
-    const text = row.replace(/\[[^\]]+\]/g, '').trim();
-    if (!text) continue;
-    for (const m of matches) {
-      const min = Number(m[1]);
-      const sec = Number(m[2]);
-      const msRaw = m[3] || '0';
-      const ms = msRaw.length === 3 ? Number(msRaw) / 1000 : Number(msRaw) / 100;
-      lines.push({ time: min * 60 + sec + ms, text });
-    }
-  }
-  return lines.sort((a, b) => a.time - b.time);
-}
+import CompactPlayer from '../modules/music/CompactPlayer';
+import { parseLrc, lyricIndex } from '../modules/music/lyrics.mjs';
 
 function formatSec(sec) {
   if (!sec || !Number.isFinite(sec)) return '00:00';
@@ -46,21 +32,23 @@ export default function GlobalAudioBar({
   queue,
   currentIndex,
   resolvedTrack,
-  isMusicDomain = true,
-  onSelectIndex,
+  isMusicDomain = true, transport, hideControls = false, audioDock,
+  onSelectIndex, onResume, onPlaybackFailure,
   onPrev,
   onNext,
   onOpenFullMusic,
   externalPauseSignal,
-  onProgressTick,
+  onProgressTick, onPlayingChange,
 }) {
   const audioRef = useRef(null);
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
-  const [volume, setVolume] = useState(0.85);
-  const [muted, setMuted] = useState(false);
-  const [loopMode, setLoopMode] = useState('list'); // list | one | shuffle
+  const [controls] = useState(restoreControls);
+  const [volume, setVolume] = useState(controls.volume);
+  const [muted, setMuted] = useState(controls.muted);
+  const [loopMode, setLoopMode] = useState(controls.mode);
+  useEffect(() => saveControls(loopMode,volume,muted), [loopMode,volume,muted]);
   const [collapsed, setCollapsed] = useState(false);
   const [queueOpen, setQueueOpen] = useState(false);
   const [sleepMin, setSleepMin] = useState(0);
@@ -68,55 +56,140 @@ export default function GlobalAudioBar({
   const [floatPos, setFloatPos] = useState(null); // { x, y } when dragged
   const dragRef = useRef(null);
 
-  const useFloatingMode = !isMusicDomain || collapsed;
+  useEffect(() => onPlayingChange?.(playing), [playing, onPlayingChange]);
+  const useFloatingMode = isMusicDomain && collapsed;
 
   useEffect(() => {
     setQueueOpen(false);
-  }, [isMusicDomain]);
+  }, [isMusicDomain, hideControls, audioDock]);
 
   useEffect(() => {
-    const onMove = (e) => {
-      if (!dragRef.current) return;
-      const { startX, startY, origX, origY, width, height } = dragRef.current;
-      const nextX = Math.max(12, Math.min(window.innerWidth - width - 12, origX + (e.clientX - startX)));
-      const nextY = Math.max(48, Math.min(window.innerHeight - height - 12, origY + (e.clientY - startY)));
-      setFloatPos({ x: nextX, y: nextY });
+    if (!queueOpen || !audioDock || hideControls) return;
+    const outside = event => { if (!audioDock.contains(event.target)) setQueueOpen(false); };
+    const escape = event => {
+      if (event.key !== 'Escape') return;
+      setQueueOpen(false);
+      audioDock.querySelector('[aria-label="播放队列"]')?.focus();
     };
-    const onUp = () => {
-      dragRef.current = null;
-    };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('focusin', outside);
+    document.addEventListener('keydown', escape);
     return () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('focusin', outside);
+      document.removeEventListener('keydown', escape);
     };
-  }, []);
+  }, [audioDock, queueOpen, hideControls]);
+
+  // The floating player moves independently of playback. Only persist its position on drop.
+  const beginDrag = e => {
+    if (dragRef.current || !e.isPrimary || e.button !== 0 || e.target.closest('button, input')) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    // A detached window can take focus before Chromium acknowledges capture.
+    const events = new AbortController();
+    const options = { signal:events.signal, capture:true };
+    window.addEventListener('pointermove', moveDrag, options);
+    window.addEventListener('pointerup', endDrag, options);
+    window.addEventListener('pointercancel', endDrag, options);
+    window.addEventListener('blur', () => endDrag({ pointerId:e.pointerId }), options);
+    const node = e.currentTarget.parentElement;
+    const { left, top, width, height } = node.getBoundingClientRect();
+    dragRef.current = {
+      node, events, pointer: e.pointerId, left, top, width, height,
+      dx: e.clientX - left, dy: e.clientY - top,
+    };
+  };
+  const moveDrag = e => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointer !== e.pointerId) return;
+    drag.x = Math.max(12, Math.min(window.innerWidth - drag.width - 12, e.clientX - drag.dx));
+    drag.y = Math.max(48, Math.min(window.innerHeight - drag.height - 12, e.clientY - drag.dy));
+    if (drag.frame != null) return;
+    drag.frame = requestAnimationFrame(() => {
+      drag.frame = null;
+      drag.node.style.translate = `${drag.x - drag.left}px ${drag.y - drag.top}px`;
+    });
+  };
+  const endDrag = e => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointer !== e.pointerId) return;
+    if (drag.frame != null) cancelAnimationFrame(drag.frame);
+    drag.events.abort();
+    drag.node.style.translate = '';
+    if (drag.x != null) setFloatPos({ x: drag.x, y: drag.y });
+    dragRef.current = null;
+  };
+  useEffect(() => () => {
+    const drag = dragRef.current;
+    drag?.events.abort();
+    if (drag?.frame != null) cancelAnimationFrame(drag.frame);
+    dragRef.current = null;
+  }, [useFloatingMode, hideControls, !!queue[currentIndex]]);
 
   const track = queue[currentIndex] || null;
   const playUrl = resolvedTrack?.playUrl || '';
 
+  const dormant = resolvedTrack?.awaitingPlay;
+  const resumeAt = resolvedTrack?.resumeAt || 0;
+  const subtitle = dormant ? (resumeAt ? '继续播放 · ' + formatSec(resumeAt) : '')
+    : resolvedTrack?.ok === false ? (resolvedTrack.reason || '播放失败，按播放重试') : '';
+  const lastWrite = useRef(0);
+  const previousQueue = useRef(queue);
+  const persist = () => {
+    const audio = audioRef.current;
+    if (!playUrl || !audio?.readyState || audio.getAttribute('src') !== playUrl) return;
+    lastWrite.current = Date.now();
+    saveSession(queue,currentIndex,audio.currentTime);
+  };
+
+  useEffect(() => {
+    if (previousQueue.current !== queue && dormant) saveSession(queue,currentIndex,resumeAt);
+    previousQueue.current = queue;
+    if (!playUrl) return;
+    persist();
+    window.addEventListener('pagehide',persist);
+    return () => window.removeEventListener('pagehide',persist);
+  }, [playUrl,queue,currentIndex,dormant,resumeAt]);
+
   const lyrics = useMemo(() => parseLrc(resolvedTrack?.lyric || ''), [resolvedTrack?.lyric]);
-  const activeLyricText = useMemo(() => {
-    if (!lyrics.length) return '';
-    let cur = '';
-    for (const line of lyrics) {
-      if (currentTime >= line.time - 0.15) cur = line.text;
-      else break;
-    }
-    return cur;
-  }, [lyrics, currentTime]);
+  const line = lyricIndex(lyrics,currentTime);
+  const activeLyricText = lyrics[line]?.text || '';
+  // The controls own the continuous playhead. Other views only need a timestamp when the line changes.
+  const notifyLine = useRef(onProgressTick);
+  notifyLine.current = onProgressTick;
+  useEffect(() => {
+    notifyLine.current?.(audioRef.current?.currentTime || 0);
+  }, [line, lyrics]);
 
   useEffect(() => {
     const audio = audioRef.current;
-    if (!audio || !playUrl) return;
+    if (!audio) return;
+    if (!playUrl) {
+      audio.pause();
+      audio.removeAttribute('src');
+      audio.load();
+      setCurrentTime(0);
+      setDuration(0);
+      setPlaying(false);
+      return;
+    }
+    audio.volume = volume;
+    audio.muted = muted;
+    const start = () => {
+      if (document.documentElement.hasAttribute('data-boss-hidden')) return;
+      audio.play().catch(() => setPlaying(false));
+    };
+    const ready = () => {
+      const seek = resumeSecond(resumeAt, audio.duration);
+      if (seek) audio.currentTime = seek;
+      if (resumeAt) start();
+    };
+    audio.addEventListener('loadedmetadata', ready, {once:true});
     audio.src = playUrl;
-    audio.volume = muted ? 0 : volume;
-    audio
-      .play()
-      .then(() => setPlaying(true))
-      .catch(() => setPlaying(false));
-  }, [playUrl]);
+    if (!resumeAt) start();
+    return () => audio.removeEventListener('loadedmetadata',ready);
+  }, [resolvedTrack]);
 
   useEffect(() => {
     if (!externalPauseSignal) return;
@@ -136,13 +209,19 @@ export default function GlobalAudioBar({
     });
   }, [track?.id, track?.title, track?.artist, playing]);
 
+  const togglePlay = () => {
+    if (document.documentElement.hasAttribute('data-boss-hidden')) return;
+    const audio = audioRef.current;
+    if (!playUrl) return onResume?.();
+    if (!audio) return;
+    if (audio.paused) audio.play().catch(() => {});
+    else audio.pause();
+  };
+
   useEffect(() => {
     const unsubAction = window.animeBox?.appEvents?.onAudioAction((action) => {
       if (action === 'toggle') {
-        const audio = audioRef.current;
-        if (!audio) return;
-        if (audio.paused) audio.play().catch(() => {});
-        else audio.pause();
+        togglePlay();
       } else if (action === 'prev') {
         onPrev?.(loopMode);
       } else if (action === 'next') {
@@ -158,7 +237,7 @@ export default function GlobalAudioBar({
       unsubAction?.();
       unsubBoss?.();
     };
-  }, [loopMode, onPrev, onNext]);
+  }, [loopMode, onPrev, onNext, playUrl, onResume]);
 
   // Sleep timer countdown
   useEffect(() => {
@@ -183,14 +262,7 @@ export default function GlobalAudioBar({
     return () => clearInterval(t);
   }, [sleepMin]);
 
-  if (!track) return null;
 
-  const togglePlay = () => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    if (audio.paused) audio.play().catch(() => {});
-    else audio.pause();
-  };
 
   const cycleLoop = () => {
     setLoopMode((m) => (m === 'list' ? 'one' : m === 'one' ? 'shuffle' : 'list'));
@@ -200,15 +272,59 @@ export default function GlobalAudioBar({
     setSleepMin((m) => (m === 0 ? 15 : m === 15 ? 30 : m === 30 ? 60 : 0));
   };
 
-  const coverSrc = resolvedTrack?.cover || track.cover || '';
-  const progressPct = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio || !playing || !playUrl || muted || !volume) return;
+    return transport?.spectrum.attach(audio);
+  }, [transport, playing, playUrl, muted, volume > 0]);
 
-  const renderQueuePopover = (alignClass = 'bottom-16 right-5') =>
+  React.useLayoutEffect(() => transport?.bind((action, value) => {
+    const audio = audioRef.current;
+    switch (action) {
+      case 'toggle': togglePlay(); break;
+      case 'prev': onPrev?.(loopMode); break;
+      case 'next': onNext?.(loopMode); break;
+      case 'order': cycleLoop(); break;
+      case 'sleep': cycleSleep(); break;
+      case 'seek':
+        if (audio && playUrl && Number.isFinite(value) && Number.isFinite(audio.duration)) {
+          audio.currentTime = Math.max(0, Math.min(value,audio.duration));
+          setCurrentTime(audio.currentTime);
+        }
+        break;
+      case 'mute':
+        if (audio) audio.muted = !muted;
+        setMuted(!muted);
+        break;
+      case 'volume': {
+        if (!Number.isFinite(value)) return;
+        const v = Math.min(1, Math.max(0, value));
+        if (audio) { audio.volume = v; audio.muted = !v; }
+        setVolume(v); setMuted(!v);
+        break;
+      }
+    }
+  }));
+  React.useLayoutEffect(() => {
+    transport?.publish({ id:track?.id, playing, time:!playUrl ? resumeAt : currentTime,
+      duration:playUrl && Number.isFinite(duration) ? duration : 0, volume, muted, loopMode, sleepRemainingSec });
+  }, [transport,track?.id,playing,currentTime,duration,playUrl,resumeAt,volume,muted,loopMode,sleepRemainingSec]);
+
+  if (!track || (dormant && !isMusicDomain)) return null;
+
+  const coverSrc = resolvedTrack?.cover || track.cover || '';
+  const place = floatPos && {
+    left:'clamp(12px, ' + floatPos.x + 'px, 100vw - var(--record-width) - 12px)',
+    top:'clamp(48px, ' + floatPos.y + 'px, 100vh - 86px)',
+  };
+
+  const renderQueuePopover = (alignClass = 'bottom-16 right-5', style) =>
     queueOpen ? (
-      <div className={`anim-popover fixed ${alignClass} z-50 w-80 max-h-80 rounded-2xl bg-[#111218]/95 backdrop-blur-2xl border border-white/[0.12] shadow-2xl overflow-hidden flex flex-col`}>
+      <div style={style} className={`anim-popover fixed ${alignClass} z-50 w-80 max-h-80 rounded-2xl bg-[#111218]/95 backdrop-blur-2xl border border-white/[0.12] shadow-2xl overflow-hidden flex flex-col`}>
         <div className="px-4 py-2.5 border-b border-white/[0.08] flex items-center justify-between">
           <span className="text-xs font-semibold text-white">播放队列 ({queue.length})</span>
           <button
+            aria-label="关闭播放队列"
             onClick={() => setQueueOpen(false)}
             className="text-zinc-400 hover:text-white cursor-pointer"
           >
@@ -219,6 +335,7 @@ export default function GlobalAudioBar({
           {queue.map((item, idx) => (
             <button
               key={`${item.sourceId}-${item.id}-${idx}`}
+              aria-current={idx === currentIndex ? 'true' : undefined}
               onClick={() => onSelectIndex(idx)}
               className={`w-full px-3 py-2 rounded-xl text-left flex items-center justify-between gap-2 text-xs cursor-pointer transition-colors ${
                 idx === currentIndex
@@ -236,19 +353,28 @@ export default function GlobalAudioBar({
 
   return (
     <>
-      <audio
+      <audio data-queue-player crossOrigin="anonymous"
         ref={audioRef}
+        onError={e => {
+          const audio = e.currentTarget;
+          if (playUrl && audio.error && audio.getAttribute('src') === playUrl) {
+            setPlaying(false);
+            onPlaybackFailure(playUrl, audio.currentTime);
+          }
+        }}
         onPlay={() => setPlaying(true)}
-        onPause={() => setPlaying(false)}
+        onPause={() => { setPlaying(false); persist(); }}
+        onSeeked={persist}
+        onPlaying={persist}
         onTimeUpdate={() => {
           const t = audioRef.current?.currentTime || 0;
           const d = audioRef.current?.duration || 0;
           setCurrentTime(t);
           setDuration(d);
-          onProgressTick?.(t, d);
+          if (Date.now() - lastWrite.current >= 5000) persist();
         }}
         onEnded={() => {
-          if (loopMode === 'one' && audioRef.current) {
+          if (loopMode === 'one' && !queue[currentIndex+1]?.queuedNext && audioRef.current) {
             audioRef.current.currentTime = 0;
             audioRef.current.play().catch(() => {});
           } else {
@@ -257,105 +383,26 @@ export default function GlobalAudioBar({
         }}
       />
 
-      {useFloatingMode ? (
+      {hideControls ? null : !isMusicDomain ? audioDock && createPortal(
         <>
-          {renderQueuePopover('bottom-24 right-5')}
-          <div
-            style={floatPos ? { left: `${floatPos.x}px`, top: `${floatPos.y}px` } : undefined}
-            className={`anim-float fixed ${
-              floatPos ? '' : 'bottom-5 right-5'
-            } z-40 w-[330px] max-w-[calc(100vw-24px)] rounded-2xl bg-[#0e1017]/90 backdrop-blur-2xl border border-white/[0.13] shadow-[0_16px_48px_rgba(0,0,0,0.65)] overflow-hidden select-none transition-[border-color,box-shadow] duration-200 hover:border-white/[0.24]`}
-          >
-            <div
-              onMouseDown={(e) => {
-                if (e.target.closest('button')) return;
-                const rect = e.currentTarget.parentElement.getBoundingClientRect();
-                dragRef.current = {
-                  startX: e.clientX,
-                  startY: e.clientY,
-                  origX: rect.left,
-                  origY: rect.top,
-                  width: rect.width,
-                  height: rect.height,
-                };
-              }}
-              className="px-3 py-2.5 flex items-center justify-between gap-2.5 cursor-grab active:cursor-grabbing"
-              title="按住空白处可拖动浮窗位置"
-            >
-              <button
-                onClick={onOpenFullMusic}
-                className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer group"
-                title="打开音乐歌词舞台"
-              >
-                {coverSrc ? (
-                  <img
-                    src={coverSrc}
-                    alt=""
-                    className="w-10 h-10 rounded-xl object-cover border border-white/15 shrink-0"
-                  />
-                ) : (
-                  <div className="w-10 h-10 rounded-xl bg-white/[0.06] border border-white/10 flex items-center justify-center shrink-0">
-                    <Disc3 className={`w-5 h-5 text-zinc-300 ${playing ? 'animate-spin' : ''}`} />
-                  </div>
-                )}
-                <div className="min-w-0 flex-1">
-                  <div className="text-xs font-semibold text-white truncate group-hover:underline">
-                    {track.title}
-                  </div>
-                  <div className="text-[11px] text-zinc-400 truncate">
-                    {activeLyricText || track.artist}
-                  </div>
-                </div>
-              </button>
-
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  onClick={() => onPrev?.(loopMode)}
-                  className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] cursor-pointer"
-                  title="上一首"
-                >
-                  <SkipBack className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  onClick={togglePlay}
-                  className="btn-tactile w-8 h-8 rounded-full bg-white hover:bg-zinc-200 text-black flex items-center justify-center cursor-pointer"
-                  title={playing ? '暂停' : '播放'}
-                >
-                  {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 fill-black ml-0.5" />}
-                </button>
-                <button
-                  onClick={() => onNext?.(loopMode)}
-                  className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] cursor-pointer"
-                  title="下一首"
-                >
-                  <SkipForward className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  onClick={() => setQueueOpen((q) => !q)}
-                  className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] cursor-pointer"
-                  title="播放队列"
-                >
-                  <ListMusic className="w-3.5 h-3.5" />
-                </button>
-                {isMusicDomain && (
-                  <button
-                    onClick={() => setCollapsed(false)}
-                    className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] cursor-pointer"
-                    title="展开完整控制栏"
-                  >
-                    <ChevronUp className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* Thin progress bar at bottom of floating card */}
-            <div className="h-[2px] w-full bg-white/[0.06]">
-              <div
-                className="h-full bg-white/80 transition-[width] duration-200"
-                style={{ width: `${progressPct}%` }}
-              />
-            </div>
+          <CompactPlayer variant="dock" transport={transport} track={track} resolved={resolvedTrack}
+            onOpen={onOpenFullMusic} onQueue={() => setQueueOpen(q => !q)} open={queueOpen}/>
+          {renderQueuePopover('il-audio-queue')}
+        </>, audioDock
+      ) : useFloatingMode ? (
+        <>
+          {floatPos ? renderQueuePopover('', {
+            left: Math.max(12, Math.min(window.innerWidth - 332, floatPos.x + 52)),
+            ...(floatPos.y > window.innerHeight / 2
+              ? { bottom: Math.max(94, window.innerHeight - floatPos.y + 8) }
+              : { top: floatPos.y + 82 }),
+            maxHeight: 'min(20rem, 50vh - 94px)',
+          }) : renderQueuePopover('bottom-24 right-5')}
+          <div className="anim-float record-window" style={place}>
+            <CompactPlayer variant="float" transport={transport} track={track} resolved={resolvedTrack}
+              onOpen={onOpenFullMusic} onQueue={() => setQueueOpen(q => !q)} open={queueOpen}
+              onExpand={isMusicDomain ? () => setCollapsed(false) : undefined}
+              drag={{onPointerDown:beginDrag,onLostPointerCapture:endDrag}}/>
           </div>
         </>
       ) : (
@@ -376,7 +423,7 @@ export default function GlobalAudioBar({
               />
             ) : (
               <div className="w-10 h-10 rounded-xl bg-white/[0.06] border border-white/10 flex items-center justify-center shrink-0">
-                <Disc3 className={`w-5 h-5 text-zinc-400 ${playing ? 'animate-spin' : ''}`} />
+                <Disc3 className={`w-5 h-5 ${playing ? 'text-emerald-300' : 'text-zinc-400'}`} />
               </div>
             )}
             <div className="min-w-0">
@@ -384,7 +431,7 @@ export default function GlobalAudioBar({
                 {track.title}
               </div>
               <div className="text-[11px] text-zinc-400 truncate">
-                {activeLyricText || track.artist}
+                <span title={subtitle} role={subtitle ? 'status' : undefined}>{subtitle || activeLyricText || track.artist}</span>
               </div>
             </div>
           </button>
@@ -405,16 +452,17 @@ export default function GlobalAudioBar({
                   <Repeat className="w-3.5 h-3.5" />
                 )}
               </button>
-              <button onClick={() => onPrev?.(loopMode)} className="text-zinc-300 hover:text-white cursor-pointer">
+              <button title="上一首" onClick={() => onPrev?.(loopMode)} className="text-zinc-300 hover:text-white cursor-pointer">
                 <SkipBack className="w-4 h-4" />
               </button>
               <button
                 onClick={togglePlay}
+                title={playing ? '暂停' : dormant ? '继续播放' : '播放'}
                 className="w-8 h-8 rounded-full bg-white hover:bg-zinc-200 text-black flex items-center justify-center cursor-pointer transition-colors"
               >
                 {playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 fill-black ml-0.5" />}
               </button>
-              <button onClick={() => onNext?.(loopMode)} className="text-zinc-300 hover:text-white cursor-pointer">
+              <button title="下一首" onClick={() => onNext?.(loopMode)} className="text-zinc-300 hover:text-white cursor-pointer">
                 <SkipForward className="w-4 h-4" />
               </button>
               <button
@@ -437,6 +485,7 @@ export default function GlobalAudioBar({
                 type="range"
                 min={0}
                 max={duration || 1}
+                disabled={!playUrl}
                 step={0.5}
                 value={currentTime}
                 onChange={(e) => {

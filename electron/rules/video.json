@@ -1,0 +1,961 @@
+{
+  "schema": 1,
+  "sources": [
+    {
+      "id": "giriGiriLove",
+      "title": "GiriGiri 爱动漫",
+      "tag": "推荐 · 高清直连",
+      "description": "接口稳定、自带高清 MP4/M3U8 与多语言线路，支持番剧简介与封面。",
+      "releasePage": "https://ani.girigirilove.com",
+      "category": "anime",
+      "enabled": true,
+      "priority": 1,
+      "api": "9",
+      "type": "anime",
+      "name": "giriGiriLove",
+      "version": "2.7",
+      "muliSources": true,
+      "useWebview": true,
+      "useNativePlayer": true,
+      "adBlocker": true,
+      "userAgent": "",
+      "baseURL": "https://ani.girigirilove.com",
+      "searchMode": "api",
+      "chapterMode": "api",
+      "searchApiConfig": {
+        "request": {
+          "method": "GET",
+          "url": "https://m3u8.girigirilove.com/api.php/Vod/get_list",
+          "query": {
+            "vod_name": "@keyword",
+            "offset": "0",
+            "limit": "24"
+          }
+        },
+        "listPath": "$.info.rows[*]",
+        "namePath": "$.vod_name",
+        "sourcePath": "$.vod_id",
+        "coverPath": "$.vod_pic",
+        "remarksPath": "$.vod_remarks",
+        "blurbPath": "$.vod_blurb",
+        "sourceTemplate": ""
+      },
+      "chapterApiConfig": {
+        "request": {
+          "method": "GET",
+          "url": "https://m3u8.girigirilove.com/api.php/Vod/get_detail",
+          "query": {
+            "vod_id": "@source"
+          }
+        },
+        "format": "delimited",
+        "roadNamesPath": "$.info.vod_play_from",
+        "roadEpisodesPath": "$.info.vod_play_url",
+        "roadSeparator": "$$$",
+        "episodeSeparator": "#",
+        "fieldSeparator": "$",
+        "episodePage": {
+          "url": "https://pl.girigirilove.com/addons/aplyer/atom.php",
+          "query": {
+            "key": "0",
+            "url": "@episodeUrl"
+          }
+        }
+      },
+      "referer": "https://ani.girigirilove.com/"
+    },
+    {
+      "id": "huazidm",
+      "title": "花子动漫",
+      "tag": "API 直连 · 资源全",
+      "description": "API 直出搜索与多线路剧集列表，支持番剧年份与分类标签。",
+      "releasePage": "https://www.huazidm.com",
+      "category": "anime",
+      "enabled": true,
+      "priority": 2,
+      "api": "8",
+      "type": "anime",
+      "name": "huazidm",
+      "version": "1.0",
+      "muliSources": true,
+      "useWebview": true,
+      "useNativePlayer": true,
+      "adBlocker": true,
+      "userAgent": "",
+      "baseURL": "https://www.huazidm.com",
+      "searchMode": "api",
+      "chapterMode": "api",
+      "searchApiConfig": {
+        "request": {
+          "method": "GET",
+          "url": "https://www.huazidm.com/api/videos",
+          "query": {
+            "q": "@keyword",
+            "page": "1",
+            "pageSize": "24"
+          }
+        },
+        "listPath": "$.list[*]",
+        "namePath": "$.vodName",
+        "sourcePath": "$.vodId",
+        "coverPath": "$.vodPic",
+        "remarksPath": "$.vodRemarks",
+        "blurbPath": "$.vodBlurb"
+      },
+      "chapterApiConfig": {
+        "request": {
+          "method": "GET",
+          "url": "https://www.huazidm.com/api/videos/@source"
+        },
+        "format": "nested",
+        "roadsPath": "$.data.playSources[*]",
+        "roadNamePath": "$.sourceName",
+        "episodesPath": "$.episodes[*]",
+        "episodeNamePath": "$.name",
+        "episodeUrlPath": "",
+        "episodePage": {
+          "url": "https://www.huazidm.com/#/anime/@source?from=@roadIndex&ep=@episodeNumber",
+          "query": {}
+        }
+      },
+      "referer": "https://www.huazidm.com/"
+    },
+    {
+      "id": "bangumi_nl",
+      "title": "月見乃依 (BNL)",
+      "tag": "高画质 · 字幕精良",
+      "description": "接口结构干净，番剧中文/日文原名与高清封面齐全。",
+      "releasePage": "https://bangumi.nl",
+      "category": "anime",
+      "enabled": true,
+      "priority": 3,
+      "api": "10",
+      "type": "anime",
+      "name": "bnl",
+      "version": "1.0",
+      "muliSources": true,
+      "useWebview": true,
+      "useNativePlayer": true,
+      "adBlocker": true,
+      "userAgent": "",
+      "baseURL": "https://bangumi.nl",
+      "searchMode": "api",
+      "chapterMode": "api",
+      "searchApiConfig": {
+        "request": {
+          "method": "GET",
+          "url": "https://bangumi.nl/api/animes/search",
+          "headers": {
+            "x-bangumi-app": "client"
+          },
+          "query": {
+            "keyword": "@keyword",
+            "page": "1"
+          }
+        },
+        "listPath": "$.data.list[*]",
+        "namePath": "$.title_cn",
+        "sourcePath": "$.id",
+        "coverPath": "$.cover_url",
+        "blurbPath": "$.summary"
+      },
+      "chapterApiConfig": {
+        "request": {
+          "method": "GET",
+          "url": "https://bangumi.nl/api/series/by-anime/@source",
+          "headers": {
+            "x-bangumi-app": "client"
+          }
+        },
+        "format": "nested",
+        "roadsPath": "",
+        "roadNamePath": "",
+        "episodesPath": "$.data[*]",
+        "episodeNamePath": "$.sort",
+        "episodeUrlPath": "$.source_series_id",
+        "episodePage": {
+          "url": "https://bangumi.nl/watch/@episodeUrl",
+          "query": {}
+        }
+      },
+      "referer": "https://bangumi.nl/"
+    },
+    {
+      "id": "moonci",
+      "title": "月之祠",
+      "tag": "老牌稳定",
+      "description": "MacCMS 联想接口搜索，解析速度快，适合冷门老番补档。",
+      "releasePage": "https://www.moonci.com/",
+      "category": "anime",
+      "enabled": true,
+      "priority": 4,
+      "api": "9",
+      "type": "anime",
+      "name": "moonci",
+      "version": "1.1",
+      "muliSources": true,
+      "useWebview": true,
+      "useNativePlayer": true,
+      "adBlocker": true,
+      "userAgent": "",
+      "baseURL": "https://www.moonci.com/",
+      "searchMode": "api",
+      "chapterMode": "xpath",
+      "searchApiConfig": {
+        "request": {
+          "method": "GET",
+          "url": "https://www.moonci.com/index.php/ajax/suggest",
+          "query": {
+            "mid": "1",
+            "wd": "@keyword"
+          }
+        },
+        "listPath": "$.list[*]",
+        "namePath": "$.name",
+        "sourcePath": "$.id",
+        "coverPath": "$.pic",
+        "sourceTemplate": "https://www.moonci.com/anime/@source.html"
+      },
+      "chapterRoads": "//div[contains(@class, 'hl-play-source')]//ul[contains(@class, 'hl-plays-list')]",
+      "chapterResult": ".//a[contains(@href, '/play/')]",
+      "referer": "https://www.moonci.com/"
+    },
+    {
+      "id": "LMM",
+      "title": "路漫漫动漫",
+      "tag": "主站直连",
+      "description": "路漫漫直连联想接口（已绕开网页搜索验证页），可在片源管理随时热替换域名。",
+      "releasePage": "https://ho9.net/",
+      "category": "anime",
+      "enabled": true,
+      "priority": 5,
+      "api": "9",
+      "type": "anime",
+      "name": "LMM",
+      "version": "2.7",
+      "muliSources": true,
+      "useWebview": true,
+      "useNativePlayer": true,
+      "adBlocker": true,
+      "userAgent": "",
+      "baseURL": "https://www.lmm21.com",
+      "searchMode": "api",
+      "chapterMode": "xpath",
+      "searchApiConfig": {
+        "request": {
+          "method": "GET",
+          "url": "https://www.lmm21.com/ajax/suggest",
+          "query": {
+            "mid": "1",
+            "wd": "@keyword"
+          }
+        },
+        "listPath": "$.list[*]",
+        "namePath": "$.name",
+        "sourcePath": "$.id",
+        "coverPath": "$.pic",
+        "sourceTemplate": "https://www.lmm21.com/index.php/vod/detail/id/@source.html"
+      },
+      "chapterRoads": "//div[contains(@class,'module-player-list')]",
+      "chapterResult": "//div[@class='scroll-content']/a",
+      "referer": "https://www.lmm21.com/"
+    },
+    {
+      "id": "dalvdm",
+      "title": "打驴动漫",
+      "tag": "主站预设",
+      "description": "打驴动漫（域名频繁更换，可在片源管理查看发布页 dlidli.app 并随时热替换域名）。",
+      "releasePage": "https://dlidli.app/",
+      "category": "anime",
+      "enabled": true,
+      "priority": 6,
+      "api": "9",
+      "type": "anime",
+      "name": "dalvdm",
+      "version": "1.2",
+      "muliSources": true,
+      "useWebview": true,
+      "useNativePlayer": true,
+      "adBlocker": true,
+      "userAgent": "",
+      "baseURL": "https://www.sbdl.cc/",
+      "searchMode": "api",
+      "chapterMode": "xpath",
+      "searchApiConfig": {
+        "request": {
+          "method": "GET",
+          "url": "https://www.sbdl.cc/index.php/ajax/suggest",
+          "query": {
+            "mid": "1",
+            "wd": "@keyword"
+          }
+        },
+        "listPath": "$.list[*]",
+        "namePath": "$.name",
+        "sourcePath": "$.id",
+        "coverPath": "$.pic",
+        "sourceTemplate": "https://www.sbdl.cc/index.php/vod/detail/id/@source.html"
+      },
+      "chapterRoads": "//div[starts-with(@id, 'playlist')][contains(@class, 'lists-box')]",
+      "chapterResult": ".//a[contains(@href, '/index.php/vod/play/')]",
+      "referer": ""
+    },
+    {
+      "id": "7sefun",
+      "title": "七色番动漫",
+      "tag": "HTML 解析",
+      "description": "更新较快的综合新番站，支持多线路嗅探。",
+      "releasePage": "https://www.7sefun.top/",
+      "category": "anime",
+      "enabled": true,
+      "priority": 7,
+      "api": "4",
+      "type": "anime",
+      "name": "7sefun",
+      "version": "1.3",
+      "muliSources": true,
+      "useWebview": true,
+      "useNativePlayer": true,
+      "adBlocker": true,
+      "userAgent": "",
+      "baseURL": "https://www.7sefun.top/",
+      "searchURL": "https://www.7sefun.top/vodsearch/-------------.html?wd=@keyword",
+      "searchList": "//div[2]/div[2]/div[2]/div[2]/div",
+      "searchName": "//div[2]/text()",
+      "searchResult": "//a",
+      "chapterRoads": "//div[2]/div[2]/div[2]/div/div[2]/div[1]//div",
+      "chapterResult": "//a",
+      "searchMode": "xpath",
+      "chapterMode": "xpath",
+      "referer": "https://www.7sefun.top/"
+    },
+    {
+      "id": "DM84",
+      "title": "动漫巴士 (DM84)",
+      "tag": "老牌镜像",
+      "description": "经典动漫站，新番与完结番剧储备丰富。",
+      "releasePage": "https://dmbus.cc/",
+      "category": "anime",
+      "enabled": true,
+      "priority": 8,
+      "api": "5",
+      "type": "anime",
+      "name": "DM84",
+      "version": "1.4",
+      "muliSources": true,
+      "useWebview": true,
+      "useNativePlayer": true,
+      "adBlocker": true,
+      "userAgent": "",
+      "baseURL": "https://dmbus.cc/",
+      "searchURL": "https://dmbus.cc/s----------.html?wd=@keyword",
+      "searchList": "//div/div[3]/ul/li",
+      "searchName": "//div/a[2]",
+      "searchResult": "//div/a[2]",
+      "chapterRoads": "//div/div[4]/div/ul",
+      "chapterResult": "//li/a",
+      "searchMode": "xpath",
+      "chapterMode": "xpath",
+      "referer": "https://dmbus.cc/"
+    },
+    {
+      "id": "xzh",
+      "title": "星之海动漫",
+      "tag": "纯净无广",
+      "description": "界面简洁的备用番剧源。",
+      "releasePage": "https://xzhacg.com",
+      "category": "anime",
+      "enabled": true,
+      "priority": 9,
+      "api": "10",
+      "type": "anime",
+      "name": "xzh",
+      "version": "1.0",
+      "muliSources": true,
+      "useWebview": true,
+      "useNativePlayer": true,
+      "adBlocker": true,
+      "userAgent": "",
+      "baseURL": "https://xzhacg.com",
+      "searchURL": "https://xzhacg.com/search/@keyword/",
+      "searchList": "//div[@class='uk-animation-slide-bottom-small']",
+      "searchName": "//h3",
+      "searchResult": "//a",
+      "chapterRoads": "//div[@class='episode-grid']",
+      "chapterResult": "//button/ancestor::html//link[@rel='canonical'] | //a",
+      "searchMode": "xpath",
+      "chapterMode": "xpath",
+      "referer": "https://xzhacg.com/"
+    },
+    {
+      "id": "ikunzy",
+      "title": "iKun 影视",
+      "tag": "影视 · 秒连M3U8",
+      "description": "覆盖院线电影、热播剧集、美剧韩剧与综艺，直出 M3U8。",
+      "releasePage": "https://ikunzyapi.com",
+      "category": "movie",
+      "enabled": true,
+      "priority": 20,
+      "api": "9",
+      "type": "movie",
+      "name": "ikunzy",
+      "version": "1.0",
+      "muliSources": true,
+      "useWebview": true,
+      "useNativePlayer": true,
+      "adBlocker": true,
+      "userAgent": "",
+      "baseURL": "https://ikunzyapi.com",
+      "searchMode": "api",
+      "chapterMode": "api",
+      "searchApiConfig": {
+        "request": {
+          "method": "GET",
+          "url": "https://ikunzyapi.com/api.php/provide/vod",
+          "query": {
+            "ac": "detail",
+            "wd": "@keyword"
+          }
+        },
+        "listPath": "$.list[*]",
+        "namePath": "$.vod_name",
+        "sourcePath": "$.vod_id",
+        "coverPath": "$.vod_pic",
+        "remarksPath": "$.vod_remarks",
+        "typePath": "$.type_name",
+        "blurbPath": "$.vod_blurb",
+        "sourceTemplate": ""
+      },
+      "chapterApiConfig": {
+        "request": {
+          "method": "GET",
+          "url": "https://ikunzyapi.com/api.php/provide/vod",
+          "query": {
+            "ac": "detail",
+            "ids": "@source"
+          }
+        },
+        "format": "delimited",
+        "roadNamesPath": "$.list[0].vod_play_from",
+        "roadEpisodesPath": "$.list[0].vod_play_url",
+        "roadSeparator": "$$$",
+        "episodeSeparator": "#",
+        "fieldSeparator": "$"
+      },
+      "referer": "https://ikunzyapi.com/"
+    },
+    {
+      "id": "guangsuzy",
+      "title": "光速影视",
+      "tag": "影视 · 响应极快",
+      "description": "院线大片与国产连续剧更新快，自带 M3U8 直链。",
+      "releasePage": "https://guangsuapi.com",
+      "category": "movie",
+      "enabled": true,
+      "priority": 21,
+      "api": "9",
+      "type": "movie",
+      "name": "guangsuzy",
+      "version": "1.0",
+      "muliSources": true,
+      "useWebview": true,
+      "useNativePlayer": true,
+      "adBlocker": true,
+      "userAgent": "",
+      "baseURL": "https://guangsuapi.com",
+      "searchMode": "api",
+      "chapterMode": "api",
+      "searchApiConfig": {
+        "request": {
+          "method": "GET",
+          "url": "https://api.guangsuapi.com/api.php/provide/vod",
+          "query": {
+            "ac": "detail",
+            "wd": "@keyword"
+          }
+        },
+        "listPath": "$.list[*]",
+        "namePath": "$.vod_name",
+        "sourcePath": "$.vod_id",
+        "coverPath": "$.vod_pic",
+        "remarksPath": "$.vod_remarks",
+        "typePath": "$.type_name",
+        "blurbPath": "$.vod_blurb",
+        "sourceTemplate": ""
+      },
+      "chapterApiConfig": {
+        "request": {
+          "method": "GET",
+          "url": "https://api.guangsuapi.com/api.php/provide/vod",
+          "query": {
+            "ac": "detail",
+            "ids": "@source"
+          }
+        },
+        "format": "delimited",
+        "roadNamesPath": "$.list[0].vod_play_from",
+        "roadEpisodesPath": "$.list[0].vod_play_url",
+        "roadSeparator": "$$$",
+        "episodeSeparator": "#",
+        "fieldSeparator": "$"
+      },
+      "referer": "https://guangsuapi.com/"
+    },
+    {
+      "id": "dyttzy",
+      "title": "电影天堂",
+      "tag": "影视 · 高清电影",
+      "description": "海量国内外电影与剧集资源，直连播放流畅。",
+      "releasePage": "http://caiji.dyttzyapi.com",
+      "category": "movie",
+      "enabled": true,
+      "priority": 22,
+      "api": "9",
+      "type": "movie",
+      "name": "dyttzy",
+      "version": "1.0",
+      "muliSources": true,
+      "useWebview": true,
+      "useNativePlayer": true,
+      "adBlocker": true,
+      "userAgent": "",
+      "baseURL": "http://caiji.dyttzyapi.com",
+      "searchMode": "api",
+      "chapterMode": "api",
+      "searchApiConfig": {
+        "request": {
+          "method": "GET",
+          "url": "http://caiji.dyttzyapi.com/api.php/provide/vod",
+          "query": {
+            "ac": "detail",
+            "wd": "@keyword"
+          }
+        },
+        "listPath": "$.list[*]",
+        "namePath": "$.vod_name",
+        "sourcePath": "$.vod_id",
+        "coverPath": "$.vod_pic",
+        "remarksPath": "$.vod_remarks",
+        "typePath": "$.type_name",
+        "blurbPath": "$.vod_blurb",
+        "sourceTemplate": ""
+      },
+      "chapterApiConfig": {
+        "request": {
+          "method": "GET",
+          "url": "http://caiji.dyttzyapi.com/api.php/provide/vod",
+          "query": {
+            "ac": "detail",
+            "ids": "@source"
+          }
+        },
+        "format": "delimited",
+        "roadNamesPath": "$.list[0].vod_play_from",
+        "roadEpisodesPath": "$.list[0].vod_play_url",
+        "roadSeparator": "$$$",
+        "episodeSeparator": "#",
+        "fieldSeparator": "$"
+      },
+      "referer": "http://caiji.dyttzyapi.com/"
+    },
+    {
+      "id": "lzzy",
+      "title": "量子影视",
+      "tag": "影视 · 全库大站",
+      "description": "国内剧集、欧美剧、日韩剧、电影综艺全覆盖。",
+      "releasePage": "https://cj.lziapi.com",
+      "category": "movie",
+      "enabled": true,
+      "priority": 23,
+      "api": "9",
+      "type": "movie",
+      "name": "lzzy",
+      "version": "1.0",
+      "muliSources": true,
+      "useWebview": true,
+      "useNativePlayer": true,
+      "adBlocker": true,
+      "userAgent": "",
+      "baseURL": "https://cj.lziapi.com",
+      "searchMode": "api",
+      "chapterMode": "api",
+      "searchApiConfig": {
+        "request": {
+          "method": "GET",
+          "url": "https://cj.lziapi.com/api.php/provide/vod",
+          "query": {
+            "ac": "detail",
+            "wd": "@keyword"
+          }
+        },
+        "listPath": "$.list[*]",
+        "namePath": "$.vod_name",
+        "sourcePath": "$.vod_id",
+        "coverPath": "$.vod_pic",
+        "remarksPath": "$.vod_remarks",
+        "typePath": "$.type_name",
+        "blurbPath": "$.vod_blurb",
+        "sourceTemplate": ""
+      },
+      "chapterApiConfig": {
+        "request": {
+          "method": "GET",
+          "url": "https://cj.lziapi.com/api.php/provide/vod",
+          "query": {
+            "ac": "detail",
+            "ids": "@source"
+          }
+        },
+        "format": "delimited",
+        "roadNamesPath": "$.list[0].vod_play_from",
+        "roadEpisodesPath": "$.list[0].vod_play_url",
+        "roadSeparator": "$$$",
+        "episodeSeparator": "#",
+        "fieldSeparator": "$"
+      },
+      "referer": "https://cj.lziapi.com/"
+    },
+    {
+      "id": "ffzy",
+      "title": "非凡影视",
+      "tag": "影视 · 热门追剧",
+      "description": "热播剧更新及时，优先走高清 M3U8 线路。",
+      "releasePage": "https://api.ffzyapi.com",
+      "category": "movie",
+      "enabled": true,
+      "priority": 24,
+      "api": "9",
+      "type": "movie",
+      "name": "ffzy",
+      "version": "1.0",
+      "muliSources": true,
+      "useWebview": true,
+      "useNativePlayer": true,
+      "adBlocker": true,
+      "userAgent": "",
+      "baseURL": "https://api.ffzyapi.com",
+      "searchMode": "api",
+      "chapterMode": "api",
+      "searchApiConfig": {
+        "request": {
+          "method": "GET",
+          "url": "https://api.ffzyapi.com/api.php/provide/vod",
+          "query": {
+            "ac": "detail",
+            "wd": "@keyword"
+          }
+        },
+        "listPath": "$.list[*]",
+        "namePath": "$.vod_name",
+        "sourcePath": "$.vod_id",
+        "coverPath": "$.vod_pic",
+        "remarksPath": "$.vod_remarks",
+        "typePath": "$.type_name",
+        "blurbPath": "$.vod_blurb",
+        "sourceTemplate": ""
+      },
+      "chapterApiConfig": {
+        "request": {
+          "method": "GET",
+          "url": "https://api.ffzyapi.com/api.php/provide/vod",
+          "query": {
+            "ac": "detail",
+            "ids": "@source"
+          }
+        },
+        "format": "delimited",
+        "roadNamesPath": "$.list[0].vod_play_from",
+        "roadEpisodesPath": "$.list[0].vod_play_url",
+        "roadSeparator": "$$$",
+        "episodeSeparator": "#",
+        "fieldSeparator": "$"
+      },
+      "referer": "https://api.ffzyapi.com/"
+    },
+    {
+      "id": "jszy",
+      "title": "极速影视",
+      "tag": "影视 · 稳定备用",
+      "description": "电影与剧集综合库，支持 M3U8 直链解析。",
+      "releasePage": "https://jszyapi.com",
+      "category": "movie",
+      "enabled": true,
+      "priority": 25,
+      "api": "9",
+      "type": "movie",
+      "name": "jszy",
+      "version": "1.0",
+      "muliSources": true,
+      "useWebview": true,
+      "useNativePlayer": true,
+      "adBlocker": true,
+      "userAgent": "",
+      "baseURL": "https://jszyapi.com",
+      "searchMode": "api",
+      "chapterMode": "api",
+      "searchApiConfig": {
+        "request": {
+          "method": "GET",
+          "url": "https://jszyapi.com/api.php/provide/vod",
+          "query": {
+            "ac": "detail",
+            "wd": "@keyword"
+          }
+        },
+        "listPath": "$.list[*]",
+        "namePath": "$.vod_name",
+        "sourcePath": "$.vod_id",
+        "coverPath": "$.vod_pic",
+        "remarksPath": "$.vod_remarks",
+        "typePath": "$.type_name",
+        "blurbPath": "$.vod_blurb",
+        "sourceTemplate": ""
+      },
+      "chapterApiConfig": {
+        "request": {
+          "method": "GET",
+          "url": "https://jszyapi.com/api.php/provide/vod",
+          "query": {
+            "ac": "detail",
+            "ids": "@source"
+          }
+        },
+        "format": "delimited",
+        "roadNamesPath": "$.list[0].vod_play_from",
+        "roadEpisodesPath": "$.list[0].vod_play_url",
+        "roadSeparator": "$$$",
+        "episodeSeparator": "#",
+        "fieldSeparator": "$"
+      },
+      "referer": "https://jszyapi.com/"
+    },
+    {
+      "id": "bfzy",
+      "title": "暴风影视",
+      "tag": "影视 · 综合片库",
+      "description": "国内外电影与剧集资源丰富，M3U8 直链播放。",
+      "releasePage": "https://bfzyapi.com",
+      "category": "movie",
+      "enabled": true,
+      "priority": 26,
+      "api": "9",
+      "type": "movie",
+      "name": "bfzy",
+      "version": "1.0",
+      "muliSources": true,
+      "useWebview": true,
+      "useNativePlayer": true,
+      "adBlocker": true,
+      "userAgent": "",
+      "baseURL": "https://bfzyapi.com",
+      "searchMode": "api",
+      "chapterMode": "api",
+      "searchApiConfig": {
+        "request": {
+          "method": "GET",
+          "url": "https://bfzyapi.com/api.php/provide/vod",
+          "query": {
+            "ac": "detail",
+            "wd": "@keyword"
+          }
+        },
+        "listPath": "$.list[*]",
+        "namePath": "$.vod_name",
+        "sourcePath": "$.vod_id",
+        "coverPath": "$.vod_pic",
+        "remarksPath": "$.vod_remarks",
+        "typePath": "$.type_name",
+        "blurbPath": "$.vod_blurb",
+        "sourceTemplate": ""
+      },
+      "chapterApiConfig": {
+        "request": {
+          "method": "GET",
+          "url": "https://bfzyapi.com/api.php/provide/vod",
+          "query": {
+            "ac": "detail",
+            "ids": "@source"
+          }
+        },
+        "format": "delimited",
+        "roadNamesPath": "$.list[0].vod_play_from",
+        "roadEpisodesPath": "$.list[0].vod_play_url",
+        "roadSeparator": "$$$",
+        "episodeSeparator": "#",
+        "fieldSeparator": "$"
+      },
+      "referer": "https://bfzyapi.com/"
+    },
+    {
+      "id": "ryzy",
+      "title": "如意影视",
+      "tag": "影视 · 综合",
+      "description": "影视剧集补充源，直出 M3U8。",
+      "releasePage": "http://cj.rycjapi.com",
+      "category": "movie",
+      "enabled": true,
+      "priority": 27,
+      "api": "9",
+      "type": "movie",
+      "name": "ryzy",
+      "version": "1.0",
+      "muliSources": true,
+      "useWebview": true,
+      "useNativePlayer": true,
+      "adBlocker": true,
+      "userAgent": "",
+      "baseURL": "http://cj.rycjapi.com",
+      "searchMode": "api",
+      "chapterMode": "api",
+      "searchApiConfig": {
+        "request": {
+          "method": "GET",
+          "url": "http://cj.rycjapi.com/api.php/provide/vod",
+          "query": {
+            "ac": "detail",
+            "wd": "@keyword"
+          }
+        },
+        "listPath": "$.list[*]",
+        "namePath": "$.vod_name",
+        "sourcePath": "$.vod_id",
+        "coverPath": "$.vod_pic",
+        "remarksPath": "$.vod_remarks",
+        "typePath": "$.type_name",
+        "blurbPath": "$.vod_blurb",
+        "sourceTemplate": ""
+      },
+      "chapterApiConfig": {
+        "request": {
+          "method": "GET",
+          "url": "http://cj.rycjapi.com/api.php/provide/vod",
+          "query": {
+            "ac": "detail",
+            "ids": "@source"
+          }
+        },
+        "format": "delimited",
+        "roadNamesPath": "$.list[0].vod_play_from",
+        "roadEpisodesPath": "$.list[0].vod_play_url",
+        "roadSeparator": "$$$",
+        "episodeSeparator": "#",
+        "fieldSeparator": "$"
+      },
+      "referer": "http://cj.rycjapi.com/"
+    },
+    {
+      "id": "360zy",
+      "title": "360 影视",
+      "tag": "影视 · 备用",
+      "description": "电影剧集备用接口，直连 M3U8。",
+      "releasePage": "https://360zy.com",
+      "category": "movie",
+      "enabled": true,
+      "priority": 28,
+      "api": "9",
+      "type": "movie",
+      "name": "360zy",
+      "version": "1.0",
+      "muliSources": true,
+      "useWebview": true,
+      "useNativePlayer": true,
+      "adBlocker": true,
+      "userAgent": "",
+      "baseURL": "https://360zy.com",
+      "searchMode": "api",
+      "chapterMode": "api",
+      "searchApiConfig": {
+        "request": {
+          "method": "GET",
+          "url": "https://360zy.com/api.php/provide/vod",
+          "query": {
+            "ac": "detail",
+            "wd": "@keyword"
+          }
+        },
+        "listPath": "$.list[*]",
+        "namePath": "$.vod_name",
+        "sourcePath": "$.vod_id",
+        "coverPath": "$.vod_pic",
+        "remarksPath": "$.vod_remarks",
+        "typePath": "$.type_name",
+        "blurbPath": "$.vod_blurb",
+        "sourceTemplate": ""
+      },
+      "chapterApiConfig": {
+        "request": {
+          "method": "GET",
+          "url": "https://360zy.com/api.php/provide/vod",
+          "query": {
+            "ac": "detail",
+            "ids": "@source"
+          }
+        },
+        "format": "delimited",
+        "roadNamesPath": "$.list[0].vod_play_from",
+        "roadEpisodesPath": "$.list[0].vod_play_url",
+        "roadSeparator": "$$$",
+        "episodeSeparator": "#",
+        "fieldSeparator": "$"
+      },
+      "referer": "https://360zy.com/"
+    },
+    {
+      "id": "zuidazy",
+      "title": "最大影视",
+      "tag": "影视 · 老牌",
+      "description": "涵盖电影、剧集、动漫、综艺，M3U8 直连。",
+      "releasePage": "https://api.zuidapi.com",
+      "category": "movie",
+      "enabled": true,
+      "priority": 29,
+      "api": "9",
+      "type": "movie",
+      "name": "zuidazy",
+      "version": "1.0",
+      "muliSources": true,
+      "useWebview": true,
+      "useNativePlayer": true,
+      "adBlocker": true,
+      "userAgent": "",
+      "baseURL": "https://api.zuidapi.com",
+      "searchMode": "api",
+      "chapterMode": "api",
+      "searchApiConfig": {
+        "request": {
+          "method": "GET",
+          "url": "https://api.zuidapi.com/api.php/provide/vod",
+          "query": {
+            "ac": "detail",
+            "wd": "@keyword"
+          }
+        },
+        "listPath": "$.list[*]",
+        "namePath": "$.vod_name",
+        "sourcePath": "$.vod_id",
+        "coverPath": "$.vod_pic",
+        "remarksPath": "$.vod_remarks",
+        "typePath": "$.type_name",
+        "blurbPath": "$.vod_blurb",
+        "sourceTemplate": ""
+      },
+      "chapterApiConfig": {
+        "request": {
+          "method": "GET",
+          "url": "https://api.zuidapi.com/api.php/provide/vod",
+          "query": {
+            "ac": "detail",
+            "ids": "@source"
+          }
+        },
+        "format": "delimited",
+        "roadNamesPath": "$.list[0].vod_play_from",
+        "roadEpisodesPath": "$.list[0].vod_play_url",
+        "roadSeparator": "$$$",
+        "episodeSeparator": "#",
+        "fieldSeparator": "$"
+      },
+      "referer": "https://api.zuidapi.com/"
+    }
+  ]
+}

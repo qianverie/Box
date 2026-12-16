@@ -81,11 +81,12 @@ async function pickBestPlayableSource({
   episodeIndex = 0,
   includeMovies = true,
 }) {
-  const sourcesById = new Map(sources.map((s) => [s.id, s]));
+  const sourcesById = new Map(sources.filter(s => s.enabled !== false && s.category !== 'nsfw' &&
+    (includeMovies || s.category !== 'movie')).map((s) => [s.id, s]));
   const targetTitle = animeItem.title || '';
   const targetNorm = normalizeTitleForMatch(targetTitle);
 
-  let candidates = [...matchedSources];
+  let candidates = matchedSources.filter(c => sourcesById.has(c.sourceId) && normalizeTitleForMatch(c.title) === targetNorm);
 
   // Search enabled sources if caller didn't already supply a full candidate list
   if (candidates.length <= 1) {
@@ -113,7 +114,7 @@ async function pickBestPlayableSource({
   }
 
   // Ensure initial clicked item is present
-  if (!candidates.some((c) => c.sourceId === animeItem.sourceId && c.detailUrl === animeItem.detailUrl)) {
+  if (sourcesById.has(animeItem.sourceId) && !candidates.some((c) => c.sourceId === animeItem.sourceId && c.detailUrl === animeItem.detailUrl)) {
     candidates.unshift(animeItem);
   }
 
@@ -138,7 +139,7 @@ async function pickBestPlayableSource({
         for (let rIdx = 0; rIdx < detail.roads.length; rIdx += 1) {
           const road = detail.roads[rIdx];
           if (!road.episodes?.length) continue;
-          const targetEpIdx = Math.min(episodeIndex, road.episodes.length - 1);
+          const targetEpIdx = episodeIndex;
           const ep = road.episodes[targetEpIdx];
           if (!ep) continue;
 
@@ -164,13 +165,13 @@ async function pickBestPlayableSource({
         }
 
         // If no verified directUrl, still keep as sniffer fallback candidate
-        const fallbackRoad = detail.roads[0];
-        if (fallbackRoad?.episodes?.length) {
+        const fallbackIndex = detail.roads.findIndex(road => road.episodes?.[episodeIndex] && !road.episodes[episodeIndex].directVideoUrl);
+        if (fallbackIndex >= 0) {
           return {
             cand,
             detail,
-            roadIndex: 0,
-            episodeIndex: Math.min(episodeIndex, fallbackRoad.episodes.length - 1),
+            roadIndex: fallbackIndex,
+            episodeIndex,
             verifiedDirect: false,
             latencyMs: 3000,
             score: 10 + (cand.sourceId === 'huazidm' ? 5 : 0),

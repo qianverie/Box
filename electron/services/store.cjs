@@ -1,7 +1,11 @@
+const { readData, backupChanges, recoverFiles, commitFiles } = require('./dataFiles.cjs');
+const { recover } = require('./progressJournal.cjs');
+const { identify } = require('./workIdentity.cjs');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { DEFAULT_SOURCES } = require('./defaultSources.cjs');
+const { defaultPlatforms } = require('./platformSites.cjs');
 
 const DEFAULT_SETTINGS = {
   adBlockEnabled: true,
@@ -35,6 +39,8 @@ class AppStore {
     fs.mkdirSync(this.dataDir, { recursive: true });
     this.files = {
       sources: path.join(this.dataDir, 'sources.json'),
+      ruleCheckedAt: path.join(this.dataDir, 'rules-check.json'),
+      ruleBackup: path.join(this.dataDir, 'rules-previous.json'),
       favorites: path.join(this.dataDir, 'favorites.json'),
       history: path.join(this.dataDir, 'history.json'),
       settings: path.join(this.dataDir, 'settings.json'),
@@ -50,23 +56,35 @@ class AppStore {
       neteaseAuth: path.join(this.dataDir, 'netease-auth.json'),
       usageStats: path.join(this.dataDir, 'usage-stats.json'),
     };
+    this.fileKeys = new Map(Object.entries(this.files).map(([key,file])=>[file,key]));
+    recoverFiles(this);
+    recover(this);
     this._initDefaults();
   }
 
   _readJson(filePath, fallback) {
-    try {
-      if (!fs.existsSync(filePath)) return fallback;
-      const raw = fs.readFileSync(filePath, 'utf8');
-      return JSON.parse(raw);
-    } catch {
-      return fallback;
-    }
+    return readData(filePath, this.fileKeys.get(filePath), fallback);
+  }
+
+  commitFiles(changes) {
+    commitFiles(this, changes);
   }
 
   _writeJson(filePath, data) {
+    if (this.dataLocked) throw Error('数据写入已暂停，请重启恢复');
+    if (this.progressLocked && [this.files.history, this.files.favorites, this.files.animePrefs].includes(filePath))
+      throw new Error('进度写入已暂停，请重启恢复');
     const tmp = `${filePath}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
     fs.renameSync(tmp, filePath);
+    // Request handlers consult this snapshot on every resource load. Publish only after persistence.
+    if (filePath === this.files.settings) {
+      this.networkSettings = Object.freeze({
+        adBlockEnabled:data.adBlockEnabled !== false,
+        filterM3u8Ads:data.filterM3u8Ads !== false,
+        customBlockDomains:Object.freeze(Array.isArray(data.customBlockDomains) ? [...data.customBlockDomains] : []),
+      });
+    }
   }
 
   _initDefaults() {
@@ -123,6 +141,22 @@ class AppStore {
     return this.getSources();
   }
 
+  getRuleCheckTime() {
+    return this._readJson(this.files.ruleCheckedAt, 0);
+  }
+
+  setRuleCheckTime(time) {
+    this._writeJson(this.files.ruleCheckedAt, time);
+  }
+
+  getRuleBackup() {
+    return this._readJson(this.files.ruleBackup, null);
+  }
+
+  saveRuleBackup(backup) {
+    this._writeJson(this.files.ruleBackup, backup);
+  }
+
   resetDefaultSources() {
     const current = this.getSources();
     const defaultIds = new Set(DEFAULT_SOURCES.map((s) => s.id));
@@ -153,6 +187,7 @@ class AppStore {
 
   upsertFavorite(item) {
     const list = this.getFavorites();
+    item = identify(item, list.some(f => f.key === item.key) ? list : this.getHistory());
     const now = Date.now();
     const idx = list.findIndex((f) => f.key === item.key);
     if (idx >= 0) {
@@ -176,6 +211,7 @@ class AppStore {
 
   upsertHistory(item) {
     const list = this.getHistory();
+    item = identify(item, list.some(h => h.key === item.key) ? list : this.getFavorites());
     const now = Date.now();
     const filtered = list.filter((h) => h.key !== item.key);
     const updated = [{ ...item, updatedAt: now }, ...filtered].slice(0, 150);
@@ -189,9 +225,10 @@ class AppStore {
     return list;
   }
 
-  clearHistory() {
-    this._writeJson(this.files.history, []);
-    return [];
+  clearHistory(type) {
+    const keep = type ? this.getHistory().filter(row => (row.mediaType || 'video') !== type) : [];
+    this._writeJson(this.files.history, keep);
+    return keep;
   }
 
   getAllAnimePrefs() {
@@ -388,36 +425,14 @@ class AppStore {
       comicSources: this.getJsonList('comicSources', []),
       novelSources: this.getJsonList('novelSources', []),
       musicSources: this.getJsonList('musicSources', []),
-      platforms: this.getJsonList('platforms', []),
+      platforms: this.getJsonList('platforms', defaultPlatforms()),
       iptvSources: this.getJsonList('iptvSources', []),
       musicPlaylists: this.getJsonList('musicPlaylists', []),
     };
   }
 
-  importBackup(bundle) {
-    if (!bundle || typeof bundle !== 'object') {
-      throw new Error('无效的备份文件格式');
-    }
-    if (Array.isArray(bundle.sources) && bundle.sources.length > 0) {
-      this.saveSources(bundle.sources);
-    }
-    if (Array.isArray(bundle.favorites)) {
-      this.saveFavorites(bundle.favorites);
-    }
-    if (Array.isArray(bundle.history)) {
-      this._writeJson(this.files.history, bundle.history.slice(0, 150));
-    }
-    if (bundle.settings && typeof bundle.settings === 'object') {
-      this.updateSettings(bundle.settings);
-    }
-    if (bundle.animePrefs && typeof bundle.animePrefs === 'object') {
-      this._writeJson(this.files.animePrefs, bundle.animePrefs);
-    }
-    for (const k of ['comicSources', 'novelSources', 'musicSources', 'platforms', 'iptvSources', 'musicPlaylists']) {
-      if (Array.isArray(bundle[k])) {
-        this.saveJsonList(k, bundle[k]);
-      }
-    }
+  importBackup(bundle, { fromFile = false } = {}) {
+    this.commitFiles(backupChanges(this, bundle, fromFile));
     return true;
   }
 }

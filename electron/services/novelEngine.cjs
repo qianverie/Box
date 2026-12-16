@@ -367,34 +367,66 @@ async function searchNovelsAll(sources, keyword, { scope = 'all', includeNsfw = 
   return Promise.all(list.map((s) => searchSingleNovelSource(s, keyword, streamProxy)));
 }
 
-async function fetchNovelDiscover(streamProxy) {
-  const items = [];
-  try {
-    const html = await fetchHtml('https://www.quanben.io/', { headers: { Referer: 'https://www.quanben.io/' } });
-    const doc = new JSDOM(html, { url: 'https://www.quanben.io/' }).window.document;
-    const seen = new Set();
-    for (const a of doc.querySelectorAll('a[href*="/n/"]')) {
-      if (!a.href || seen.has(a.href)) continue;
-      if (!/\/n\/[^/]+\/?$/.test(a.href)) continue;
-      const title = (a.textContent || '').trim();
-      if (!title || title.length < 2) continue;
-      seen.add(a.href);
-      const card = a.closest('.list2, li, div');
-      const img = card?.querySelector('img')?.src || '';
-      items.push({
-        title,
-        cover: img && streamProxy ? streamProxy.buildImageProxyUrl(resolveUrl(img, 'https://www.quanben.io/'), 'https://www.quanben.io/') : '',
-        detailUrl: a.href,
-        remarks: '全本精选',
-        sourceId: 'quanben',
-        sourceName: '全本小说网',
-        category: 'novel',
-      });
+const QUANBEN_HOME = 'https://www.quanben.io/';
+
+function parseNovelDiscover(html) {
+  const doc = JSDOM.fragment(html);
+  const books = new Map();
+  function add(link, card) {
+    if (!link) return;
+    let url;
+    try { url = new URL(link.getAttribute('href'), QUANBEN_HOME); } catch { return; }
+    const path = /^\/n\/([^/]+)\/?$/.exec(url.pathname);
+    if (!path || !/^https?:$/.test(url.protocol) || !/^(www\.)?quanben\.io$/.test(url.host)) return;
+    const detailUrl = QUANBEN_HOME + 'n/' + path[1] + '/';
+    const title = (card?.querySelector('[itemprop="name"]') || link).textContent.trim();
+    if (!title) return;
+    const book = books.get(detailUrl) || { title, detailUrl, author:'', cover:'' };
+    if (card) {
+      const img = card.querySelector('img');
+      const raw = img?.getAttribute('data-src') || img?.getAttribute('data-original') || img?.getAttribute('src');
+      if (raw) {
+        try {
+          const cover = new URL(raw, QUANBEN_HOME);
+          if (['http:', 'https:'].includes(cover.protocol)) book.cover ||= cover.href;
+        } catch { /* Keep the book even if its image is missing. */ }
+      }
+      book.author ||= card.querySelector('[itemprop="author"], .author')?.textContent.trim() || '';
     }
-  } catch {
-    // ignore
+    books.set(detailUrl, book);
   }
-  return { items: items.slice(0, 18) };
+  // The quick links precede the actual featured books and often have no images.
+  for (const card of doc.querySelectorAll('.list2, [itemtype$="/Book"]')) {
+    add(card.querySelector('h3 a[href*="/n/"], a[itemprop="url"][href*="/n/"]') ||
+        card.querySelector('a[href*="/n/"]'), card);
+    if (books.size >= 18) break;
+  }
+  if (books.size < 18) {
+    for (const link of doc.querySelectorAll('a[href*="/n/"]')) {
+      add(link);
+      if (books.size >= 18) break;
+    }
+  }
+  return { items: [...books.values()] };
+}
+
+async function fetchNovelDiscover(streamProxy, cache, refresh = false) {
+  const fetchList = async () => parseNovelDiscover(await fetchHtml(QUANBEN_HOME, {
+    headers: { Referer: QUANBEN_HOME },
+  }));
+  try {
+    const list = cache ? await cache.discovery(fetchList, refresh) : await fetchList();
+    // Loopback ports change at startup. Only the original public URLs belong on disk.
+    return {
+      stale: list.cacheState === 'stale',
+      items: list.items.map(book => ({
+        ...book, remarks:'全本精选', sourceId:'quanben', sourceName:'全本小说网', category:'novel',
+        cover: book.cover && streamProxy ? streamProxy.buildImageProxyUrl(book.cover, QUANBEN_HOME) : '',
+      })),
+    };
+  } catch {
+    return { items: [] };
+  }
 }
 
 function quanbenBase64(str) {

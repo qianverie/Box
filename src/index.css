@@ -35,6 +35,11 @@
   -webkit-app-region: drag;
 }
 
+:root[data-native-frame] .custom-window-controls {
+  display: none;
+}
+
+:root[data-native-frame] .app-drag,
 .app-no-drag {
   -webkit-app-region: no-drag;
 }
@@ -83,17 +88,6 @@
   }
 }
 
-@keyframes floatBarIn {
-  from {
-    opacity: 0;
-    transform: translate3d(0, 14px, 0) scale(0.96);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-}
-
 @keyframes modalIn {
   from {
     opacity: 0;
@@ -134,30 +128,27 @@
   }
 }
 
+/* Release animation layers once the entrance finishes. */
 .anim-page {
-  animation: pageSlideIn 220ms var(--ease-native) both;
-  will-change: transform, opacity;
+  animation: pageSlideIn 220ms var(--ease-native) backwards;
 }
 
 .anim-hero {
-  animation: heroReveal 280ms var(--ease-native) both;
-  will-change: transform, opacity;
+  animation: heroReveal 280ms var(--ease-native) backwards;
 }
 
 .anim-popover {
-  animation: popoverIn 190ms var(--ease-native) both;
+  animation: popoverIn 190ms var(--ease-native) backwards;
   transform-origin: bottom right;
-  will-change: transform, opacity;
 }
 
 .anim-float {
-  animation: floatBarIn 240ms var(--ease-native) both;
-  will-change: transform, opacity;
+  /* Keep the hit area fixed even when grabbed during the first frame. */
+  animation: backdropIn 160ms ease-out backwards;
 }
 
 .anim-modal {
-  animation: modalIn 210ms var(--ease-native) both;
-  will-change: transform, opacity;
+  animation: modalIn 210ms var(--ease-native) backwards;
 }
 
 .anim-backdrop {
@@ -170,7 +161,7 @@
 
 /* Native cascading card / row reveal */
 .anim-stagger > * {
-  animation: staggerItem 260ms var(--ease-native) both;
+  animation: staggerItem 260ms var(--ease-native) backwards;
 }
 .anim-stagger > *:nth-child(1) { animation-delay: 0ms; }
 .anim-stagger > *:nth-child(2) { animation-delay: 18ms; }
@@ -266,3 +257,71 @@
     transition: none !important;
   }
 }
+
+/* Light chrome and surfaces. Retain dark contrast on artwork and video controls. */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --color-white: #181b23;
+  --color-black: #fff;
+  --color-zinc-50: #13151b;
+  --color-zinc-100: #171922;
+  --color-zinc-200: #2c3240;
+  --color-zinc-300: #383e4c;
+  --color-zinc-400: #535c6c;
+  --color-zinc-500: #646c7c;
+  --color-zinc-600: #798192;
+  --color-zinc-700: #cdd2da;
+  --color-zinc-800: #e3e6ec;
+  --color-zinc-900: #f4f5f8;
+  --color-zinc-950: #fafbfc;
+}
+:root[data-theme="light"] * { scrollbar-color: #20243144 transparent; }
+:root[data-theme="light"] :is([class*="bg-[#0"], [class*="bg-[#1"]) { background-color: #fff; }
+:root[data-theme="light"] :is(.h-screen, [class*="bg-[#07080c]"], [class*="bg-[#0a0b10]"]) { background-color: #f2f4f8; }
+:root[data-theme="light"] header[class*="bg-[#"] { background-color: #ffffffed; }
+:root[data-theme="light"] :is(.anim-backdrop,[class*="shadow-black"]) { --color-black: #000; }
+:root[data-theme="light"] .anim-modal { --color-black: #fff; }
+:root[data-theme="light"] :is(input,select,textarea)[class*="bg-black"] { background-color:#f1f3f7; }
+:root[data-theme="light"] :is(.text-emerald-200,.text-emerald-300,.text-emerald-400) { color:#047557; }
+:root[data-theme="light"] :is(.text-amber-200,.text-amber-300,.text-amber-400) { color:#9d5204; }
+:root[data-theme="light"] :is(.text-sky-200,.text-sky-300,.text-sky-400) { color:#026797; }
+:root[data-theme="light"] :is(.text-rose-200,.text-rose-300,.text-rose-400) { color:#bc184c; }
+:root[data-theme="light"] :is(.text-violet-200,.text-violet-300,.text-violet-400) { color:#6f36bb; }
+:root[data-theme="light"] [class*="from-[#07080c]"] { background:linear-gradient(90deg,#fffffff5,#ffffffcc,#ffffffef); }
+:root[data-theme="light"] :is(.card-sheen, .aspect-video.bg-black, .fixed.bg-black:has(video),
+  .relative:has(> [class*="from-black"]), .w-48.h-48:has(img[alt="网易云扫码登录"])) {
+  --color-white: #fff;
+  --color-black: #000;
+  --color-zinc-100: #fafafa;
+  --color-zinc-200: #e4e4e7;
+  --color-zinc-300: #d4d4d8;
+  --color-zinc-400: #a1a1aa;
+  color: #fff;
+}
+
+/* Independent reading and cinema layouts. Keep the native drag strip accessible. */
+main[data-compact="video"] [data-cinema] { padding: 0; }
+main[data-compact="video"] [data-cinema] > :not([data-stage]) { display: none; }
+main[data-compact="video"] [data-stage] { max-width: none; padding: 0; }
+main[data-compact="video"] [data-stage] > div:not(:fullscreen) {
+  height: calc(100vh - 41px);
+  max-height: none;
+  border: none;
+  border-radius: 0;
+}
+main:is([data-compact="comic"], [data-compact="novel"]) .anim-page > div {
+  padding: 6px 56px 20px 8px;
+}
+body:has(main:is([data-compact="comic"], [data-compact="novel"])) [data-chapter-rail] {
+  right: 12px;
+}
+@media (max-height: 440px) {
+  body:has(main[data-compact]) [data-chapter-rail] { display: none; }
+  main:is([data-compact="comic"], [data-compact="novel"]) .anim-page > div { padding-right: 8px; }
+}
+main:is([data-compact="comic"], [data-compact="novel"]) .sticky {
+  position: static;
+  padding: 10px;
+  gap: 8px;
+}
+main[data-compact="novel"] article { padding: 20px; border-radius: 14px; }

@@ -125,9 +125,6 @@ export default function IndexView({ settings, onOpenDirectItem }) {
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-white">片库索引</h1>
-          <p className="text-xs text-zinc-400 mt-1">
-            按频道、类型、年份与排序精准检索全部片库
-          </p>
         </div>
         <span className="text-xs text-zinc-400 font-mono">
           {idxLoading ? '索引查询中...' : `共找到 ${idxResult.total || idxResult.items.length} 部`}
@@ -135,7 +132,7 @@ export default function IndexView({ settings, onOpenDirectItem }) {
       </div>
 
       {/* Filter Matrix */}
-      <div className="rounded-2xl bg-white/[0.025] border border-white/[0.07] p-4 space-y-2.5 text-xs">
+      <div className="il-filters rounded-2xl bg-white/[0.025] border border-white/[0.07] p-4 space-y-2.5 text-xs">
         <div className="flex items-start gap-3">
           <span className="text-zinc-500 w-9 shrink-0 py-1">频道</span>
           <div className="flex flex-wrap gap-1.5">
@@ -276,7 +273,7 @@ export default function IndexView({ settings, onOpenDirectItem }) {
         </>
       ) : (
         <div className="rounded-2xl border border-white/[0.07] bg-white/[0.02] p-12 text-center text-xs text-zinc-400">
-          当前筛选条件下暂无条目，试着放宽年份或切换其他类型看看。
+          没有符合条件的作品
         </div>
       )}
     </div>

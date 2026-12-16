@@ -1,0 +1,52 @@
+const {
+  DEFAULT_COMIC_SOURCES,
+  searchComicsAll,
+  fetchComicDiscover,
+  fetchComicDetails,
+  fetchComicPages,
+} = require('../services/comicEngine.cjs');
+
+function register(handle, { store, streamProxy, downloadManager }) {
+  const getComicSourcesFiltered = () => {
+    const stored = store.getJsonList('comicSources', []);
+    const merged = stored.length ? stored : DEFAULT_COMIC_SOURCES;
+    const defMap = new Map(DEFAULT_COMIC_SOURCES.map((d) => [d.id, d]));
+    const out = merged.map((s) => (defMap.has(s.id) ? { ...defMap.get(s.id), enabled: s.enabled, priority: s.priority } : s));
+    const existingIds = new Set(out.map((s) => s.id));
+    for (const d of DEFAULT_COMIC_SOURCES) {
+      if (!existingIds.has(d.id)) out.push(d);
+    }
+    return out
+      .filter((s) => s.category !== 'nsfw')
+      .sort((a, b) => (a.priority ?? 99) - (b.priority ?? 99));
+  };
+
+  const requireSource = id => {
+    const src = getComicSourcesFiltered().find(s => s.id === id);
+    if (!src) throw Error('漫画源已移除，请在书架中换源，原进度已保留');
+    return src;
+  };
+  handle('comic:sourcesList', () => getComicSourcesFiltered());
+  handle('comic:sourcesSave', (incoming) => {
+    store.saveJsonList('comicSources', (incoming || []).filter((s) => s.category !== 'nsfw'));
+    return getComicSourcesFiltered();
+  });
+  handle('comic:discover', () => fetchComicDiscover({ streamProxy }));
+  handle('comic:searchAll', ({ keyword }) =>
+    searchComicsAll(getComicSourcesFiltered(), keyword, { streamProxy })
+  );
+  handle('comic:details', ({ sourceId, comicItem }) => {
+    const src = requireSource(sourceId);
+    return fetchComicDetails(src, comicItem, streamProxy);
+  });
+  handle('comic:pages', ({ sourceId, chapter }) => {
+    const src = requireSource(sourceId);
+    return fetchComicPages(src, chapter, streamProxy);
+  });
+  handle('downloads:comicChapter', ({ comicTitle, chapter, sourceId, format }) => {
+    const src = requireSource(sourceId);
+    return downloadManager.enqueueComicChapter({ comicTitle, chapter, source: src, format });
+  });
+}
+
+module.exports = { id: 'comic', register };

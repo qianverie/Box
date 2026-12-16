@@ -6,6 +6,7 @@ const STATUS_TABS = [
   { id: 'history', label: '观看历史' },
   { id: 'all', label: '全部收藏' },
   { id: 'watching', label: '正在追' },
+  { id: 'unconfirmed', label: '未确认' },
   { id: 'wish', label: '想看' },
   { id: 'completed', label: '已看完' },
 ];
@@ -33,6 +34,7 @@ export default function LibraryView({
   onRemoveFavorite,
   onResumeHistory,
   onRemoveHistory,
+  onMigrate,
   onClearHistory,
 }) {
   const [tab, setTab] = useState('history');
@@ -48,6 +50,7 @@ export default function LibraryView({
 
   const filteredFavorites = useMemo(() => {
     if (tab === 'all') return favorites;
+    if (tab === 'unconfirmed') return favorites.filter(f => f.checkError && (f.status || 'watching') === 'watching');
     return favorites.filter((f) => (f.status || 'watching') === tab);
   }, [favorites, tab]);
 
@@ -60,7 +63,6 @@ export default function LibraryView({
     <div className="max-w-7xl mx-auto px-6 sm:px-10 py-8 space-y-6 pb-16">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <p className="text-[11px] text-zinc-500 uppercase tracking-widest mb-1">Personal Library</p>
           <h1 className="text-2xl font-bold text-white flex items-center gap-2.5 tracking-tight">
             {tab === 'history' ? (
               <Clock className="w-5 h-5 text-zinc-300" />
@@ -71,10 +73,8 @@ export default function LibraryView({
           </h1>
           <p className="text-xs text-zinc-400 mt-1.5">
             收藏追番 {favorites.length} 部
-            {newUpdatesCount > 0 ? (
+            {newUpdatesCount > 0 && (
               <span className="text-rose-400 font-medium">（有新集 {newUpdatesCount} 部）</span>
-            ) : (
-              '（有新集 0 部）'
             )}
             · 观看记录 {history.length} 条
             {updateSummary ? ` · ${updateSummary}` : ''}
@@ -99,7 +99,7 @@ export default function LibraryView({
               className="h-9 inline-flex items-center gap-1.5 px-3.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-xs font-medium text-rose-300 cursor-pointer transition-colors"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              清空历史记录
+              清空影视历史
             </button>
           )}
         </div>
@@ -113,6 +113,7 @@ export default function LibraryView({
               ? history.length
               : t.id === 'all'
               ? favorites.length
+              : t.id === 'unconfirmed' ? favorites.filter(f => f.checkError && (f.status || 'watching') === 'watching').length
               : favorites.filter((f) => (f.status || 'watching') === t.id).length;
           return (
             <button
@@ -148,13 +149,16 @@ export default function LibraryView({
                   progressPercent={pct}
                   onClick={() => onResumeHistory(item)}
                   actionSlot={
-                    <button
-                      onClick={() => onRemoveHistory(item.key)}
-                      className="p-1.5 rounded-lg bg-black/70 hover:bg-rose-500/85 text-zinc-200 hover:text-white transition-colors cursor-pointer"
-                      title="删除此记录"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    <div className="flex gap-1 items-center">
+                      <button className="bg-black/80 text-white rounded-lg px-2 py-1 text-xs hover:bg-emerald-700 cursor-pointer" onClick={() => onMigrate(item)}>换源</button>
+                      <button
+                        onClick={() => onRemoveHistory(item.key)}
+                        className="p-1.5 rounded-lg bg-black/70 hover:bg-rose-500/85 text-zinc-200 hover:text-white transition-colors cursor-pointer"
+                        title="删除此记录"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   }
                 />
               );
@@ -162,7 +166,7 @@ export default function LibraryView({
           </div>
         ) : (
           <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-14 text-center text-sm text-zinc-500">
-            还没有观看记录，去发现或搜索一部作品开始播放吧。
+            暂无观看记录
           </div>
         )
       ) : filteredFavorites.length > 0 ? (
@@ -172,8 +176,8 @@ export default function LibraryView({
               key={item.key}
               title={item.title}
               subtitle={
-                item.latestEpisode
-                  ? `${item.sourceName} · 更新至 ${item.latestEpisode}`
+                item.checkError ? <span className="text-amber-300" title={item.checkError}>{item.checkError}</span> : item.latestEpisode
+                  ? `${item.updateVia ? '备用 · ' + item.updateVia : item.sourceName} · 更新至 ${item.latestEpisode}`
                   : `${item.sourceName} · ${STATUS_LABEL[item.status] || '在看'}`
               }
               cover={item.cover}
@@ -189,13 +193,16 @@ export default function LibraryView({
               }
               onClick={() => onOpenFavorite(item)}
               actionSlot={
-                <button
-                  onClick={() => onRemoveFavorite(item.key)}
-                  className="p-1.5 rounded-lg bg-black/70 hover:bg-rose-500/85 text-zinc-200 hover:text-white transition-colors cursor-pointer"
-                  title="移出追番架"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+                <div className="flex gap-1 items-center">
+                  <button className="bg-black/80 text-white rounded-lg px-2 py-1 text-xs hover:bg-emerald-700 cursor-pointer" onClick={() => onMigrate(item)}>换源</button>
+                  <button
+                    onClick={() => onRemoveFavorite(item.key)}
+                    className="p-1.5 rounded-lg bg-black/70 hover:bg-rose-500/85 text-zinc-200 hover:text-white transition-colors cursor-pointer"
+                    title="移出追番架"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               }
             />
           ))}

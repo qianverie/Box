@@ -1,3 +1,4 @@
+import { useHandoff } from '../core/useWorkspace';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
@@ -38,7 +39,23 @@ export default function PlayerDetailView({
   const [detailError, setDetailError] = useState('');
 
   const [roadIndex, setRoadIndex] = useState(0);
-  const [episodeIndex, setEpisodeIndex] = useState(0);
+  const transferred = useHandoff(() => {
+    const video = document.querySelector('[data-cinema] video');
+    const loaded = video && video.readyState >= 1;
+    return {
+      detail, stream:streamInfo?.ok ? streamInfo : null,
+      context:currentEpisode ? {
+        manualPick:true, roadIndex, roadName:currentRoad.name, episodeIndex,
+        episodeName:currentEpisode.name, episodeUrl:currentEpisode.url,
+        currentTime:loaded ? video.currentTime : lastPosition.current,
+        paused:loaded ? video.paused : initialPlayContext?.paused,
+        volume:video?.volume, muted:video?.muted, speed:video?.playbackRate,
+      } : initialPlayContext,
+    };
+  });
+  const initialStream = useRef(transferred?.stream);
+  const [episodeIndex, setEpisodeIndex] = useState(initialPlayContext?.episodeIndex || 0);
+  const requestedIndex = useRef(initialPlayContext?.episodeIndex || 0);
   const [resumeTime, setResumeTime] = useState(0);
 
   const [sniffing, setSniffing] = useState(false);
@@ -58,8 +75,10 @@ export default function PlayerDetailView({
 
   const autoDiscoveredKeyRef = useRef('');
   const triedRoadsRef = useRef(new Set());
-  const failedSourceIdsRef = useRef(new Set());
-  const fallbackHopsRef = useRef(0);
+  const failedSourceIdsRef = useRef(new Set(initialPlayContext?.failedSourceIds || []));
+  const fallbackHopsRef = useRef(initialPlayContext?.fallbackHops || 0);
+  const lastPosition = useRef(initialPlayContext?.currentTime || 0);
+  const resolveId = useRef(0);
 
   useEffect(() => {
     if (animeItem.matchedSources?.length) {
@@ -104,14 +123,30 @@ export default function PlayerDetailView({
           const matchedRoad = roads.findIndex((r) => r.name === ctx.roadName);
           if (matchedRoad >= 0) rIdx = matchedRoad;
         }
-        if (
-          typeof ctx.episodeIndex === 'number' &&
-          roads[rIdx]?.episodes?.[ctx.episodeIndex]
-        ) {
+        if (typeof ctx.episodeIndex === 'number') {
           eIdx = ctx.episodeIndex;
+          if (ctx.episodeName && roads[rIdx]?.episodes?.[eIdx]?.name !== ctx.episodeName) {
+            const matches = roads[rIdx]?.episodes?.map((ep,i) => ep.name === ctx.episodeName ? i : -1).filter(i => i >= 0) || [];
+            if (matches.length !== 1) {
+              setAutoNotice('目录已变化，无法确定原集数，请手动选集或换源');
+              setEpisodeIndex(-1);
+              return;
+            }
+            eIdx = matches[0];
+          }
+          if (!roads[rIdx]?.episodes?.[eIdx]) {
+            const replacement = roads.findIndex(road => road.episodes?.[eIdx]);
+            if (replacement < 0) {
+              setAutoNotice('本源缺少上次播放的集数，请手动选集或换源');
+              setEpisodeIndex(-1);
+              return;
+            }
+            rIdx = replacement;
+          }
         }
         rTime = ctx.currentTime || 0;
       }
+      requestedIndex.current = eIdx;
       setRoadIndex(rIdx);
       setEpisodeIndex(eIdx);
       setResumeTime(rTime);
@@ -132,6 +167,10 @@ export default function PlayerDetailView({
       !animeItem.preloadedDetail;
 
     const load = async () => {
+      if (transferred?.detail?.roads?.length) {
+        applyDetailPayload(transferred.detail, initialPlayContext);
+        return;
+      }
       if (animeItem.preloadedDetail) {
         applyDetailPayload(animeItem.preloadedDetail, initialPlayContext);
         return;
@@ -201,6 +240,7 @@ export default function PlayerDetailView({
 
     return () => {
       cancelled = true;
+      resolveId.current += 1;
       window.animeBox.anime.cancelSniff().catch(() => {});
     };
   }, [animeItem.sourceId, animeItem.detailUrl]);
@@ -224,20 +264,18 @@ export default function PlayerDetailView({
     if (fallbackHopsRef.current >= 4) return false;
 
     for (let i = 0; i < roads.length; i += 1) {
-      if (i !== roadIndex && !triedRoadsRef.current.has(i) && roads[i]?.episodes?.length) {
+      if (i !== roadIndex && !triedRoadsRef.current.has(i) && roads[i]?.episodes?.[episodeIndex]) {
         fallbackHopsRef.current += 1;
         setAutoNotice(`${reasonMsg ? `${reasonMsg}，` : ''}已自动切至「${roads[i].name}」`);
+        setResumeTime(lastPosition.current);
         setRoadIndex(i);
-        if (episodeIndex >= roads[i].episodes.length) {
-          setEpisodeIndex(0);
-        }
         return true;
       }
     }
 
     failedSourceIdsRef.current.add(animeItem.sourceId);
     const nextSource = availableSources.find(
-      (s) => !failedSourceIdsRef.current.has(s.sourceId)
+      (s) => !failedSourceIdsRef.current.has(s.sourceId) && buildAnimeGroupInfo(s.title).key === buildAnimeGroupInfo(animeItem.title).key
     );
     if (nextSource) {
       fallbackHopsRef.current += 1;
@@ -248,7 +286,8 @@ export default function PlayerDetailView({
           cover: nextSource.cover || detail?.cover || animeItem.cover || '',
           matchedSources: availableSources,
         },
-        { manualPick: true, episodeIndex }
+        { manualPick: true, episodeIndex, currentTime: lastPosition.current,
+          failedSourceIds: [...failedSourceIdsRef.current], fallbackHops: fallbackHopsRef.current }
       );
       return true;
     }
@@ -258,31 +297,37 @@ export default function PlayerDetailView({
 
   const startResolveStream = async (ep) => {
     if (!ep) return;
+    const id = ++resolveId.current;
     onPlaybackStarted?.();
     triedRoadsRef.current.add(roadIndex);
     setSniffing(true);
     setStreamInfo(null);
     try {
       const res = await window.animeBox.anime.resolveStream(animeItem.sourceId, ep);
+      if (id !== resolveId.current) return;
       if (!res.ok) {
         const switched = tryAutoFallback('当前线路解析失败');
         if (switched) return;
       }
       setStreamInfo(res);
     } catch (err) {
+      if (id !== resolveId.current) return;
       const switched = tryAutoFallback('嗅探超时');
       if (!switched) {
         setStreamInfo({ ok: false, reason: err.message });
       }
     } finally {
-      setSniffing(false);
+      if (id === resolveId.current) setSniffing(false);
     }
   };
 
   useEffect(() => {
     if (currentEpisode) {
-      startResolveStream(currentEpisode);
-      if (favEntry?.hasNewEpisode && episodeIndex >= currentEpisodes.length - 1) {
+      if (initialStream.current && currentEpisode.url === initialPlayContext?.episodeUrl) {
+        setStreamInfo(initialStream.current);
+        initialStream.current = null;
+      } else startResolveStream(currentEpisode);
+      if (favEntry?.hasNewEpisode && currentEpisodes.length >= (favEntry.totalEpisodes || 0) && episodeIndex >= currentEpisodes.length - 1) {
         onToggleFavorite(
           {
             ...favEntry,
@@ -299,7 +344,10 @@ export default function PlayerDetailView({
   const handleSelectEpisode = (idx) => {
     fallbackHopsRef.current = 0;
     triedRoadsRef.current = new Set();
+    failedSourceIdsRef.current.clear();
+    lastPosition.current = 0;
     setResumeTime(0);
+    requestedIndex.current = idx;
     setEpisodeIndex(idx);
   };
 
@@ -308,12 +356,16 @@ export default function PlayerDetailView({
       fallbackHopsRef.current = 0;
       triedRoadsRef.current = new Set();
       setResumeTime(0);
+      failedSourceIdsRef.current.clear();
+      lastPosition.current = 0;
+      requestedIndex.current = episodeIndex + 1;
       setEpisodeIndex(episodeIndex + 1);
     }
   };
 
   const handleProgress = (currentTime, duration) => {
     if (!currentEpisode) return;
+    if (currentTime > 0) lastPosition.current = currentTime;
     onSaveHistory({
       key: animeKey,
       title: detail?.title || animeItem.title,
@@ -393,7 +445,7 @@ export default function PlayerDetailView({
       const picked = await window.animeBox.anime.pickBestSource({
         animeItem,
         matchedSources: availableSources,
-        episodeIndex,
+        episodeIndex: requestedIndex.current,
       });
       if (picked?.allSources?.length) setAvailableSources(picked.allSources);
       if (picked?.best) {
@@ -407,7 +459,7 @@ export default function PlayerDetailView({
             matchedSources: picked.allSources,
             preloadedDetail: bestDet,
           },
-          { manualPick: true, roadIndex: bestRoadIdx, episodeIndex: bestEpIdx }
+          { manualPick: true, roadIndex: bestRoadIdx, episodeIndex: bestEpIdx, currentTime: lastPosition.current }
         );
       } else {
         setAutoNotice('未检测到更优的直连源，可尝试切「内嵌原网页播放」');
@@ -432,7 +484,7 @@ export default function PlayerDetailView({
         cover: targetSourceItem.cover || detail?.cover || animeItem.cover || '',
         matchedSources: availableSources,
       },
-      { manualPick: true, episodeIndex }
+      { manualPick: true, episodeIndex: requestedIndex.current, currentTime: lastPosition.current }
     );
   };
 
@@ -454,7 +506,7 @@ export default function PlayerDetailView({
   };
 
   return (
-    <div className="pb-14">
+    <div data-cinema className="pb-14">
       {/* Top Cinema Action Bar */}
       <div className="max-w-7xl mx-auto px-6 sm:px-10 pt-5 pb-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3 text-xs">
@@ -563,7 +615,6 @@ export default function PlayerDetailView({
               <div className="font-semibold text-white">
                 专属播放记忆（仅对《{detail?.title || animeItem.title}》生效）
               </div>
-              <div className="text-zinc-400">设好后每次续播或切集自动生效，覆盖全局默认设置</div>
             </div>
             <div className="flex flex-wrap items-center gap-3">
               <label className="flex items-center gap-1.5">
@@ -612,8 +663,9 @@ export default function PlayerDetailView({
       )}
 
       {/* Full-Width Cinema Stage */}
-      <div className="max-w-7xl mx-auto px-6 sm:px-10">
+      <div data-stage className="max-w-7xl mx-auto px-6 sm:px-10">
         <VideoPlayer
+          transfer={transferred?.context}
           streamInfo={streamInfo}
           sniffing={sniffing || loadingDetail}
           sniffMessage={loadingDetail ? loadingHint : ''}
@@ -623,11 +675,12 @@ export default function PlayerDetailView({
           effectiveSpeed={animePref?.preferredSpeed}
           effectiveSkipIntro={animePref?.skipIntroSec}
           effectiveSkipOutro={animePref?.skipOutroSec}
-          hasNext={episodeIndex + 1 < currentEpisodes.length}
+          hasNext={episodeIndex >= 0 && episodeIndex + 1 < currentEpisodes.length}
           onNextEpisode={handleNextEpisode}
           onProgress={handleProgress}
           onRetrySniff={() => startResolveStream(currentEpisode)}
           onCancelSniff={() => {
+            resolveId.current += 1;
             window.animeBox.anime.cancelSniff().catch(() => {});
             setSniffing(false);
           }}
@@ -730,7 +783,7 @@ export default function PlayerDetailView({
             </div>
           ) : roads.length === 0 ? (
             <div className="py-8 text-center text-xs text-zinc-400">
-              当前片源未解析出剧集列表，可在上方直接切换其他来源。
+              当前片源未解析出剧集列表
             </div>
           ) : (
             <div className="space-y-4">
@@ -743,11 +796,15 @@ export default function PlayerDetailView({
                       key={`${road.name}-${idx}`}
                       onClick={() => {
                         fallbackHopsRef.current = 0;
+                        triedRoadsRef.current.clear();
+                        failedSourceIdsRef.current.clear();
                         setRoadIndex(idx);
-                        if (episodeIndex >= (road.episodes?.length || 0)) {
-                          setEpisodeIndex(0);
+                        if (!road.episodes?.[requestedIndex.current]) {
+                          setEpisodeIndex(-1);
+                          setAutoNotice('本线路缺少当前集，请重新选集');
                         }
-                        setResumeTime(0);
+                        else { setEpisodeIndex(requestedIndex.current); setAutoNotice(''); }
+                        setResumeTime(lastPosition.current);
                       }}
                       className={`px-3 py-1 rounded-lg border transition-colors cursor-pointer active:scale-[0.97] ${
                         idx === roadIndex
@@ -831,12 +888,8 @@ export default function PlayerDetailView({
                 <span className="text-xs text-zinc-400">正在播放：{currentEpisode.name}</span>
               )}
             </div>
-            {detail?.blurb ? (
+            {detail?.blurb && (
               <p className="text-xs text-zinc-400 leading-relaxed line-clamp-2">{detail.blurb}</p>
-            ) : (
-              <p className="text-xs text-zinc-500">
-                快捷键：Space 暂停 · 长按画面或 → 键 3.0x 快进 · 短按 → 快进 5s · W 窗口全屏 · F 系统全屏 · N 下一集
-              </p>
             )}
           </div>
         </div>

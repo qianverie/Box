@@ -1,30 +1,83 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import TitleBar, { DOMAIN_SUB_TABS } from './components/TitleBar.jsx';
+import ProgressDialog from './components/ProgressDialog.jsx';
+import React, { useEffect, useRef, useState } from 'react';
+import { useVideo } from './modules/video/useVideo';
+import { useAudioQueue } from './core/useAudioQueue';
+import { startDiscovery } from './core/useDiscovery';
+import TitleBar from './components/TitleBar.jsx';
+import Interlude from './components/Interlude.jsx';
 import WelcomeView from './components/WelcomeView.jsx';
-import DiscoverView from './components/DiscoverView.jsx';
-import IndexView from './components/IndexView.jsx';
-import ScheduleView from './components/ScheduleView.jsx';
-import SearchView from './components/SearchView.jsx';
-import LibraryView from './components/LibraryView.jsx';
-import SourcesView from './components/SourcesView.jsx';
 import DownloadsView from './components/DownloadsView.jsx';
-import PlayerDetailView from './components/PlayerDetailView.jsx';
-import ComicView from './components/ComicView.jsx';
-import ComicReader from './components/ComicReader.jsx';
-import NovelView from './components/NovelView.jsx';
-import NovelReader from './components/NovelReader.jsx';
-import MusicView from './components/MusicView.jsx';
-import PlatformsView from './components/PlatformsView.jsx';
+import { ModuleContext, configure, useModules } from './modules';
+import { Handoff, command, useWorkspace, useWindowEvent } from './core/useWorkspace';
+import { usePlaybackBridge } from './core/usePlaybackBridge';
+import WindowBar, { MusicRemote } from './components/WindowBar.jsx';
+import ModuleHost from './core/ModuleHost.jsx';
 import GlobalAudioBar from './components/GlobalAudioBar.jsx';
 import SettingsModal from './components/SettingsModal.jsx';
-import AdBlockModal from './components/AdBlockModal.jsx';
+import { SearchField, QuickSearch, focusSearch } from './components/SearchField.jsx';
+import './components/actions.css';
 
-export default function App() {
-  const [domain, setDomain] = useState('welcome'); // welcome | video | comic | novel | music | platforms
-  const [subPage, setSubPage] = useState('discover');
-  const [prevSubPage, setPrevSubPage] = useState('discover');
+export default function App({ boot }) {
+  const [config, setConfig] = useState(null);
+  const [error, setError] = useState('');
+  useWindowEvent(event => { if (event.type === 'config') setConfig(event.config); });
+  const read = () => window.animeBox.modules.get().then(setConfig).catch(e => setError(e.message));
+  useEffect(() => { read(); }, []);
+  const registry = React.useMemo(() => config && ({
+    ...configure(config), warning:config.warning,
+    change: async command => setConfig(await window.animeBox.modules.update(command)),
+    install: async () => {
+      const result = await window.animeBox.modules.install();
+      if (result) setConfig(result);
+      return !!result;
+    },
+  }), [config]);
+  if (!registry) return error ? <div className="p-8">模块配置读取失败　<button onClick={read}>重试</button></div> : null;
+  return <ModuleContext.Provider value={registry}><Workspace boot={boot} /></ModuleContext.Provider>;
+}
+
+function PopupFrame({ children }) {
+  return children;
+}
+
+function Workspace({ boot }) {
+  const popup = boot?.domain;
+  const Frame = popup ? PopupFrame : Interlude;
+  const [overview, setOverview] = useState(false);
+  const [mini, setMini] = useState(false);
+  const [audioDock, setAudioDock] = useState(null);
+  const Bar = popup ? WindowBar : TitleBar;
+  const registry = useModules();
+  const videoEnabled = !!registry.get('video');
+  const musicEnabled = !!registry.get('music');
+  const {
+    domain, subPage, detail, open: handleDomainChange, openDefault, setSubPage,
+    search, runSearchForDomain, resetSearch, setSearchQuery, setSearchScope, clearSearch,
+    detached, detach, busy, recall, notice, handoff,
+  } = useWorkspace(boot);
+  const home = !popup && domain === 'welcome' && !overview;
+  useEffect(() => {
+    if (!detail && subPage === 'discover') startDiscovery(domain);
+  }, [domain, subPage, detail]);
+  const goHome = () => {
+    setOverview(false);
+    handleDomainChange('welcome');
+  };
+  useEffect(() => { if (domain !== 'welcome') setOverview(false); }, [domain]);
+  const musicFlow = domain === 'music' && subPage === 'flow' && !mini;
+  const compactable = domain === 'music' || (!!detail?.item && ['comic','novel','video'].includes(domain));
+  const toggleMini = () => {
+    command('compact', !mini);
+    setMini(!mini);
+  };
+  useEffect(() => {
+    if (!compactable && mini) toggleMini();
+  }, [compactable, mini]);
+  useEffect(() => {
+    if (popup) document.title = registry.get(popup)?.name + ' · 追番盒';
+  }, [popup, registry]);
   const [usageStats, setUsageStats] = useState(null);
-  const [sessionSeconds, setSessionSeconds] = useState(0);
+  const sessionClock = useRef({ total:0, started:document.hidden ? null : performance.now() });
   const initialBootHandledRef = useRef(false);
 
   const [sources, setSources] = useState([]);
@@ -45,51 +98,23 @@ export default function App() {
     bossKeyEnabled: true,
     showWelcomeOnStartup: true,
   });
+  const theme = settings.theme === 'light' ? 'light' : 'dark';
+  React.useLayoutEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+  }, [theme]);
   const [adblockStats, setAdblockStats] = useState({ blockedCount: 0, recentBlocked: [] });
-  const [adblockOpen, setAdblockOpen] = useState(false);
+  const [quickOpen, setQuickOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
-  // Video Feeds & Schedule
-  const [calendar, setCalendar] = useState(null);
-  const [calendarLoading, setCalendarLoading] = useState(false);
-  const [feeds, setFeeds] = useState(null);
-  const [feedsPage, setFeedsPage] = useState(1);
-  const [feedsLoading, setFeedsLoading] = useState(false);
-
-  // Search States (per domain)
-  const [searchQuery, setSearchQuery] = useState('');
-  const [submittedQuery, setSubmittedQuery] = useState('');
-  const [searchScope, setSearchScope] = useState('all');
-  const [searchLoading, setSearchLoading] = useState(false);
-  const [videoSearchResults, setVideoSearchResults] = useState([]);
-  const [comicSearchResults, setComicSearchResults] = useState([]);
-  const [novelSearchResults, setNovelSearchResults] = useState([]);
-  const [musicSearchResults, setMusicSearchResults] = useState([]);
-
-  // Active Detail Readers / Players
-  const [activeAnime, setActiveAnime] = useState(null);
-  const [playContext, setPlayContext] = useState(null);
-  const [activeComic, setActiveComic] = useState(null);
-  const [comicContext, setComicContext] = useState(null);
-  const [activeNovel, setActiveNovel] = useState(null);
-  const [novelContext, setNovelContext] = useState(null);
-  const [musicStageOpen, setMusicStageOpen] = useState(false);
-
-  // Shared Global Audio Player State
-  const [audioQueue, setAudioQueue] = useState([]);
-  const [audioIndex, setAudioIndex] = useState(0);
-  const [resolvedTrack, setResolvedTrack] = useState(null);
-  const [audioCurrentTime, setAudioCurrentTime] = useState(0);
-  const [audioPauseSignal, setAudioPauseSignal] = useState(0);
+  const localAudio = useAudioQueue(domain === 'music' && subPage !== 'flow' && !!detail?.stage && !popup, musicEnabled, !popup);
+  const player = usePlaybackBridge(popup, detached.includes('music'), localAudio);
+  const {
+    audioQueue, audioIndex, resolvedTrack, audioCurrentTime, audioPauseSignal,
+    playMusicTrack, pauseGlobalAudio, stepAudioQueue, onProgressTick,
+  } = player;
 
   const [downloads, setDownloads] = useState([]);
-  const [checkingUpdates, setCheckingUpdates] = useState(false);
-  const [updateSummary, setUpdateSummary] = useState('');
-
-  const pauseGlobalAudio = useCallback(() => {
-    setAudioPauseSignal(Date.now());
-  }, []);
-
   const reloadAllState = () => {
     const api = window.animeBox;
     if (!api) return;
@@ -98,7 +123,7 @@ export default function App() {
       api.favorites.list(),
       api.history.list(),
       api.settings.get(),
-      api.settings.adblockStats(),
+      popup ? null : api.settings.adblockStats(),
       api.downloads.list(),
     ])
       .then(([srcs, favs, hist, cfg, stats, dls]) => {
@@ -109,8 +134,8 @@ export default function App() {
           setSettings(cfg);
           if (!initialBootHandledRef.current) {
             initialBootHandledRef.current = true;
-            if (cfg.showWelcomeOnStartup === false) {
-              setDomain((d) => (d === 'welcome' ? 'video' : d));
+            if (!popup && cfg.showWelcomeOnStartup === false) {
+              openDefault();
             }
           }
         }
@@ -120,29 +145,45 @@ export default function App() {
       .catch(() => {});
   };
 
+  useWindowEvent(({type, section, stats}) => {
+    if (type === 'stats') setAdblockStats(stats);
+    if (type !== 'refresh') return;
+    const api = window.animeBox;
+    if (section === 'history') api.history.list().then(setHistory);
+    else if (section === 'favorites') api.favorites.list().then(setFavorites);
+    else if (section === 'progress') {
+      api.favorites.list().then(setFavorites);
+      api.history.list().then(setHistory);
+    } else reloadAllState();
+  });
+
+  const navigateRef = useRef(handleDomainChange);
+  React.useLayoutEffect(() => { navigateRef.current = handleDomainChange; }, [handleDomainChange]);
   const domainRef = useRef(domain);
   const hasActiveAudioRef = useRef(false);
   useEffect(() => {
     domainRef.current = domain;
   }, [domain]);
   useEffect(() => {
-    hasActiveAudioRef.current = audioQueue.length > 0 && Boolean(resolvedTrack?.playUrl);
-  }, [audioQueue.length, resolvedTrack?.playUrl]);
+    hasActiveAudioRef.current = Boolean(musicEnabled && player.playing && resolvedTrack?.playUrl);
+  }, [musicEnabled, player.playing, resolvedTrack?.playUrl]);
 
   useEffect(() => {
     const api = window.animeBox;
     if (!api) return;
 
     reloadAllState();
-    loadCalendar(false);
-    const feedBootTimer = setTimeout(() => loadFeeds(1, false), 700);
-    api.usage?.sessionStart?.().then((st) => st && setUsageStats(st)).catch(() => {});
+    if (!popup) api.usage?.sessionStart?.().then((st) => st && setUsageStats(st)).catch(() => {});
 
-    const secTimer = setInterval(() => {
-      if (!document.hidden) setSessionSeconds((s) => s + 1);
-    }, 1000);
+    const onVisibility = () => {
+      const clock = sessionClock.current;
+      const now = performance.now();
+      if (clock.started !== null) clock.total += now - clock.started;
+      clock.started = document.hidden ? null : now;
+    };
+    if (!popup) document.addEventListener('visibilitychange', onVisibility);
 
-    const usageTickTimer = setInterval(() => {
+    const usageTickTimer = !popup && setInterval(() => {
       if (document.hidden) return;
       api.usage
         ?.tick?.({
@@ -159,12 +200,7 @@ export default function App() {
     });
 
     const unsubNav = api.appEvents?.onNavigate((nextPage) => {
-      setActiveAnime(null);
-      setActiveComic(null);
-      setActiveNovel(null);
-      setMusicStageOpen(false);
-      setDomain('video');
-      setSubPage(nextPage || 'discover');
+      navigateRef.current('video', nextPage || 'discover');
     });
 
     const unsubHidden = api.appEvents?.onHiddenToTray(() => {
@@ -183,17 +219,8 @@ export default function App() {
       if (cfg) setSettings(cfg);
     });
 
-    const timer = setInterval(() => {
-      api.settings
-        .adblockStats()
-        .then((s) => s && setAdblockStats(s))
-        .catch(() => {});
-    }, 3000);
-
     return () => {
-      clearTimeout(feedBootTimer);
-      clearInterval(timer);
-      clearInterval(secTimer);
+      document.removeEventListener('visibilitychange', onVisibility);
       clearInterval(usageTickTimer);
       unsubDl?.();
       unsubNav?.();
@@ -203,217 +230,18 @@ export default function App() {
     };
   }, []);
 
-  const loadCalendar = async (force = false) => {
-    setCalendarLoading(true);
-    try {
-      const data = await window.animeBox?.bangumi.calendar(force);
-      if (data) setCalendar(data);
-    } catch {
-      // ignore offline error
-    } finally {
-      setCalendarLoading(false);
+  const [migration, setMigration] = useState(null);
+  const openItem = (id, item, context = null) => {
+    if (id === 'video') pauseGlobalAudio();
+    if (id === 'comic' || id === 'novel') {
+      const key = item.key || [id, item.sourceId, item.detailUrl].join('::');
+      context = history.find(h => h.key === key) || context;
     }
+    handleDomainChange(id, null, { item, context });
   };
+  const openStage = () => handleDomainChange('music', 'flow', { stage: true });
 
-  const loadFeeds = async (nextPage = 1, force = false) => {
-    setFeedsLoading(true);
-    try {
-      const data = await window.animeBox?.discover.feeds(nextPage, force);
-      if (data) {
-        setFeeds(data);
-        setFeedsPage(nextPage);
-      }
-    } catch {
-      // ignore offline error
-    } finally {
-      setFeedsLoading(false);
-    }
-  };
-
-  const handleDomainChange = (nextDomain, nextSubPage = null) => {
-    setActiveAnime(null);
-    setActiveComic(null);
-    setActiveNovel(null);
-    setMusicStageOpen(false);
-    setDomain(nextDomain);
-    if (nextDomain === 'welcome') return;
-    const tabs = DOMAIN_SUB_TABS[nextDomain] || [];
-    if (nextSubPage && tabs.some((t) => t.id === nextSubPage)) {
-      setSubPage(nextSubPage);
-    } else if (!tabs.some((t) => t.id === subPage)) {
-      setSubPage(tabs[0]?.id || 'discover');
-    }
-  };
-
-  const runSearchForDomain = async (targetDomain, rawQuery, nextScope = searchScope) => {
-    const q = (rawQuery || '').trim();
-    if (!q) return;
-
-    const effectiveDomain =
-      targetDomain === 'platforms' || targetDomain === 'welcome' ? 'video' : targetDomain;
-
-    setDomain(effectiveDomain);
-    setSubPage('search');
-    setActiveAnime(null);
-    setActiveComic(null);
-    setActiveNovel(null);
-    setMusicStageOpen(false);
-    setSearchScope(nextScope);
-    setSearchQuery(q);
-    setSubmittedQuery(q);
-    setSearchLoading(true);
-
-    try {
-      if (effectiveDomain === 'video') {
-        setVideoSearchResults([]);
-        const res = await window.animeBox.anime.searchAll(q, nextScope);
-        setVideoSearchResults(res || []);
-      } else if (effectiveDomain === 'comic') {
-        setComicSearchResults([]);
-        const res = await window.animeBox.comic.searchAll(q, nextScope);
-        setComicSearchResults(res || []);
-      } else if (effectiveDomain === 'novel') {
-        setNovelSearchResults([]);
-        const res = await window.animeBox.novel.searchAll(q, nextScope);
-        setNovelSearchResults(res || []);
-      } else if (effectiveDomain === 'music') {
-        setMusicSearchResults([]);
-        const res = await window.animeBox.music.searchAll(q);
-        setMusicSearchResults(res || []);
-      }
-    } catch {
-      // keep empty array
-    } finally {
-      setSearchLoading(false);
-    }
-  };
-
-  // Detail Openers
-  const openAnimeDetail = (animeItem, initialCtx = null) => {
-    pauseGlobalAudio();
-    setPrevSubPage(subPage);
-    setDomain('video');
-    setPlayContext(initialCtx);
-    setActiveAnime(animeItem);
-  };
-
-  const openComicDetail = (comicItem, initialCtx = null) => {
-    setPrevSubPage(subPage);
-    setDomain('comic');
-    setComicContext(initialCtx);
-    setActiveComic(comicItem);
-  };
-
-  const openNovelDetail = (novelItem, initialCtx = null) => {
-    setPrevSubPage(subPage);
-    setDomain('novel');
-    setNovelContext(initialCtx);
-    setActiveNovel(novelItem);
-  };
-
-  const playMusicTrack = async (track, listQueue = null, idx = 0) => {
-    const queue = listQueue?.length ? listQueue : [track];
-    setAudioQueue(queue);
-    setAudioIndex(idx);
-    setResolvedTrack(null);
-    try {
-      const res = await window.animeBox.music.resolveTrack(track);
-      if (res?.ok) {
-        setResolvedTrack(res);
-      } else {
-        setResolvedTrack({ ok: false, reason: res?.reason || '暂无可播直链' });
-      }
-    } catch (err) {
-      setResolvedTrack({ ok: false, reason: err.message });
-    }
-  };
-
-  const stepAudioQueue = useCallback(
-    (delta, loopMode = 'list') => {
-      if (!audioQueue.length) return;
-      let nextIdx = audioIndex + delta;
-      if (loopMode === 'shuffle' && audioQueue.length > 1) {
-        nextIdx = Math.floor(Math.random() * audioQueue.length);
-      } else {
-        nextIdx = (nextIdx + audioQueue.length) % audioQueue.length;
-      }
-      playMusicTrack(audioQueue[nextIdx], audioQueue, nextIdx);
-    },
-    [audioQueue, audioIndex]
-  );
-
-  const handleResumeHistory = (histItem) => {
-    if (histItem.mediaType === 'comic') {
-      openComicDetail(
-        {
-          title: histItem.title,
-          cover: histItem.cover,
-          sourceId: histItem.sourceId,
-          sourceName: histItem.sourceName,
-          category: 'comic',
-          detailUrl: histItem.detailUrl,
-        },
-        {
-          chapterIndex: histItem.chapterIndex || 0,
-          pageIndex: histItem.pageIndex || 0,
-        }
-      );
-      return;
-    }
-    if (histItem.mediaType === 'novel') {
-      openNovelDetail(
-        {
-          title: histItem.title,
-          cover: histItem.cover,
-          sourceId: histItem.sourceId,
-          sourceName: histItem.sourceName,
-          category: 'novel',
-          detailUrl: histItem.detailUrl,
-        },
-        {
-          chapterIndex: histItem.chapterIndex || 0,
-          scrollRatio: histItem.scrollRatio || 0,
-        }
-      );
-      return;
-    }
-    openAnimeDetail(
-      {
-        title: histItem.title,
-        cover: histItem.cover,
-        sourceId: histItem.sourceId,
-        sourceName: histItem.sourceName,
-        category: histItem.category || 'anime',
-        detailUrl: histItem.detailUrl,
-      },
-      {
-        roadName: histItem.roadName,
-        episodeIndex: histItem.episodeIndex,
-        currentTime: histItem.currentTime,
-      }
-    );
-  };
-
-  const handleOpenFavorite = (favItem) => {
-    const matchedHist = history.find((h) => h.key === favItem.key);
-    openAnimeDetail(
-      {
-        title: favItem.title,
-        cover: favItem.cover,
-        sourceId: favItem.sourceId,
-        sourceName: favItem.sourceName,
-        category: favItem.category || 'anime',
-        detailUrl: favItem.detailUrl,
-      },
-      matchedHist
-        ? {
-            roadName: matchedHist.roadName,
-            episodeIndex: matchedHist.episodeIndex,
-            currentTime: matchedHist.currentTime,
-          }
-        : null
-    );
-  };
+  const handleResumeHistory = item => openItem(item.mediaType || 'video', item, item);
 
   const handleToggleFavorite = async (item, forceUpsert = false) => {
     const exists = favorites.some((f) => f.key === item.key);
@@ -443,41 +271,16 @@ export default function App() {
       setSources(srcs || []);
       setFavorites(favs || []);
       setHistory(hist || []);
-      loadFeeds(feedsPage, true);
+      if (videoEnabled) loadFeeds(feedsPage, true);
     }
   };
 
-  const handleCheckUpdates = async () => {
-    if (checkingUpdates) return;
-    setCheckingUpdates(true);
-    setUpdateSummary('');
-    try {
-      const res = await window.animeBox.favorites.checkUpdates();
-      if (res?.favorites) setFavorites(res.favorites);
-      setUpdateSummary(`已检查 ${res.checkedCount || 0} 部在追作品，发现 ${res.newCount || 0} 部更新`);
-    } finally {
-      setCheckingUpdates(false);
-    }
-  };
-
-  const handleAddFavoriteQuick = (item) => {
-    if (!item?.detailUrl) return;
-    const key = `${item.sourceId}::${item.detailUrl}`;
-    handleToggleFavorite(
-      {
-        key,
-        mediaType: 'video',
-        title: item.title,
-        cover: item.cover,
-        sourceId: item.sourceId,
-        sourceName: item.sourceName,
-        category: item.category || 'anime',
-        detailUrl: item.detailUrl,
-        status: 'watching',
-      },
-      true
-    );
-  };
+  const video = useVideo({
+    enabled: videoEnabled && (!popup || popup === 'video'), backgroundChecks: !popup,
+    needsHome: overview || (domain === 'video' && !detail && ['discover','schedule'].includes(subPage)),
+    settings, history, setFavorites, handleToggleFavorite, openItem, handleResumeHistory,
+  });
+  const { calendar, feeds, loadFeeds, feedsPage, ruleCount, setRuleCount } = video;
 
   const activeDownloadsCount = downloads.filter(
     (d) => d.status === 'downloading' || d.status === 'resolving'
@@ -486,9 +289,24 @@ export default function App() {
     (f) => (!f.mediaType || f.mediaType === 'video') && f.hasNewEpisode
   ).length;
 
-  const isDetailView = Boolean(
-    activeAnime || activeComic || activeNovel || (domain === 'music' && musicStageOpen)
-  );
+  const isDetailView = Boolean(detail) && !musicFlow;
+  const searchPage = !detail && subPage === 'search' && registry.get(domain)?.search;
+  const onTab = page => {
+    if (page === 'search' && searchPage && focusSearch()) return;
+    setSubPage(page);
+  };
+  useEffect(() => {
+    if (mini || !registry.searchable.length) return;
+    const shortcut = e => {
+      if (e.defaultPrevented || e.isComposing || !(e.ctrlKey || e.metaKey) || e.altKey ||
+          e.key.toLowerCase() !== 'k' || document.querySelector('.anim-modal,dialog[open],[role="dialog"]')) return;
+      e.preventDefault();
+      if (!focusSearch()) setQuickOpen(true);
+    };
+    window.addEventListener('keydown', shortcut);
+    return () => window.removeEventListener('keydown', shortcut);
+  }, [mini, registry]);
+  useEffect(() => { setQuickOpen(false); }, [domain, subPage, mini]);
 
   const renderDownloadsCenter = () => (
     <DownloadsView
@@ -497,265 +315,107 @@ export default function App() {
       onCancel={async (id) => setDownloads(await window.animeBox.downloads.cancel(id))}
       onRemove={async (id, del) => setDownloads(await window.animeBox.downloads.remove(id, del))}
       onShowInFolder={(p) => window.animeBox.downloads.showInFolder(p)}
-      onChooseDir={async () => {
-        const updated = await window.animeBox.downloads.chooseDir();
-        if (updated) setSettings(updated);
-      }}
     />
   );
 
   return (
     <div className="h-screen w-screen flex flex-col bg-[#07080c] text-zinc-100 overflow-hidden select-none">
-      <TitleBar
+      <Frame home={home} domain={domain} detached={detached}
+        onOpen={id => id === 'welcome' ? goHome() : handleDomainChange(id)}>
+      <Bar
+        audioDockRef={setAudioDock}
+        {...{detached,detach,busy,recall,mini,toggleMini,compactable}}
+        theme={theme}
+        onThemeChange={() => handleUpdateSettings({ theme: theme === 'dark' ? 'light' : 'dark' })}
         domain={domain}
         onDomainChange={handleDomainChange}
-        onGoHome={() => handleDomainChange('welcome')}
+        home={home}
+        onOverview={() => setOverview(true)}
+        onGoHome={goHome}
         subPage={subPage}
         isDetailView={isDetailView}
-        onSubPageChange={(next) => {
-          setActiveAnime(null);
-          setActiveComic(null);
-          setActiveNovel(null);
-          setMusicStageOpen(false);
-          setSubPage(next);
-        }}
-        searchQuery={searchQuery}
-        onSearchQueryChange={setSearchQuery}
-        onSearchSubmit={(q) => runSearchForDomain(domain, q)}
-        blockedCount={adblockStats.blockedCount || 0}
+        onSubPageChange={onTab}
+        onQuickSearch={() => setQuickOpen(true)}
         newUpdatesCount={newUpdatesCount}
         activeDownloadsCount={activeDownloadsCount}
-        onOpenAdBlock={() => setAdblockOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
-      <main className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
+      {notice && <div role="status" className={'text-xs py-2 text-center text-amber-300 ' + (home ? 'absolute bottom-4 inset-x-4 z-50 bg-zinc-900' : '')}>{notice}</div>}
+      {!home && !popup && videoEnabled && ruleCount > 0 && settings.checkVideoRules && !isDetailView && subPage !== 'sources' && (
+        <div className="flex gap-4 justify-center items-center bg-emerald-400/10 text-emerald-200 text-xs py-2">
+          发现 {ruleCount} 项影视规则更新
+          <button className="underline cursor-pointer" onClick={() => { handleDomainChange('video', 'sources'); }}>查看变更</button>
+          <button className="text-zinc-400 cursor-pointer" onClick={() => setRuleCount(0)}>稍后</button>
+        </div>
+      )}
+      {!home && <main data-section={domain} data-view={detail ? "detail" : subPage} data-compact={mini ? domain : undefined} hidden={mini && domain === 'music'} className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
         <div
-          key={`${domain}-${subPage}-${activeAnime?.detailUrl || ''}-${activeComic?.detailUrl || ''}-${activeNovel?.detailUrl || ''}-${musicStageOpen}`}
-          className="anim-page"
+          key={JSON.stringify([domain, subPage, detail?.item?.detailUrl, detail?.stage])}
+          className={domain === 'music' && subPage === 'flow' ? undefined : 'anim-page'}
+          style={musicFlow ? {height:'100%', overflow:'hidden'} : undefined}
         >
+          {searchPage && <SearchField target={registry.get(domain)}
+            value={search.draft} onChange={setSearchQuery} onClear={resetSearch} filled={!!search.query}
+            onSubmit={q => runSearchForDomain(domain, q)}/>}
           {domain === 'welcome' ? (
             <WelcomeView
-              brandName="追番盒 · 视听中枢"
               personalMode={false}
-              history={history}
-              favorites={favorites}
-              downloads={downloads}
+              history={history.filter(row => registry.get(row.mediaType || 'video'))}
               calendar={calendar}
-              feeds={feeds}
+              feeds={videoEnabled ? feeds : null}
               usageStats={usageStats}
-              sessionSeconds={sessionSeconds}
-              blockedCount={adblockStats.blockedCount || 0}
+              sessionClock={sessionClock.current}
               activeTrack={audioQueue[audioIndex] || null}
               resolvedTrack={resolvedTrack}
               onNavigateDomain={(dom, sub) => handleDomainChange(dom, sub)}
               onQuickSearch={(dom, q) => runSearchForDomain(dom, q)}
               onResumeHistory={handleResumeHistory}
-              onOpenDirectItem={(item) => openAnimeDetail(item, null)}
+              onOpenDirectItem={(item) => openItem('video', item, null)}
               onPlayTrack={playMusicTrack}
-              onOpenMusicStage={() => {
-                setDomain('music');
-                setMusicStageOpen(true);
-              }}
-              onOpenAdBlock={() => setAdblockOpen(true)}
+              onResumeTrack={player.resumeTrack}
+              playing={player.playing}
+              onOpenMusicStage={openStage}
               onUsageMetaChange={(next) => setUsageStats(next)}
             />
-          ) : domain === 'video' ? (
-            activeAnime ? (
-              <PlayerDetailView
-                animeItem={activeAnime}
-                initialPlayContext={playContext}
-                favorites={favorites}
-                settings={settings}
-                onBack={() => {
-                  setActiveAnime(null);
-                  setSubPage(prevSubPage);
-                }}
-                onToggleFavorite={handleToggleFavorite}
-                onSaveHistory={handleSaveHistory}
-                onSwitchAnimeSource={(alt, ctx = null) => openAnimeDetail(alt, ctx)}
-                onJumpCrossMedia={(targetDom, kw) => runSearchForDomain(targetDom, kw)}
-                onPlaybackStarted={pauseGlobalAudio}
-              />
-            ) : subPage === 'discover' ? (
-              <DiscoverView
-                calendar={calendar}
-                feeds={feeds}
-                feedsLoading={feedsLoading}
-                settings={settings}
-                sources={sources}
-                favorites={favorites}
-                onQuickSearch={(q) => runSearchForDomain('video', q)}
-                onOpenDirectItem={(item) => {
-                  pauseGlobalAudio();
-                  openAnimeDetail(item, null);
-                }}
-                onRefreshFeeds={() => loadFeeds(feedsPage >= 5 ? 1 : feedsPage + 1, true)}
-                onAddFavoriteQuick={handleAddFavoriteQuick}
-                onGoIndex={() => setSubPage('index')}
-                onGoSchedule={() => setSubPage('schedule')}
-                onGoSources={() => setSubPage('sources')}
-                onPlaybackStarted={pauseGlobalAudio}
-              />
-            ) : subPage === 'index' ? (
-              <IndexView
-                settings={settings}
-                onOpenDirectItem={(item) => openAnimeDetail(item, null)}
-              />
-            ) : subPage === 'schedule' ? (
-              <ScheduleView
-                calendar={calendar}
-                loading={calendarLoading}
-                onRefresh={() => loadCalendar(true)}
-                onSelectAnime={(q) => runSearchForDomain('video', q)}
-              />
-            ) : subPage === 'search' ? (
-              <SearchView
-                query={submittedQuery}
-                scope={searchScope}
-                onScopeChange={(nextScope) => {
-                  setSearchScope(nextScope);
-                  if (submittedQuery) runSearchForDomain('video', submittedQuery, nextScope);
-                }}
-                settings={settings}
-                loading={searchLoading}
-                results={videoSearchResults}
-                sources={sources}
-                onSelectAnime={(item) => openAnimeDetail(item, null)}
-                onRetrySearch={(q, sc) => runSearchForDomain('video', q, sc)}
-              />
-            ) : subPage === 'library' ? (
-              <LibraryView
-                favorites={favorites}
-                history={history}
-                checkingUpdates={checkingUpdates}
-                updateSummary={updateSummary}
-                onCheckUpdates={handleCheckUpdates}
-                onOpenFavorite={handleOpenFavorite}
-                onRemoveFavorite={async (k) => setFavorites(await window.animeBox.favorites.remove(k))}
-                onResumeHistory={handleResumeHistory}
-                onRemoveHistory={async (k) => setHistory(await window.animeBox.history.remove(k))}
-                onClearHistory={async () => setHistory(await window.animeBox.history.clear())}
-              />
-            ) : subPage === 'downloads' ? (
-              renderDownloadsCenter()
-            ) : (
-              <SourcesView
-                sources={sources}
-                settings={settings}
-                onSaveSources={async (next) => setSources(await window.animeBox.sources.save(next))}
-                onUpdateBaseUrl={async (id, url) =>
-                  setSources(await window.animeBox.sources.updateBaseUrl(id, url))
-                }
-                onResetDefaults={async () => setSources(await window.animeBox.sources.reset())}
-                onInstallKazumiRule={async (name) =>
-                  setSources(await window.animeBox.sources.kazumiInstall(name))
-                }
-              />
-            )
-          ) : domain === 'comic' ? (
-            activeComic ? (
-              <ComicReader
-                comicItem={activeComic}
-                initialContext={comicContext}
-                favorites={favorites}
-                settings={settings}
-                onBack={() => {
-                  setActiveComic(null);
-                  setSubPage(prevSubPage);
-                }}
-                onToggleFavorite={handleToggleFavorite}
-                onSaveHistory={handleSaveHistory}
-                onUpdateSettings={handleUpdateSettings}
-                onJumpCrossMedia={(targetDom, kw) => runSearchForDomain(targetDom, kw)}
-              />
-            ) : subPage === 'downloads' ? (
-              renderDownloadsCenter()
-            ) : (
-              <ComicView
-                subPage={subPage}
-                settings={settings}
-                searchQuery={submittedQuery}
-                searchScope={searchScope}
-                onSearchScopeChange={setSearchScope}
-                searchLoading={searchLoading}
-                searchResults={comicSearchResults}
-                onRetrySearch={(q, sc) => runSearchForDomain('comic', q, sc)}
-                favorites={favorites}
-                history={history}
-                onOpenComic={openComicDetail}
-                onRemoveFavorite={async (k) => setFavorites(await window.animeBox.favorites.remove(k))}
-                onRemoveHistory={async (k) => setHistory(await window.animeBox.history.remove(k))}
-              />
-            )
-          ) : domain === 'novel' ? (
-            activeNovel ? (
-              <NovelReader
-                novelItem={activeNovel}
-                initialContext={novelContext}
-                favorites={favorites}
-                settings={settings}
-                onBack={() => {
-                  setActiveNovel(null);
-                  setSubPage(prevSubPage);
-                }}
-                onToggleFavorite={handleToggleFavorite}
-                onSaveHistory={handleSaveHistory}
-                onUpdateSettings={handleUpdateSettings}
-                onJumpCrossMedia={(targetDom, kw) => runSearchForDomain(targetDom, kw)}
-                onAudioPlaybackStarted={pauseGlobalAudio}
-              />
-            ) : subPage === 'downloads' ? (
-              renderDownloadsCenter()
-            ) : (
-              <NovelView
-                subPage={subPage}
-                settings={settings}
-                searchQuery={submittedQuery}
-                searchLoading={searchLoading}
-                searchResults={novelSearchResults}
-                favorites={favorites}
-                history={history}
-                onOpenNovel={openNovelDetail}
-                onRemoveFavorite={async (k) => setFavorites(await window.animeBox.favorites.remove(k))}
-                onRemoveHistory={async (k) => setHistory(await window.animeBox.history.remove(k))}
-              />
-            )
-          ) : domain === 'music' ? (
-            subPage === 'downloads' && !musicStageOpen ? (
-              renderDownloadsCenter()
-            ) : (
-              <MusicView
-                subPage={musicStageOpen ? 'stage' : subPage}
-                searchQuery={submittedQuery}
-                searchLoading={searchLoading}
-                searchResults={musicSearchResults}
-                favorites={favorites}
-                activeTrack={audioQueue[audioIndex] || null}
-                resolvedTrack={resolvedTrack}
-                audioCurrentTime={audioCurrentTime}
-                onPlayTrack={playMusicTrack}
-                onToggleFavorite={handleToggleFavorite}
-                onOpenStage={() => setMusicStageOpen(true)}
-                onBackFromStage={() => setMusicStageOpen(false)}
-                onJumpCrossMedia={(targetDom, kw) => {
-                  setMusicStageOpen(false);
-                  runSearchForDomain(targetDom, kw);
-                }}
-              />
-            )
           ) : (
-            <PlatformsView
-              mode={subPage === 'iptv' ? 'iptv' : 'webview'}
-              onModeChange={(m) => setSubPage(m === 'iptv' ? 'iptv' : 'webview')}
-              onJumpSearch={(targetDom, kw) => runSearchForDomain(targetDom, kw)}
-              onPlaybackStarted={pauseGlobalAudio}
+            <Handoff.Provider value={handoff}>
+            <ModuleHost
+              module={registry.get(domain)}
+              onHome={goHome}
+              services={{
+                navigation: {
+                  subPage, setSubPage, detail, runSearchForDomain, renderDownloadsCenter,
+                  openDetail: (item, context) => openItem(domain, item, context),
+                  closeDetail: () => handleDomainChange(domain),
+                },
+                library: {
+                  settings, favorites, history, setFavorites, setHistory, onMigrate: setMigration,
+                  handleToggleFavorite, handleSaveHistory, handleUpdateSettings,
+                },
+                video: { ...video, sources, setSources },
+                player: {
+                  audioQueue, audioIndex, resolvedTrack, audioCurrentTime,
+                  transport:player.transport, playMusicTrack, playing:player.playing, enqueueNext:player.enqueueNext, pauseGlobalAudio, openStage,
+                },
+                search: {
+                  submittedQuery: search.query, searchScope: search.scope, searchLoading: search.loading,
+                  searchResults: search.results, setSearchScope, clearSearch,
+                },
+              }}
             />
+            </Handoff.Provider>
           )}
         </div>
-      </main>
-
-      <GlobalAudioBar
+      </main>}
+      {/* The full transport shares the content column, never the rail's height. */}
+      {!popup && musicEnabled && <GlobalAudioBar
+        transport={player.transport}
+        hideControls={musicFlow || home}
+        audioDock={audioDock}
+        onResume={player.resumeTrack}
+        onPlaybackFailure={player.failPlayback}
+        onPlayingChange={player.setPlaying}
         queue={audioQueue}
         currentIndex={audioIndex}
         resolvedTrack={resolvedTrack}
@@ -763,40 +423,38 @@ export default function App() {
         onSelectIndex={(i) => audioQueue[i] && playMusicTrack(audioQueue[i], audioQueue, i)}
         onPrev={(loop) => stepAudioQueue(-1, loop)}
         onNext={(loop) => stepAudioQueue(1, loop)}
-        onOpenFullMusic={() => {
-          setDomain('music');
-          setMusicStageOpen(true);
-        }}
+        onOpenFullMusic={openStage}
         externalPauseSignal={audioPauseSignal}
-        onProgressTick={(t) => setAudioCurrentTime(t)}
-      />
+        onProgressTick={onProgressTick}
+      />}
+      </Frame>
 
+      {popup === 'music' && !musicFlow && <MusicRemote player={player} mini={mini} expand={toggleMini}/>}
+
+      {quickOpen && <QuickSearch domain={domain} search={search}
+        close={() => setQuickOpen(false)} submit={runSearchForDomain}/>}
       <SettingsModal
+        onLaunch={(id, page) => { handleDomainChange(id,page); setSettingsOpen(false); }}
         open={settingsOpen}
         settings={settings}
-        blockedCount={adblockStats.blockedCount || 0}
+        stats={adblockStats}
+        onClearStats={async () => setAdblockStats(await window.animeBox.settings.adblockClear())}
         onUpdate={handleUpdateSettings}
         onBackupImported={reloadAllState}
         onOpenSourceManager={(targetDomain) => {
-          setActiveAnime(null);
-          setActiveComic(null);
-          setActiveNovel(null);
-          setMusicStageOpen(false);
-          setDomain(targetDomain);
-          setSubPage('sources');
+          handleDomainChange(targetDomain, 'sources');
           setSettingsOpen(false);
         }}
         onClose={() => setSettingsOpen(false)}
       />
 
-      <AdBlockModal
-        open={adblockOpen}
-        stats={adblockStats}
-        settings={settings}
-        onUpdateSettings={handleUpdateSettings}
-        onClearStats={async () => setAdblockStats(await window.animeBox.settings.adblockClear())}
-        onClose={() => setAdblockOpen(false)}
-      />
+      {migration && <ProgressDialog item={migration} onClose={() => setMigration(null)}
+        onChange={next => {
+          setFavorites(next.favorites);
+          setHistory(next.history);
+        }}
+      />}
+
     </div>
   );
 }

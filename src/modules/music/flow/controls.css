@@ -1,0 +1,475 @@
+/* All six targets share a single coordinate system in both listening modes. */
+#app #deck {
+  --key: clamp(39px, 3.5cqw, 72px);
+  --height: clamp(34px, min(3cqw, 5.4cqh), 57px);
+  --cut: calc(var(--height) * 0.19);
+  --plate: color-mix(in srgb, var(--fg) 9%, var(--base) 72%);
+  --seam: color-mix(in srgb, var(--fg) 17%, transparent);
+  --hard: cubic-bezier(0.17, 0.84, 0.21, 1);
+  position: absolute;
+  z-index: 8;
+  isolation: isolate;
+  inset: var(--bar) var(--pad) auto auto;
+  display: flex;
+  align-items: center;
+  gap: calc(var(--key) * 0.35);
+  transform: translateY(-50%);
+  height: var(--height);
+  color: var(--fg);
+  transition:
+    top 0.42s var(--hard),
+    opacity 0.24s;
+}
+#app #deck #volume,
+#app #deck #switches,
+#app #deck #tools {
+  display: flex;
+  align-items: center;
+  position: relative;
+  inset: auto;
+  gap: 0;
+  height: 100%;
+  transform: none;
+  margin: 0;
+  transition: none;
+  opacity: 1;
+  color: inherit;
+}
+#app #deck #tools::before {
+  content: none;
+}
+#app #deck #tools {
+  margin-left: calc(var(--key) * 0.22);
+  order: 2;
+}
+#app #deck #switches {
+  padding-inline: calc(var(--cut) * 0.5);
+  isolation: isolate;
+}
+#app #deck #tools {
+  padding-right: calc(var(--cut) * 0.5);
+}
+#app #deck #switches:before,
+#app #deck #tools:after {
+  content: '';
+  position: absolute;
+  z-index: -2;
+  inset: 1px 0;
+  background:
+    linear-gradient(var(--seam), var(--seam)) left bottom/100% 1px no-repeat,
+    var(--plate);
+  clip-path: polygon(var(--cut) 0, 100% 0, calc(100% - var(--cut)) 100%, 0 100%);
+}
+#app #deck #switches:before {
+  width: calc(var(--key) * 2 + var(--cut));
+}
+#app #deck #tools:after {
+  left: calc(var(--cut) * -0.5);
+  background-color: color-mix(in srgb, var(--fg) 5%, var(--base) 48%);
+}
+#app #deck #switches .shuttle {
+  position: absolute;
+  inset: 1px auto 1px 0;
+  width: calc(var(--key) + var(--cut));
+  background: color-mix(in srgb, var(--fg) 19%, transparent);
+  clip-path: polygon(var(--cut) 0, 100% 0, calc(100% - var(--cut)) 100%, 0 100%);
+  transform: translate3d(var(--keyX, 0px), 0, 0);
+  opacity: 0;
+  transition:
+    opacity 0.11s,
+    transform 0.145s var(--hard);
+  pointer-events: none;
+}
+#app #deck #switches.over .shuttle {
+  opacity: 1;
+}
+#app #deck #switches .shuttle:after {
+  content: '';
+  position: absolute;
+  inset: auto 32% 0 23%;
+  height: 2px;
+  background: var(--fg);
+}
+#app #deck #switches button,
+#app #deck #volume #speaker {
+  z-index: 1;
+  position: relative;
+  display: inline-flex;
+  inset: auto;
+  width: var(--key);
+  height: 100%;
+  padding: 0;
+  margin: 0;
+  transform: none;
+  border: 0;
+  outline-offset: -3px;
+  opacity: 1;
+  touch-action: manipulation;
+  color: color-mix(in srgb, var(--fg) 83%, transparent);
+  transition: color 0.1s;
+}
+#app #deck #switches button:before {
+  content: '';
+  pointer-events: none;
+  position: absolute;
+  inset: 1px calc(var(--cut) * -0.5);
+  z-index: -1;
+  background: var(--fg);
+  opacity: 0;
+  transform: scaleY(0.66);
+  transition:
+    transform 0.13s var(--hard),
+    opacity 0.15s;
+  clip-path: polygon(var(--cut) 0, 100% 0, calc(100% - var(--cut)) 100%, 0 100%);
+}
+#app #deck #switches button:is(:active, [aria-pressed='true'], [aria-expanded='true']) {
+  color: var(--base);
+}
+#app #deck #switches button:is(:active, [aria-pressed='true'], [aria-expanded='true']):before {
+  opacity: 1;
+  transform: none;
+}
+#app #deck #switches button:active:before {
+  transition: none;
+}
+#app #deck #switches button:after {
+  content: '';
+  position: absolute;
+  left: 100%;
+  top: 26%;
+  width: 1px;
+  height: 48%;
+  background: var(--seam);
+  transform: skewX(-11deg);
+  pointer-events: none;
+}
+#app #deck #switches :is(#sleep, #immersive, #screen):after {
+  display: none;
+}
+#app #deck #switches #screen {
+  display: none;
+}
+#app #deck #switches button:hover,
+#app #deck #volume #speaker:hover {
+  color: var(--fg);
+}
+#app #deck #switches button:is(:active, [aria-pressed='true'], [aria-expanded='true']):hover {
+  color: var(--base);
+}
+#app #deck #switches svg,
+#app #deck #volume #speaker svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.85;
+  stroke-linecap: square;
+  stroke-linejoin: miter;
+  width: clamp(18px, 1.47cqw, 30px);
+  height: auto;
+  pointer-events: none;
+  transition: transform 0.18s var(--hard);
+}
+#app #deck #switches button:active svg,
+#app #deck #volume #speaker:active svg {
+  transform: scale(0.82);
+  transition: none;
+}
+#deck svg path {
+  transform-origin: center;
+  transition:
+    transform 0.2s var(--hard),
+    opacity 0.13s;
+}
+#deck #lyricButton:hover .textMiddle {
+  transform: translateX(-2px);
+}
+#deck #lyricButton:hover .textOuter {
+  transform: translateX(2px);
+}
+#deck #immersive:hover .west {
+  transform: translateX(-2px);
+}
+#deck #immersive:hover .east {
+  transform: translateX(2px);
+}
+#app.listening #deck #immersive .west {
+  transform: translateX(3px);
+}
+#app.listening #deck #immersive .east {
+  transform: translateX(-3px);
+}
+#deck #sleep:hover .hand {
+  transform: rotate(65deg);
+}
+#app #deck #switches #sleep[aria-pressed='true'] svg {
+  display: none;
+}
+#app #deck #switches #sleep[aria-pressed='true']:after {
+  display: block;
+  position: static;
+  content: attr(data-remaining);
+  font: 700 clamp(14px, 1.12cqw, 20px) / 1 var(--digi);
+  width: auto;
+  height: auto;
+  background: none;
+  transform: none;
+}
+#app #deck #volume #speaker {
+  width: calc(var(--key) * 0.85);
+}
+#speaker:not([aria-pressed='true']) .cross,
+#speaker[aria-pressed='true'] :is(.wave1, .wave2) {
+  opacity: 0;
+}
+#speaker:hover .wave2 {
+  transform: translateX(1px);
+}
+#fader {
+  position: relative;
+  display: block;
+  width: clamp(72px, 6.3cqw, 129px);
+  height: 100%;
+  cursor: ew-resize;
+}
+#app #deck #volume #gain {
+  display: block;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: ew-resize;
+  margin: 0;
+}
+#teeth {
+  position: absolute;
+  inset: 16% 1px;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+#teeth i {
+  width: 2px;
+  background: currentColor;
+  opacity: 0.24;
+  transform: skewX(-10deg);
+  height: 36%;
+}
+#teeth i:nth-child(5n + 1) {
+  height: 55%;
+}
+#teeth i.live {
+  opacity: 0.95;
+}
+#teeth:after {
+  content: '';
+  position: absolute;
+  left: clamp(0%, var(--amount), 100%);
+  height: 82%;
+  transform: translateX(-50%) skewX(-10deg);
+  width: 3px;
+  box-shadow: 0 0 0 2px var(--base);
+  background: var(--fg);
+}
+#fader:is(:hover, :focus-within) #teeth:after {
+  height: 100%;
+}
+#level {
+  pointer-events: none;
+  position: absolute;
+  left: var(--amount);
+  bottom: 100%;
+  transform: translate(-50%, 3px);
+  opacity: 0;
+  background: var(--fg);
+  color: var(--base);
+  font: 600 13px/1.5 var(--digi);
+  padding: 0 0.52em;
+  font-variant-numeric: tabular-nums;
+  transition:
+    opacity 0.12s,
+    transform 0.12s;
+}
+#fader:is(:hover, :focus-within) #level {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+#app.listening #deck {
+  top: 77.5cqh;
+}
+#app.listening #deck #switches #screen {
+  display: inline-flex;
+}
+#app.listening #deck #switches:before {
+  width: 100%;
+}
+#app.listening #deck #tools {
+  display: none;
+}
+#app.listening.idle:not(.reading) #deck:not(:focus-within, :hover) {
+  opacity: 0;
+}
+#app.listening #deck #switches #immersive:after {
+  display: block;
+}
+#app:not(.listening) #path {
+  max-width: 44cqw;
+}
+#app #path span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+#spectrum {
+  display: block;
+  position: absolute;
+  bottom: calc(50% + 3px);
+  left: 0;
+  width: 100%;
+  height: clamp(14px, 4.65cqh, 65px);
+  pointer-events: none;
+}
+#app.listening #spectrum {
+  height: 5.25cqh;
+}
+@container (min-width:680px) and (min-aspect-ratio:11/10) {
+  #app.listening.idle:not(.reading) #timebar {
+    opacity: 1;
+  }
+  #app.listening.idle:not(.reading) #timebar :is(#position, div),
+  #app.listening.idle:not(.reading) #timebar:before {
+    opacity: 0;
+  }
+  #app.listening.idle:not(.reading) #spectrum {
+    opacity: 0.76;
+  }
+}
+@container (width < 960px) {
+  #app #deck {
+    --key: 36px;
+    gap: 10px;
+  }
+  #app:not(.listening) #path {
+    max-width: 39cqw;
+  }
+  #app #finder {
+    right: 52%;
+  }
+}
+@container (aspect-ratio < 11/10) or (width < 680px) {
+  #app #deck {
+    --key: clamp(30px, 6.6cqw, 40px);
+    --height: clamp(29px, 4.9cqh, 39px);
+    inset: 28.5% 6% auto auto;
+    gap: 2cqw;
+  }
+  #app #deck #fader {
+    width: clamp(54px, 14cqw, 95px);
+  }
+  #app.listening #deck {
+    top: 6%;
+  }
+  #app:not(.listening) #path {
+    max-width: 85cqw;
+  }
+  #app #finder {
+    right: 6%;
+  }
+  #app #spectrum {
+    height: 1.7cqh;
+  }
+  #app.listening #spectrum {
+    height: 2.4cqh;
+  }
+  #app #deck #teeth i {
+    width: 1px;
+  }
+}
+
+/* Browse actions stay available independently of the immersive transport. */
+#app #listenBack {
+  position: absolute;
+  z-index: 9;
+  left: calc(var(--pad, 5cqw) - 8px);
+  top: 6cqh;
+  transform: translateY(-50%);
+  height: clamp(36px, 4.8cqh, 52px);
+  padding: 0 12px 0 8px;
+  font-size: clamp(14px, 1.1cqw, 20px);
+  font-weight: 570;
+  text-shadow: 0 1px 5px var(--base);
+}
+#app #listenBack svg {
+  width: 1.35em;
+  height: 1.35em;
+  transition: translate .18s var(--ease);
+}
+#app #listenBack:hover svg {
+  translate: -3px 0;
+}
+#app.idle #listenBack:not(:hover,:focus-visible) { opacity: .34; }
+#app[data-mode='tracks'] header {
+  justify-content: flex-start;
+  max-width: 48cqw;
+  gap: .85em;
+}
+#app[data-mode='tracks'] #path {
+  flex: 0 1 auto;
+  min-width: 0;
+  gap: .65em;
+}
+#app #trackFind {
+  color: var(--muted);
+  font: 520 clamp(13px, 1cqw, 19px) var(--latin);
+  font-variant-numeric: tabular-nums;
+  padding: .48em .35em;
+}
+#app #trackFind:hover, #app #finder #searchScope:hover { color: var(--fg); }
+#app #finder #searchScope {
+  width: auto;
+  font-size: 1em;
+  color: var(--muted);
+  padding-inline: .4em;
+}
+#app #finder #query { font-size: clamp(14px, 1.14cqw, 22px); }
+#app[data-mode='search'] .item .copy small {
+  display: block;
+  margin-top: .12em;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+#app[data-mode='search'] .item .copy:has(small) b {
+  -webkit-line-clamp: 1;
+}
+@container (min-width:680px) and (min-aspect-ratio:11/10) {
+  #app:not([data-mode='tracks']) #rotor .item {
+    --thumb: var(--cell-cover);
+    gap: clamp(10px, .9cqw, 22px);
+  }
+  #app:not([data-mode='tracks']) #rotor .item .copy { flex: 1; }
+  #app:not([data-mode='tracks']) #rotor .item .copy b {
+    letter-spacing: 0;
+    line-height: 1.38;
+    text-wrap: balance;
+    line-break: strict;
+    word-break: normal;
+  }
+  #app[data-mode='tracks'] #rotor .item {
+    --thumb: min(var(--thumb-width), 20.45cqh);
+    padding-inline: .5cqw;
+  }
+  #app[data-mode='tracks'] #rotor.expanded .item .copy b {
+    font-size: clamp(13px, min(1.06cqw, 2.1cqh), 22px);
+    line-height: 1.23;
+  }
+  #app[data-mode='tracks'] #rotor.expanded .item .copy small {
+    font-size: clamp(12px, .89cqw, 19px);
+    margin-top: .18em;
+  }
+}
+@container (aspect-ratio < 11/10) or (width < 680px) {
+  #app[data-mode='tracks'] header { max-width: 87cqw; }
+  #app #listenBack { left: 3cqw; }
+  #app #listenBack span { display: none; }
+}
