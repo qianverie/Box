@@ -1,0 +1,376 @@
+// Offline Electron regression/soak runner. Usage: npm run test:desktop -- --stress --minutes=120
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const assert = require('node:assert/strict');
+const {spawnSync} = require('node:child_process');
+const root = path.resolve(process.argv.find(s=>s.startsWith('--app-root='))?.slice(11) || path.join(__dirname,'..'));
+const minutes = Number(process.argv.find(s=>s.startsWith('--minutes='))?.slice(10) || 0);
+const stress = process.argv.includes('--stress');
+assert.ok(Number.isFinite(minutes) && minutes >= 0 && minutes <= 720);
+if (!process.versions.electron) {
+  const electron = require('electron');
+  const tmp = fs.realpathSync(os.tmpdir());
+  const temp = fs.mkdtempSync(path.join(tmp, 'interlude-check-'));
+  const env = {...process.env, INTERLUDE_TEST_ROOT:temp, NODE_ENV:'production'};
+  delete env.ELECTRON_RUN_AS_NODE;
+  const run = args => {
+    const t = Date.now();
+    const result = spawnSync(electron, [__filename, '--user-data-dir='+temp, '--mute-audio', '--disable-background-networking', ...args], {
+      env:{...env,INTERLUDE_LAUNCH:String(t)}, stdio:'inherit', windowsHide:true, timeout:240000 + minutes*60000
+    });
+    if (result.error) throw result.error;
+    if (result.status !== 0) throw Error('Desktop check failed (' + result.status + ')');
+  };
+  try {
+    run(['--cold']);
+    run(process.argv.slice(2));
+  } finally {
+    if (fs.existsSync(temp) && path.dirname(fs.realpathSync(temp))===tmp && path.basename(temp).startsWith('interlude-check-')) {
+      fs.rmSync(temp, {recursive:true,force:true,maxRetries:6,retryDelay:250});
+    }
+  }
+} else {
+  const { app, BrowserWindow, session, webContents, ipcMain, dialog } = require('electron');
+  const dir = process.env.INTERLUDE_TEST_ROOT;
+  assert.equal(path.dirname(fs.realpathSync(dir)), fs.realpathSync(os.tmpdir()));
+  assert.ok(path.basename(dir).startsWith('interlude-check-'));
+  app.setPath('userData',dir);
+  app.setPath('sessionData',dir);
+  const log = (event,data) => console.log(JSON.stringify({event,...data}));
+  const delay = ms => new Promise(r=>setTimeout(r,ms));
+  const cold = process.argv.includes('--cold');
+  const start = Number(process.env.INTERLUDE_LAUNCH);
+  const problems = [];
+  let main, showRequests=0, railPosition;
+  const fail = error => {console.error(error); app.exit(1)};
+  dialog.showErrorBox=(title,message)=>fail(new Error(title+' '+message));
+  dialog.showMessageBox=async()=>{throw Error('unexpected prompt');};
+  process.on('uncaughtException',fail);
+  process.on('unhandledRejection',fail);
+  global.fetch = async () => new Response('offline', {status:503});
+  const chapter = {url:'https://books.invalid/chapter',name:'第1章'};
+  const books = Array.from({length:18},(_,i)=>({title:'测试书'+(i+1),sourceId:'sample',detailUrl:'https://books.invalid/'+i}));
+  const wav = Buffer.alloc(44+8000*90,128);
+  wav.write('RIFF');wav.writeUInt32LE(wav.length-8,4);wav.write('WAVEfmt ',8);wav.writeUInt32LE(16,16);
+  wav.writeUInt16LE(1,20);wav.writeUInt16LE(1,22);wav.writeUInt32LE(8000,24);wav.writeUInt32LE(8000,28);
+  wav.writeUInt16LE(1,32);wav.writeUInt16LE(8,34);wav.write('data',36);wav.writeUInt32LE(wav.length-44,40);
+  const playUrl='data:audio/wav;base64,'+wav.toString('base64');
+  const film={sourceId:'demo',sourceName:'本地',title:'本地短片',detailUrl:'https://demo.invalid/film'};
+  const stream='https://demo.invalid/media.m3u8';
+  const counters={manifest:0,segment:0};
+  const fixed = {
+    'music:discover':{}, 'music:resolveTrack':{ok:true,playUrl,lyric:'[00:00.00]本地静音验证'},
+    'novel:discover':{items:books}, 'comic:discover':{items:books},
+    'novel:details':{chapters:[chapter]},'novel:chapterContent':{ok:true,text:'本地阅读验证。\n'.repeat(170)},
+    'tts:voices':[], 'comic:details':{chapters:[chapter]},'comic:pages':{ok:true,pages:[0,1].map(index=>({
+      index,url:'data:image/svg+xml,'+encodeURIComponent('<svg width="640" height="900" xmlns="http://www.w3.org/2000/svg"></svg>')}))},
+    'discover:feeds':{anime:[film],movies:[]},'bangumi:calendar':[], 'platforms:list':[{id:'mock',url:'https://site.invalid/',name:'本地测试'}],
+    'anime:details':{...film,roads:[{name:'本地',episodes:[{name:'第1集',url:stream}]}]},
+    'anime:resolveStream':{ok:true,format:'hls',playUrl:stream},
+  };
+  const bind=ipcMain.handle.bind(ipcMain);
+  ipcMain.handle=(name,fn)=>bind(name,(e,p)=>Object.hasOwn(fixed,name)?fixed[name]:fn(e,p));
+  app.whenReady().then(()=>{
+    const {AppStore}=require(path.join(root,'electron/services/store.cjs'));
+    new AppStore(dir).updateSettings({bossKeyEnabled:false,checkVideoRules:false,showWelcomeOnStartup:true,theme:'dark'});
+    const mock=request=>{
+      // Four seconds of silence in ADTS frames, served only by the test session.
+      const headers={'access-control-allow-origin':'*'};
+      if(request.url===stream) {
+        counters.manifest++;
+        return new Response('#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXT-X-VERSION:3\n#EXTINF:4.18,\nquiet.aac\n#EXT-X-ENDLIST\n',
+          {headers:{...headers,'content-type':'application/vnd.apple.mpegurl'}});
+      }
+      if(request.url==='https://demo.invalid/quiet.aac') {
+        counters.segment++;
+        const silence=Buffer.from('fff1508001bffc211004608c1c','hex');
+        return new Response(Buffer.concat(Array(180).fill(silence)),{headers:{...headers,'content-type':'audio/aac'}});
+      }
+      return new Response('<!DOCTYPE html><title>local</title><body style="height:8000px"><script>document.title=location.pathname;window.fixture=new Uint8Array(2*1024*1024).fill(3)</script></body>',{headers:{'content-type':'text/html'}});
+    };
+    for(const s of [session.defaultSession,session.fromPartition('persist:media-platforms'),session.fromPartition('persist:anime-browser')]) {
+      s.protocol.handle('https',mock);
+      s.protocol.handle('http',mock);
+    }
+  });
+  app.on('browser-window-created',(_,win)=>{
+    win.show=win.showInactive=()=>{if (win===main) showRequests++;};
+    win.focus=()=>{};
+    win.webContents.setBackgroundThrottling(false);
+    win.webContents.on('console-message',(_,level,message)=>{
+      if(level>=3 && !message.startsWith('Failed to load resource')) problems.push(message.slice(0,230));
+    });
+    if(!main) {
+      main=win;
+      win.webContents.once('did-finish-load',()=>test().catch(fail));
+    }
+  });
+  const js=(s,win=main)=>win.webContents.executeJavaScript(s);
+  const q=s=>'document.querySelector('+JSON.stringify(s)+')';
+  const guests=()=>webContents.getAllWebContents().filter(w=>w.getType()==='webview'&&!w.isDestroyed());
+  const popup=id=>BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().includes('popup='+id));
+  async function wait(predicate,msg) {
+    const deadline=Date.now()+10000;
+    do { if(await predicate())return;await delay(45) } while(Date.now()<deadline);
+    throw Error(msg+' / '+(await js('document.body.innerText.slice(0,140)'))+' / '+problems.slice(-3));
+  }
+  const check=(query,win=main)=>wait(()=>js('Boolean('+query+')',win),query);
+  const click=async(sel,win=main)=>{await check(q(sel),win); await js(q(sel)+'.click()',win)};
+  async function clickLabel(text) {
+    const button='[...document.querySelectorAll("dialog[open] button")].find(b=>!b.disabled && b.textContent.trim().startsWith('+JSON.stringify(text)+'))';
+    await check(button);
+    await js(button+'.click()');
+  }
+  async function settingsCheck() {
+    const diag=path.join(dir,'report.json');
+    dialog.showSaveDialog=async (_win,options)=>{
+      assert.equal(options.defaultPath,'Interlude-diagnostics.json');
+      return {filePath:diag,canceled:false};
+    };
+    await click('[aria-label="Interlude 设置"]');
+    await clickLabel('浅色');
+    await check('document.documentElement.dataset.theme==="light"');
+    await clickLabel('深色');
+    await check('document.documentElement.dataset.theme==="dark"');
+    await clickLabel('数据');
+    const toggle='[aria-label="每日自动备份"]';
+    await check(q(toggle)+'?.disabled===false');
+    assert.equal(await js(q(toggle)+'.getAttribute("aria-checked")'),'false');
+    await click(toggle);
+    await check(q(toggle)+'.getAttribute("aria-checked")==="true"');
+    const item={key:'novel::sample::1',title:'还原点样本',mediaType:'novel',sourceId:'sample',detailUrl:'https://books.invalid/1'};
+    await js('window.animeBox.favorites.upsert('+JSON.stringify(item)+')');
+    const count=()=>js('window.animeBox.favorites.list().then(rows=>rows.length)');
+    for (const action of ['取消','确认覆盖并恢复']) {
+      await clickLabel('自动备份');
+      await check('document.querySelector("dialog").innerText.includes("移除 1")');
+      assert.equal(await count(),1);
+      await clickLabel(action);
+    }
+    await wait(async()=>await count()===0,'restore failed');
+    await clickLabel('恢复前');
+    await clickLabel('确认覆盖并恢复');
+    await wait(async()=>await count()===1,'undo restore failed');
+    await clickLabel('导出本机诊断');
+    await wait(()=>fs.existsSync(diag),'diagnostic export failed');
+    const text=fs.readFileSync(diag,'utf8');
+    assert.equal(JSON.parse(text).version,require(path.join(root,'package.json')).version);
+    assert.doesNotMatch(text,/books\.invalid|还原点样本|interlude-check-/);
+    await check(q(toggle)+'?.disabled===false');
+    await click(toggle);
+    await check(q(toggle)+'.getAttribute("aria-checked")==="false"');
+    await click('[aria-label="关闭设置"]');
+    await check('!document.querySelector("dialog[open]")');
+    log('settings',{theme:true,automatic:true,preview:true,restore:true,undo:true,diagnostics:true});
+  }
+  const target={video:'main[data-section=video] .il-empty, main[data-section=video] .il-film-art',comic:'.il-comic .il-lead',novel:'.il-novel .il-lead',music:'[data-music-flow]',platforms:'.il-web-area webview'};
+  async function open(id) {
+    await click('[data-entry="'+id+'"]');
+    await check(q(target[id]));
+    if (id==='music' || id==='platforms') {
+      const rail=await js("[...document.querySelectorAll('[data-entry]')].map(el=>Math.round(el.getBoundingClientRect().top))");
+      if (railPosition) assert.deepEqual(rail,railPosition,'module rail shifted');
+      else railPosition=rail;
+    }
+  }
+  async function detach(id) {
+    await click('[title="在独立窗口打开"]');
+    await wait(()=>popup(id),'no popup '+id);
+    const w=popup(id);
+    await check(q('[title="收回主窗口"]'),w);
+    return w;
+  }
+  async function recall(w) {
+    await click('[title="收回主窗口"]',w);
+    await wait(()=>w.isDestroyed(),'popup not closed');
+    await check(q('[title="在独立窗口打开"]'));
+  }
+  function metrics(event) {
+    const procs=app.getAppMetrics();
+    const sum=read=>Math.round(procs.reduce((n,p)=>n+(read(p)||0),0)*100)/100;
+    const row={elapsed:Math.round((Date.now()-start)/1000),privateMiB:sum(p=>p.memory.privateBytes/1024),
+      rssMiB:sum(p=>p.memory.workingSetSize/1024),cpu:sum(p=>p.cpu.percentCPUUsage),
+      gpuProcessCpu:sum(p=>p.type==='GPU'?p.cpu.percentCPUUsage:0),
+      gpuPrivateMiB:sum(p=>p.type==='GPU'?p.memory.privateBytes/1024:0),
+      rendererPrivateMiB:sum(p=>p.type==='Tab'?p.memory.privateBytes/1024:0),
+      windows:BrowserWindow.getAllWindows().length,
+      guests:guests().length,processes:procs.length};
+    log(event,row);
+    return row;
+  }
+  function gpuSample() {
+    if (process.platform !== 'win32' || !stress) return;
+    const ids=app.getAppMetrics().map(p=>p.pid).filter(Number.isSafeInteger).join('|');
+    const ps = "$rows=@(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -ErrorAction Stop | Where-Object { $_.Name -match '^pid_("+ids+")_' }); " +
+      "if ($rows.Count) { ($rows | Measure-Object -Property UtilizationPercentage -Maximum).Maximum }";
+    const g=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',ps],{windowsHide:true,encoding:'utf8',timeout:8000});
+    log('gpuSample',{busiestEnginePercent:g.status===0 && g.stdout?.trim()?Number(g.stdout.trim()):null,
+      status:g.status,error:g.error?.code,processes:ids.split('|').length});
+  }
+  async function searchAndReturn() {
+    const query='同步测试';
+    fixed['novel:searchAll']=[{sourceId:'sample',sourceName:'本地',error:'timeout'}];
+    main.webContents.send('windows:event',{type:'navigate',data:{id:'novel',query}});
+    await check(q('.il-retry summary'));
+    assert.equal(await js('document.body.innerText.includes("没有找到匹配")'),false);
+    fixed['novel:searchAll']=[{sourceId:'sample',sourceName:'本地',items:books.concat(books.map((b,i)=>({...b,title:'第二组'+i,detailUrl:b.detailUrl+'more'})))}];
+    await click('.il-retry button');
+    await check('document.querySelectorAll("[data-view-item]").length===36');
+    const position=await js(`(()=>{
+      const node=document.querySelectorAll('[data-view-item]')[23];
+      node.scrollIntoView({block:'center'});node.focus({preventScroll:true});
+      const top=document.querySelector('main').scrollTop;
+      node.click();
+      return {top,id:node.dataset.viewItem};
+    })()`);
+    assert.ok(position.top>100);
+    await check('document.body.innerText.includes("本地阅读验证")');
+    await js('window.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowLeft",altKey:true,cancelable:true}))');
+    await check('document.activeElement.dataset.viewItem==='+JSON.stringify(position.id));
+    await check('Math.abs(document.querySelector("main").scrollTop-'+position.top+')<3');
+    assert.equal(await js(q('[data-page-search] input')+'.value'),query);
+    await click('.il-top nav button');
+    await check(q('.il-novel .il-lead'));
+    log('searchReturn',{top:position.top});
+  }
+  async function checkStream() {
+    assert.equal(counters.manifest,0);
+    await open('video');
+    await click('.il-film-art button[data-feature]');
+    await check(q('main video')+'?.currentTime>0.15');
+    assert.ok(counters.manifest && counters.segment);
+    await js('[...document.querySelectorAll("main button")].find(b=>b.innerText.includes("立即播放")).click()');
+    await check(q('main[data-view=detail] video')+'?.currentTime>0.15');
+    assert.ok(counters.manifest>=2 && counters.segment>=2);
+    log('HLS',counters);
+    await js('window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",cancelable:true}))');
+    await check(q('.il-film-art'));
+  }
+  async function test() {
+    await check(q('[data-entry="platforms"]'));
+    log(cold?'cold':'warm',{ms:Date.now()-start,version:process.versions.electron});
+    if(cold) {await delay(400);return app.exit(0);}
+    await settingsCheck();
+    await searchAndReturn();
+    await checkStream();
+    await open('novel');
+    await click('.il-novel [aria-label="下一页"]');
+    await check(q('.il-novel output')+'.textContent.startsWith("2")');
+    await click('.il-novel .il-lead');
+    await check('document.body.innerText.includes("本地阅读验证")');
+    await js('window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",cancelable:true}))');
+    await check(q('.il-novel output')+'?.textContent.startsWith("2")');
+    await open('music');
+    const music=await detach('music');
+    await js('window.animeBox.windows.command({action:"play",data:[{id:"demo",title:"测试音乐",artist:"本地"}]})',music);
+    await click('[title="精简模式"]',music);
+    await check(q('.record-header'),music);
+    await recall(music);
+    const sound=q('audio[data-queue-player]');
+    await check(sound+'?.currentTime>0');
+    await open('novel');
+    await check(q('.il-novel output')+'?.textContent.startsWith("2")');
+    const before=await js(sound+'.currentTime');
+    await click('.il-novel .il-lead');
+    await check('document.body.innerText.includes("本地阅读验证")');
+    await check(sound+'.currentTime>'+String(before+0.4));
+    await open('comic');
+    await click('.il-comic .il-lead');
+    await check(q('main[data-section=comic][data-view=detail] img'));
+    await check(sound+'.currentTime>'+String(before+0.85));
+    await js(sound+'.pause()');
+    await open('platforms');
+    await wait(()=>guests().some(g=>/site.invalid/.test(g.getURL())),'site not loaded');
+    const n=stress?20:5;
+    for(let i=1;i<n;i++){
+      const previous=i===1?'/':'/tab'+(i-1);
+      await wait(()=>guests().some(g=>g.getURL()==='https://site.invalid'+previous&&!g.isLoading()),'tab not ready '+previous);
+      const guest=guests().find(g=>g.getURL()==='https://site.invalid'+previous);
+      main.webContents.send('platforms:newTab',{guestId:guest.id,url:'https://site.invalid/tab'+i});
+      await check('document.querySelectorAll("[role=tab]").length==='+String(i+1));
+    }
+    const last='https://site.invalid/tab'+(n-1);
+    await wait(()=>guests().some(g=>g.getURL()===last&&!g.isLoading())&&guests().length<=3,'expected at most three resident tabs');
+    await guests().find(g=>g.getURL()===last).executeJavaScript('window.scrollTo(0,1540)');
+    await delay(350);
+    metrics('webTabs'+n);
+    await open('music');
+    await wait(()=>guests().length===0,'left guests behind');
+    await open('platforms');
+    await check('document.querySelectorAll("[role=tab]").length==='+n);
+    await wait(async()=>{const g=guests().find(g=>g.getURL()===last);return g&&!g.isLoading()&&(await g.executeJavaScript('window.scrollY'))>1500},'scroll not recovered');
+    assert.equal(guests().length,1);
+    await open('novel');
+    for(let i=0;i<(stress?6:1);i++) {
+      const detached=await detach('novel');
+      await check(q('.il-novel output')+'?.textContent.startsWith("2")',detached);
+      await recall(detached);
+      await check(q('.il-novel output')+'?.textContent.startsWith("2")');
+    }
+    await delay(500);
+    metrics('afterRecall');
+    const ids=['comic','video','music','platforms','novel'];
+    const count=stress?100:5;
+    for(let i=0;i<count;i++) {
+      await open(ids[i%ids.length]);
+      if (stress) await delay(90);
+      if((i+1)%25===0)metrics('switch'+(i+1));
+    }
+    await wait(()=>guests().length===0&&BrowserWindow.getAllWindows().length===1,'leaked windows or tabs');
+    await js('window.beforeRecovery=true');
+    const restarted=new Promise(resolve=>main.webContents.once('did-finish-load',resolve));
+    main.webContents.emit('render-process-gone',{},{reason:'crashed'});
+    await restarted;
+    await check(q('[data-entry=platforms]'));
+    assert.equal(await js('!!window.beforeRecovery'),false);
+    log('recovery',{simulated:true});
+    await open('novel');
+    await click('.il-novel [aria-label="下一页"]');
+    await check(q('.il-novel output')+'.textContent.startsWith("2")');
+    await click('[data-entry=welcome]');
+    await check(q('.il-shell[data-home=true]'));
+    await delay(1000);
+    main.webContents.setBackgroundThrottling(true);
+    const shown=showRequests;
+    for(let i=0;i<3;i++) {
+      main.close();
+      assert.ok(!main.isDestroyed());
+      app.emit('activate');
+      assert.ok(showRequests>shown+i,'activation did not request the existing window');
+      await delay(120);
+    }
+    log('trayCycles',{restores:showRequests-shown,visible:false});
+    main.close();
+    assert.equal(main.isVisible(),false);
+    await delay(1000);
+    metrics('tray');
+    for(let i=0;i<3;i++){await delay(1000);metrics('idle')}
+    gpuSample();
+    assert.deepEqual(problems,[]);
+    if(minutes) {
+      const until=Date.now()+minutes*60000;
+      while(Date.now()<until) {
+        await delay(Math.min(60000,until-Date.now()));
+        const m=metrics('soak');
+        assert.equal(m.windows,1);assert.equal(m.guests,0);
+        assert.ok(!main.webContents.isCrashed());
+      }
+      const previous=showRequests;
+      app.emit('activate');
+      assert.ok(showRequests>previous);
+      await check(q('[data-entry=platforms]'));
+      main.webContents.setBackgroundThrottling(false);
+      await open('comic');
+      await open('music');
+      await open('novel');
+      await check(q('.il-novel output')+'?.textContent.startsWith("2")');
+      metrics('resume');
+      assert.deepEqual(problems,[]);
+    }
+    log('PASS',{count,tabs:n,minutes});
+    app.exit(0);
+  }
+  setTimeout(()=>fail(new Error('timeout')),225000+minutes*60000);
+  require(path.join(root,'electron/main.cjs'));
+}
