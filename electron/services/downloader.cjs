@@ -173,7 +173,9 @@ class DownloadManager {
       async (id, controller) => {
         const res = await fetchComicPages(source, chapter, this.streamProxy);
         const rawUrls = res?.rawUrls || [];
-        if (!rawUrls.length) throw new Error('未能获取到漫画章节图片');
+        if (res?.ok === false || !rawUrls.length || (res.expectedPages != null && rawUrls.length !== res.expectedPages)) {
+          throw new Error(res?.errorReason || '未获取到完整的漫画章节图片，请重试');
+        }
         if (controller.signal.aborted) throw new Error('已取消');
 
         this._updateTask(id, { status: 'downloading' }, true);

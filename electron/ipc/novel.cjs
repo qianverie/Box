@@ -5,6 +5,7 @@ const {
   fetchNovelDetails,
   fetchNovelChapterContent,
   parseLegadoBookSources,
+  mergeLegadoBookSources,
 } = require('../services/novelEngine.cjs');
 const { TTS_VOICES, synthesizeTts } = require('../services/ttsEngine.cjs');
 
@@ -39,9 +40,7 @@ function register(handle, { store, streamProxy, downloadManager }) {
     const imported = parseLegadoBookSources(rawJson);
     if (!imported.length) throw new Error('未解析出有效 Legado 书源（需包含 bookSourceName、bookSourceUrl、searchUrl）');
     const cur = store.getJsonList('novelSources', DEFAULT_NOVEL_SOURCES);
-    const byId = new Map(cur.map((s) => [s.id, s]));
-    for (const item of imported) byId.set(item.id, item);
-    store.saveJsonList('novelSources', Array.from(byId.values()));
+    store.saveJsonList('novelSources', mergeLegadoBookSources(cur, imported));
     return { importedCount: imported.length, sources: getNovelSourcesFiltered() };
   });
   handle('novel:discover', refresh => fetchNovelDiscover(streamProxy, cache, refresh === true));

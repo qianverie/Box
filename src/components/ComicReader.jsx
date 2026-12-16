@@ -18,6 +18,11 @@ import {
 import CrossMediaBar from './CrossMediaBar.jsx';
 import ChapterTickRail from './ChapterTickRail.jsx';
 
+function hasCompletePages(result) {
+  return result?.ok && result.pages?.length > 0 &&
+    (result.expectedPages == null || result.pages.length === result.expectedPages);
+}
+
 export default function ComicReader({
   comicItem,
   initialContext,
@@ -38,6 +43,7 @@ export default function ComicReader({
   const [pages, setPages] = useState([]);
   const [loadingPages, setLoadingPages] = useState(false);
   const [pageError, setPageError] = useState('');
+  const [pageAttempt, setPageAttempt] = useState(0);
   const [reverseOrder, setReverseOrder] = useState(false);
   const [tocQuery, setTocQuery] = useState('');
   const [tocRangeIdx, setTocRangeIdx] = useState(0);
@@ -124,15 +130,16 @@ export default function ComicReader({
       const pageSourceId = currentChapter.sourceId || detail?.resolvedSourceId || comicItem.sourceId;
       const cacheKey = `${pageSourceId}::${currentChapter.url}`;
       try {
-        let res = transferred?.pages && chapterIndex === transferred.context?.chapterIndex
+        let res = !pageAttempt && transferred?.pages && chapterIndex === transferred.context?.chapterIndex
           ? {ok:true, pages:transferred.pages} : prefetchCacheRef.current.get(cacheKey);
         if (!res) {
           res = await window.animeBox.comic.pages(pageSourceId, currentChapter);
         }
         if (cancelled) return;
-        if (!res?.ok || !res.pages?.length) {
+        if (!hasCompletePages(res)) {
+          prefetchCacheRef.current.delete(cacheKey);
           setPages([]);
-          setPageError('本话未能解析到漫画图片，可尝试切换其他漫画源');
+          setPageError(res?.errorReason || '未获取到完整的漫画图片，请重试或切换漫源');
         } else {
           loadedChapter.current = currentChapter.url;
           setPages(res.pages);
@@ -146,7 +153,7 @@ export default function ComicReader({
               window.animeBox.comic
                 .pages(nextSrcId, nextCh)
                 .then((nres) => {
-                  if (!cancelled && nres?.ok && nres.pages?.length) {
+                  if (!cancelled && hasCompletePages(nres)) {
                     const cache = prefetchCacheRef.current;
                     cache.set(nextKey, nres);
                     while (cache.size > 3) cache.delete(cache.keys().next().value);
@@ -171,7 +178,7 @@ export default function ComicReader({
     return () => {
       cancelled = true;
     };
-  }, [comicItem.sourceId, currentChapter?.url]);
+  }, [comicItem.sourceId, currentChapter?.url, pageAttempt]);
 
   // Preload next 5 images around current pageIndex
   useEffect(() => {
@@ -235,7 +242,7 @@ export default function ComicReader({
   };
 
   useEffect(() => {
-    if (readMode !== 'page') return undefined;
+    if (readMode !== 'page' || !pages.length) return undefined;
     const onKey = (e) => {
       if (['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return;
       if (e.key === 'ArrowRight') {
@@ -361,7 +368,8 @@ export default function ComicReader({
 
           <button
             onClick={() => handleDownloadChapter('cbz')}
-            className="px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-xs text-zinc-200 inline-flex items-center gap-1 cursor-pointer"
+            disabled={!pages.length}
+            className="px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-xs text-zinc-200 inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-default"
           >
             <Download className="w-3.5 h-3.5" />
             {dlToast || '缓存 CBZ'}
@@ -403,8 +411,16 @@ export default function ComicReader({
       ) : detailError || pageError ? (
         <div className="rounded-3xl border border-white/[0.06] bg-[#111218] py-20 px-6 flex flex-col items-center gap-4 text-center">
           <AlertTriangle className="w-8 h-8 text-amber-400" />
-          <p className="text-sm text-zinc-200 max-w-lg leading-relaxed">{detailError || pageError}</p>
+          <p role="alert" className="text-sm text-zinc-200 max-w-lg leading-relaxed">{detailError || pageError}</p>
           <div className="flex items-center gap-2.5">
+            {pageError && currentChapter && (
+              <button
+                onClick={() => setPageAttempt(attempt => attempt + 1)}
+                className="px-4 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-xs text-zinc-200 cursor-pointer"
+              >
+                重试本话
+              </button>
+            )}
             <button
               onClick={onBack}
               className="px-4 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-xs text-zinc-200 cursor-pointer"

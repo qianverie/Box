@@ -1,4 +1,5 @@
 const zlib = require('zlib');
+const { createHash } = require('node:crypto');
 const { JSDOM } = require('jsdom');
 let iconv = null;
 try {
@@ -600,22 +601,59 @@ async function fetchNovelChapterContent(source, chapter) {
   return { ok: false, title: chapter.name, text: '' };
 }
 
+// A rule set belongs to its source address, independent of batch order or display name.
+function legadoSourceId(address) {
+  let key = String(address || '').trim();
+  try {
+    const url = new URL(key);
+    url.hash = '';
+    url.pathname = url.pathname.replace(/\/+$/, '');
+    key = url.href;
+  } catch { /* Preserve nonstandard Legado identifiers verbatim. */ }
+  return 'legado-' + createHash('sha256').update(key).digest('hex');
+}
+
 function parseLegadoBookSources(rawJson) {
   const parsed = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
   const arr = Array.isArray(parsed) ? parsed : [parsed];
-  return arr
-    .filter((b) => b && b.bookSourceName && b.bookSourceUrl && b.searchUrl)
-    .map((b, idx) => ({
-      id: `legado-${Buffer.from(b.bookSourceUrl).toString('hex').slice(0, 10)}-${idx}`,
+  const unique = new Map();
+  for (const b of arr) {
+    if (!b?.bookSourceName || typeof b.bookSourceUrl !== 'string' || !b.bookSourceUrl.trim() || !b.searchUrl) continue;
+    const baseURL = b.bookSourceUrl.trim();
+    const id = legadoSourceId(baseURL);
+    unique.set(id, {
+      id,
       name: b.bookSourceName,
       tag: 'Legado 书源',
-      baseURL: b.bookSourceUrl,
+      baseURL,
       category: 'novel',
       mode: 'legado',
       enabled: b.enabled !== false,
-      priority: 30 + idx,
-      legado: b,
-    }));
+      priority: unique.get(id)?.priority ?? 30 + unique.size,
+      legado: { ...b, bookSourceUrl: baseURL },
+    });
+  }
+  return [...unique.values()];
+}
+
+function mergeLegadoBookSources(current, imported) {
+  const updates = new Map(imported.map(item => [item.id, item]));
+  const matched = new Set();
+  const sources = current.map(source => {
+    if (source.mode !== 'legado') return source;
+    const update = updates.get(legadoSourceId(source.legado?.bookSourceUrl || source.baseURL));
+    if (!update) return source;
+    // Older installations may have multiple IDs for this address. Shelf, history
+    // and cached chapters all reference those IDs, so refresh each in place.
+    matched.add(update.id);
+    return {
+      ...source, ...update,
+      id: source.id,
+      priority: source.priority ?? update.priority,
+      enabled: source.enabled ?? update.enabled,
+    };
+  });
+  return sources.concat(imported.filter(item => !matched.has(item.id)));
 }
 
 // Pure-Node minimal PKZIP builder for valid standard .epub files (Store mode for zero dependencies)
@@ -758,6 +796,7 @@ module.exports = {
   fetchNovelDetails,
   fetchNovelChapterContent,
   parseLegadoBookSources,
+  mergeLegadoBookSources,
   buildZipBuffer,
   buildEpubBuffer,
 };

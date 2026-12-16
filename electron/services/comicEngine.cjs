@@ -717,47 +717,53 @@ async function fetchComicPages(source, chapter, streamProxy) {
     const mid = html.match(/XMANHUA_MID\s*=\s*(\d+)/)?.[1] || '0';
     const sign = html.match(/XMANHUA_VIEWSIGN\s*=\s*"([^"]+)"/)?.[1] || '';
     const dt = html.match(/XMANHUA_VIEWSIGN_DT\s*=\s*"([^"]+)"/)?.[1] || '';
-    const count = Math.min(250, Number(html.match(/XMANHUA_IMAGE_COUNT\s*=\s*(\d+)/)?.[1] || 0));
+    const count = Number(html.match(/XMANHUA_IMAGE_COUNT\s*=\s*['"]?(\d+)/)?.[1] || 0);
+    if (!cid || !Number.isSafeInteger(count) || count < 1) {
+      return { ok: false, pages: [], rawUrls: [], errorReason: '未能确认本话页数，请重试或切换漫源' };
+    }
 
     const urls = [];
     const seen = new Set();
-    if (cid && count > 0) {
-      let page = 1;
-      let guard = 0;
-      while (urls.length < count && page <= count && guard < 150) {
-        guard += 1;
-        const ashxUrl = `https://www.xmanhua.com/m${cid}/chapterimage.ashx?cid=${cid}&page=${page}&key=&_cid=${cid}&_mid=${mid}&_dt=${encodeURIComponent(dt)}&_sign=${encodeURIComponent(sign)}`;
-        const packed = await fetchText(ashxUrl, { Referer: chapter.url });
-        let batch = [];
-        if (packed.startsWith('eval(')) {
-          try {
-            const inner = packed.replace(/^eval\(/, '').replace(/\);?\s*$/, '');
-            const decoded = vm.runInNewContext(`(${inner})`, {}, { timeout: 500 });
-            batch = vm.runInNewContext(
-              `(function(){ ${decoded}; return typeof d !== 'undefined' ? d : []; })()`,
-              {},
-              { timeout: 500 }
-            );
-          } catch {
-            batch = [];
-          }
-        }
-        if (!Array.isArray(batch) || batch.length === 0) break;
-        let added = 0;
-        for (const u of batch) {
-          if (u && !seen.has(u)) {
-            seen.add(u);
-            urls.push(u);
-            added += 1;
-          }
-        }
-        if (added === 0) break;
-        page = urls.length + 1;
+    // The request budget limits work, never the number of pages we expect.
+    for (let request = 0; urls.length < count && request < 150; request++) {
+      const page = urls.length + 1;
+      const ashxUrl = `https://www.xmanhua.com/m${cid}/chapterimage.ashx?cid=${cid}&page=${page}&key=&_cid=${cid}&_mid=${mid}&_dt=${encodeURIComponent(dt)}&_sign=${encodeURIComponent(sign)}`;
+      let batch;
+      try {
+        const packed = (await fetchText(ashxUrl, { Referer: chapter.url })).trim();
+        if (!packed.startsWith('eval(')) break;
+        const inner = packed.replace(/^eval\(/, '').replace(/\);?\s*$/, '');
+        const decoded = vm.runInNewContext(`(${inner})`, {}, { timeout: 500 });
+        batch = vm.runInNewContext(
+          `(function(){ ${decoded}; return typeof d !== 'undefined' ? d : []; })()`,
+          {},
+          { timeout: 500 }
+        );
+      } catch {
+        break;
       }
+      if (!Array.isArray(batch)) break;
+      for (const item of batch) {
+        if (typeof item !== 'string') continue;
+        const url = item.trim();
+        if (!url || seen.has(url)) continue;
+        seen.add(url);
+        urls.push(url);
+        if (urls.length === count) break;
+      }
+      if (urls.length < page) break;
+    }
+    if (urls.length !== count) {
+      // Never pass a partial list to the reader, prefetch cache or CBZ writer.
+      return {
+        ok: false, pages: [], rawUrls: [], expectedPages: count,
+        errorReason: `本话图片不完整，已解析 ${urls.length} / ${count} 页，请重试或切换漫源`,
+      };
     }
 
     return {
-      ok: urls.length > 0,
+      ok: true,
+      expectedPages: count,
       referer: chapter.url,
       rawUrls: urls,
       pages: urls.map((u, idx) => ({
