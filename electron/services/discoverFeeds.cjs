@@ -145,7 +145,7 @@ async function fetchDiscoverFeeds({ includeMovies = true, page = 1, force = fals
     movies,
     series,
   };
-  rememberPage(feedCache, cacheKey, result);
+  if (anime.length || movies.length || series.length) rememberPage(feedCache, cacheKey, result);
   return result;
 }
 
@@ -201,7 +201,7 @@ const IKUN_EXTRA_MOVIE_MAP = {
 };
 
 async function fetchMacCmsMergedIndex(provider, typeIds, year, page, category) {
-  if (!provider) return { items: [], total: 0, page, pageCount: 1 };
+  if (!provider) throw Error('片库来源不可用');
   const ids = Array.isArray(typeIds) ? typeIds : [typeIds];
   const responses = await Promise.all(
     ids.map(async (tid) => {
@@ -218,8 +218,10 @@ async function fetchMacCmsMergedIndex(provider, typeIds, year, page, category) {
     })
   );
 
+  const partial = responses.some(r => !Array.isArray(r?.list));
+  if (responses.every(r => !Array.isArray(r?.list))) throw Error('片库来源请求失败');
   const lists = responses.map((r) =>
-    (r?.list || []).filter((item) => item?.vod_name && !/预告/.test(item.vod_name))
+    (Array.isArray(r?.list) ? r.list : []).filter((item) => item?.vod_name && !/预告/.test(item.vod_name))
   );
 
   // Interleave items evenly when merging multiple sub-types
@@ -244,6 +246,7 @@ async function fetchMacCmsMergedIndex(provider, typeIds, year, page, category) {
 
   return {
     fetchedAt: Date.now(),
+    partial,
     items: merged.map((item) => ({
       title: item.vod_name,
       cover: item.vod_pic || '',
@@ -294,7 +297,8 @@ async function fetchIndexCatalog({
 
       try {
         const j = await fetchJson(feedUrl(providers.huazidm, params));
-        const list = j?.list || [];
+        if (!Array.isArray(j?.list)) throw Error('片库来源格式已变化');
+        const list = j.list;
         if (list.length > 0 || genre !== 'all') {
           const out = {
             fetchedAt: Date.now(),
@@ -328,7 +332,7 @@ async function fetchIndexCatalog({
       page,
       'anime'
     );
-    rememberPage(indexCache, cacheKey, out);
+    if (!out.partial) rememberPage(indexCache, cacheKey, out);
     return out;
   }
 
@@ -344,7 +348,7 @@ async function fetchIndexCatalog({
 
   const provider = useIkun ? providers.ikunzy : providers.lzzy;
   const out = await fetchMacCmsMergedIndex(provider, typeIds, year, page, 'movie');
-  rememberPage(indexCache, cacheKey, out);
+  if (!out.partial) rememberPage(indexCache, cacheKey, out);
   return out;
 }
 

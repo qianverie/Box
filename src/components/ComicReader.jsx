@@ -51,7 +51,7 @@ export default function ComicReader({
 
   const transferred = useHandoff(() => ({
     context:currentChapter ? { chapterIndex, pageIndex, episodeName:currentChapter.name } : initialContext,
-    detail, pages:loadedChapter.current === currentChapter?.url ? pages : null,
+    detail, pages:loadedChapter.current?.url === currentChapter?.url && loadedChapter.current?.pages === pages ? pages : null,
     readMode, doublePage, rtlFlip, widthPx,
   }));
   const [readMode, setReadMode] = useState(transferred?.readMode || settings?.comicReadMode || 'strip'); // strip | page
@@ -63,6 +63,9 @@ export default function ComicReader({
   const stripRef = useRef(null);
   const loadedChapter = useRef(null);
   const readerTopRef = useRef(null);
+  const latestWrite = useRef(null);
+  const historyWriter = useRef(onSaveHistory);
+  useEffect(() => { historyWriter.current = onSaveHistory; }, [onSaveHistory]);
 
   const comicKey = `comic::${comicItem.sourceId}::${comicItem.detailUrl}`;
   const isFav = favorites.some((f) => f.key === comicKey);
@@ -141,7 +144,7 @@ export default function ComicReader({
           setPages([]);
           setPageError(res?.errorReason || '未获取到完整的漫画图片，请重试或切换漫源');
         } else {
-          loadedChapter.current = currentChapter.url;
+          loadedChapter.current = { url: currentChapter.url, pages: res.pages };
           setPages(res.pages);
           setPageIndex(prev => Math.min(prev, res.pages.length - 1));
           // Silently prefetch next chapter pages
@@ -180,16 +183,38 @@ export default function ComicReader({
     };
   }, [comicItem.sourceId, currentChapter?.url, pageAttempt]);
 
+  const savePosition = async record => {
+    // Older page requests can settle after the latest one. Retry only the latest failure.
+    const attempt = latestWrite.current = { record, failed: false };
+    try {
+      attempt.failed = (await historyWriter.current?.(record)) === false;
+    } catch {
+      attempt.failed = true;
+    }
+  };
+
+  useEffect(() => {
+    const retry = () => {
+      const last = latestWrite.current;
+      if (last?.failed && last.record.key === comicKey) void savePosition(last.record);
+    };
+    window.addEventListener('pagehide', retry);
+    return () => {
+      window.removeEventListener('pagehide', retry);
+      retry();
+    };
+  }, [comicKey]);
+
   // Preload next 5 images around current pageIndex
   useEffect(() => {
-    if (!pages.length || loadedChapter.current !== currentChapter?.url) return;
+    if (!pages.length || loadedChapter.current?.url !== currentChapter?.url || loadedChapter.current?.pages !== pages) return;
     pages.slice(pageIndex + 1, pageIndex + 6).forEach((p) => {
       const img = new Image();
       img.src = p.url;
     });
 
     if (currentChapter) {
-      onSaveHistory?.({
+      void savePosition({
         key: comicKey,
         mediaType: 'comic',
         title: detail?.title || comicItem.title,

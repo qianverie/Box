@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import { usePageState } from '../core/ViewFrame.jsx';
+import React, { useEffect, useMemo } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -19,8 +20,12 @@ export default function SearchView({
   sources,
   onSelectAnime,
 }) {
-  const [selectedSourceId, setSelectedSourceId] = useState('ALL');
-  React.useEffect(() => setSelectedSourceId('ALL'), [query]);
+  const [savedSourceId, setSelectedSourceId] = usePageState('selectedSourceId', 'ALL');
+  const selectedSourceId = results.some(g => g.sourceId === savedSourceId) ? savedSourceId : 'ALL';
+  const hasSourceList = !loading && results.length > 0;
+  useEffect(() => {
+    if (hasSourceList && savedSourceId !== selectedSourceId) setSelectedSourceId('ALL');
+  }, [hasSourceList, savedSourceId, selectedSourceId, setSelectedSourceId]);
 
   const { sourceMap, priorityMap } = useMemo(() => {
     const sMap = new Map();
@@ -162,6 +167,7 @@ export default function SearchView({
               return (
                 <AnimeCard
                   key={group.groupKey}
+                  viewKey={group.groupKey}
                   title={group.title}
                   subtitle={subtitleText}
                   cover={group.cover}
@@ -177,9 +183,9 @@ export default function SearchView({
               );
             })}
           </div>
-        ) : query ? (
+        ) : query && !results.every(r => r.error || r.blocked) ? (
           <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-14 text-center space-y-2">
-            <p className="text-zinc-200 font-medium">当前筛选下暂无命中结果</p>
+            <p className="text-zinc-200 font-medium">{results.some(r => r.error || r.blocked) ? '可用片源中未找到匹配结果' : '没有找到匹配的影视'}</p>
           </div>
         ) : null
       ) : singleSourceItems.length > 0 ? (
@@ -190,6 +196,7 @@ export default function SearchView({
             return (
               <AnimeCard
                 key={`${item.sourceId}-${item.detailUrl}-${idx}`}
+                viewKey={JSON.stringify([item.sourceId,item.detailUrl])}
                 title={item.title}
                 subtitle={item.remarks || item.sourceName}
                 cover={item.cover}
@@ -206,7 +213,8 @@ export default function SearchView({
         </div>
       ) : (
         <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-14 text-center text-sm text-zinc-500">
-          该片源暂无结果
+          {results.find(r => r.sourceId === selectedSourceId)?.blocked ? '该片源需要验证' :
+            results.find(r => r.sourceId === selectedSourceId)?.error ? '该片源暂时不可用' : '该片源暂无结果'}
         </div>
       )}
     </div>

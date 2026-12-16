@@ -65,7 +65,10 @@ export default function ChapterTickRail({
 
   useEffect(() => {
     const onKey = (e) => {
-      if (e.key === 'Escape' && drawerOpen) setDrawerOpen(false);
+      if (e.key === 'Escape' && drawerOpen) {
+        e.preventDefault();
+        setDrawerOpen(false);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);

@@ -9,6 +9,7 @@ const GRADIENTS = [
 ];
 
 export default function AnimeCard({
+  viewKey,
   title,
   subtitle,
   cover,
@@ -59,6 +60,14 @@ export default function AnimeCard({
   return (
     <div
       data-poster={variant}
+      data-view-item={viewKey ?? JSON.stringify([title, typeof badge === 'string' ? badge : ''])}
+      tabIndex={onClick ? 0 : undefined}
+      role={onClick ? 'button' : undefined}
+      onKeyDown={e => {
+        if (e.target !== e.currentTarget || !onClick || !['Enter',' '].includes(e.key)) return;
+        e.preventDefault();
+        if (!e.repeat) e.currentTarget.click();
+      }}
       onClick={onClick}
       className="group cursor-pointer space-y-2 select-none"
     >

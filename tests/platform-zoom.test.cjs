@@ -86,6 +86,7 @@ test('embedded guest accepts only trusted, unclaimed Ctrl+wheel gestures from it
   const view = guest();
   const source = fs.readFileSync(require.resolve('../electron/platformZoomPreload.cjs'), 'utf8');
   const ipcRenderer = {
+    once(channel) { assert.equal(channel, 'platforms:viewport'); },
     send: (channel, direction) => view.ipc.emit(channel, {senderFrame:view.mainFrame}, direction),
   };
   let onWheel;

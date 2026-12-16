@@ -33,3 +33,39 @@ export function findPositions(tracks, query) {
   }
   return result;
 }
+
+// A compact path into the current library. Album IDs can contain artwork URLs,
+// so re-identify an album by its selected song and at most one source playlist.
+export function savePosition(view, lists) {
+  if (!view) return null;
+  const {mode, tab, collection, aim, mark, queueMode} = view;
+  if (mode !== 'tracks') return {kind:'shelf', tab, top:Math.round(aim), mark};
+  const items = collection.tracks;
+  const row = items.length ? ((Math.round(aim) % items.length) + items.length) % items.length : 0;
+  const song = items[row];
+  const kind = queueMode ? 'queue' : collection.id === 'likes' ? 'likes'
+    : collection.id.startsWith('album:') ? 'album' : 'list';
+  const source = kind === 'album' ? lists.find(p => p.tracks.includes(song)) : collection;
+  return {
+    kind, tab, row, song:String(song?.id ?? ''),
+    list:kind === 'list' || kind === 'album' ? source?.id : undefined,
+  };
+}
+
+export function findPosition(place, {lists, albums, liked, queue}) {
+  if (!place) return null;
+  const {kind, tab, row, song} = place;
+  if (kind === 'shelf') return {
+    mode:'shelf', tab, collection:queue, queueMode:false, aim:place.top, mark:place.mark,
+  };
+  const matches = t => String(t?.id) === song;
+  const collection = kind === 'queue' ? queue
+    : kind === 'album' ? albums.find(p => p.tracks.some(matches))
+    : kind === 'likes' ? {id:'likes', name:'喜欢', tracks:liked}
+    : lists.find(p => p.id === place.list);
+  if (!collection?.tracks.length) return null;
+  const tracks = collection.tracks;
+  const found = matches(tracks[row]) ? row : tracks.findIndex(matches);
+  const mark = found < 0 ? Math.min(row, tracks.length - 1) : found;
+  return {mode:'tracks', tab, collection, queueMode:kind === 'queue', aim:mark, mark};
+}

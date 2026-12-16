@@ -34,14 +34,27 @@ export function useWorkspace(boot) {
   const [notice, setNotice] = useState('');
   const capture = useRef(null);
   const [state, setState] = useState(boot?.state);
+  const [revision, refreshPage] = useReducer(n => n+1, 0);
+  const memories = useRef(new Map(boot?.views ? [[popup,boot.views]] : []));
+  const [, refreshViews] = useReducer(n => n + 1, 0);
+  const sites = useRef(null);
   const unavailable = route.domain !== 'welcome' && !registry.get(route.domain);
   const { domain, pages, detail } = unavailable ? initialRoute : route;
+  if (!memories.current.has(domain)) memories.current.set(domain, {});
+  const views = memories.current.get(domain);
+  function saveTabs() {
+    if (domain === 'platforms') sites.current = capture.current?.() ?? state ?? sites.current;
+  }
   const current = useRef(null);
-  const resumeSearch = useRef(null);
+  const ready = useRef(false);
   useEffect(() => {
     if (unavailable) setRoute(initialRoute);
+    for (const id of memories.current.keys()) {
+      if (id !== 'welcome' && !registry.get(id)) memories.current.delete(id);
+    }
+    if (!registry.get('platforms')) sites.current = null;
     for (const m of registry.all) {
-      if (!m.enabled) dispatch({ type:'clear', id:m.id });
+      if (!m.enabled) dispatch({ type:'forget', id:m.id });
     }
   }, [registry, unavailable]);
   useEffect(() => {
@@ -64,30 +77,47 @@ export function useWorkspace(boot) {
   }
   function open(id, page, nextDetail) {
     if (forward(id, page || nextDetail ? { page, detail:nextDetail } : null)) return;
-    setState(undefined);
+    if (!registry.get(id) && id !== 'welcome') return;
+    saveTabs();
+    setState(id === 'platforms' ? sites.current : undefined);
     setRoute(prev => navigate(registry, prev, id, page, nextDetail));
   }
   const openDefault = () => setRoute(prev => prev.domain === 'welcome' && registry.preferred
     ? navigate(registry, prev, registry.preferred.id) : prev);
 
-  async function runSearchForDomain(requested, raw, scope) {
+  function runSearchForDomain(requested, raw, scope) {
     const query = raw?.trim();
     const mod = registry.searchTarget(requested);
     if (!mod || !query) return;
     const { id } = mod;
     if (forward(id, { query, scope })) return;
-    const token = Symbol(id);
     const nextScope = scope ?? searches[id]?.scope ?? 'all';
     open(id, 'search');
-    dispatch({ type: 'start', id, token, query, scope: nextScope });
-    let results = [];
+    return performSearch(mod, query, nextScope);
+  }
+  // A request may still be running when the reader or player changes windows.
+  // Reattach only the request. Navigating here would discard the handoff.
+  function resumeSearch(id, pending) {
+    const mod = registry.get(id);
+    if (mod?.search && pending?.loading && pending.query) {
+      return performSearch(mod, pending.query, pending.scope, true);
+    }
+  }
+  async function performSearch(mod, query, nextScope, resume = false) {
+    const {id} = mod;
+    const token = Symbol(id);
+    dispatch({ type:resume ? 'resume' : 'start', id, token, query, scope:nextScope });
+    let results = [], failed = false;
     try {
       const provider = window.animeBox[mod.search.provider];
       results = mod.search.scoped ? await provider.searchAll(query, nextScope) : await provider.searchAll(query);
-    } catch (error) {
-      console.warn('搜索失败', id, error.message);
+      if (!Array.isArray(results) || results.some(g => !g || (g.items != null && !Array.isArray(g.items)))) {
+        results = []; failed = true;
+      }
+    } catch {
+      failed = true;
     } finally {
-      dispatch({ type: 'finish', id, token, results });
+      dispatch({ type: 'finish', id, token, results, failed });
     }
   }
 
@@ -95,7 +125,7 @@ export function useWorkspace(boot) {
     const extra = capture.current?.() ?? state;
     // Search tokens are Symbols and only valid in the renderer that started the request.
     const saved = target?.id === domain ? { ...search, token:null } : null;
-    return { domain, page:pages[domain], search:saved, state:extra,
+    return { domain, page:pages[domain], search:saved, state:extra, views,
       detail:extra?.context && detail ? { ...detail, context:extra.context } : detail };
   }
   useLayoutEffect(() => { current.current = { route, snapshot }; });
@@ -111,6 +141,7 @@ export function useWorkspace(boot) {
         return;
       }
       data = current.current.snapshot();
+      if (domain === 'platforms') sites.current = data.state;
       // Release the old player and its stream resolver before starting the new one.
       flushSync(() => {
         setDetached(ids => [...ids, domain]);
@@ -132,7 +163,26 @@ export function useWorkspace(boot) {
     command('return', snapshot()).catch(() => setNotice('窗口收回失败，请重试'));
   }
 
-  useWindowEvent(({ type, id, data, snapshot:back, failed }) => {
+  useWindowEvent(({ type, id, data, snapshot:back, failed, changed }) => {
+    if (type === 'backup-applied' && Array.isArray(changed)) {
+      const fields = {novelSources:'novel', comicSources:'comic', sources:'video', platforms:'platforms'};
+      for (const field of changed) {
+        const affected = fields[field];
+        if (!affected) continue;
+        if (affected === 'platforms') sites.current = null;
+        else dispatch({type:'clear', id:affected});
+        memories.current.delete(affected);
+        // Leave in-progress playback or reading alone. Reload lists on return.
+        if (domain === affected && !detail) {
+          setState(undefined);
+          refreshPage();
+        }
+      }
+    }
+    if (type === 'refresh-audio-access') {
+      memories.current.delete('music');
+      if (domain === 'music') refreshViews();
+    }
     if (type === 'recall' && popup) recall();
     if (type === 'navigate' && data && (!popup || data.id === popup)) {
       if (data.query) runSearchForDomain(data.id, data.query, data.scope);
@@ -142,30 +192,27 @@ export function useWorkspace(boot) {
     setDetached(ids => ids.filter(k => k !== id));
     if (failed) setNotice(back ? '独立窗口启动失败，已恢复原页面' : '独立窗口意外关闭，可重新打开模块继续');
     if (!back || !registry.get(id)) return;
+    saveTabs();
+    if (back.views) memories.current.set(id, back.views);
+    if (id === 'platforms') sites.current = back.state;
     setState(back.state);
     setRoute(prev => navigate(registry, prev, id, back.page, back.detail));
     if (back.search) dispatch({type:'restore', id, value:back.search});
-    if (back.search?.loading) resumeSearch.current = back.search;
+    resumeSearch(id,back.search);
   });
   useEffect(() => {
-    if (resumeSearch.current && !detached.includes(domain)) {
-      const pending = resumeSearch.current;
-      resumeSearch.current = null;
-      runSearchForDomain(domain, pending.query, pending.scope);
-    }
-  }, [detached, domain]);
-  useEffect(() => {
-    if (!popup) return;
+    if (!popup || ready.current) return;
+    ready.current = true;
     command('ready');
-    if (boot.search?.loading) runSearchForDomain(popup, boot.search.query, boot.search.scope);
+    resumeSearch(popup,boot.search);
   }, []);
   return {
-    domain, subPage: pages[domain], detail, open, openDefault, runSearchForDomain,
+    domain, subPage: pages[domain], detail, views, revision, open, openDefault, runSearchForDomain,
     setSubPage: page => open(domain, page),
     search, setSearchQuery: value => dispatch({ type: 'draft', id: target?.id, value }),
     setSearchScope: value => dispatch({ type: 'scope', id: target?.id, value }),
     resetSearch: () => dispatch({ type:'reset', id:target?.id }),
     clearSearch: id => dispatch({ type: 'clear', id }),
-    detached, detach, busy, recall, notice, handoff:{ capture, state },
+    detached, detach, busy, recall, notice, notify:setNotice, handoff:{ capture, state },
   };
 }

@@ -375,7 +375,7 @@ export default function PlayerDetailView({
       duration: Number.isFinite(duration) ? duration : 0,
     };
     try {
-      await onSaveHistory(record);
+      if (await onSaveHistory(record) === false) return;
       if (episodeIndex !== currentEpisodes.length - 1) return;
       for (const fav of favorites) {
         if (!fav.hasNewEpisode || (fav.key !== animeKey && fav.key !== trackingKey)) continue;

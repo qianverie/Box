@@ -1,5 +1,6 @@
 import FlowPlayer from '../modules/music/flow/FlowPlayer.jsx';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { usePageState } from '../core/ViewFrame.jsx';
 import MusicCover from '../modules/music/MusicCover.jsx';
 import { dailyForAccount, dailyNotice } from '../modules/music/discovery.mjs';
 import { createPortal } from 'react-dom';
@@ -55,6 +56,7 @@ export default function MusicView({
   const [discover, setDiscover] = useState({ account: { loggedIn: false }, charts: [], playlists: [], sections: [] });
   const [loadingDiscover, setLoadingDiscover] = useState(false);
   const [playlists, setPlaylists] = useState([]);
+  const [localReady, setLocalReady] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState('');
   const [actionStatus, setActionStatus] = useState('');
   const [queuedKey, setQueuedKey] = useState('');
@@ -70,8 +72,13 @@ export default function MusicView({
 
   // Playlist / Chart detail drawer state
   const [openedPlaylist, setOpenedPlaylist] = useState(null); // { playlist, tracks }
+  const [playlistPlace, setPlaylistPlace] = usePageState('playlist', null);
+  const [flowPlace, setFlowPlace] = usePageState('player', {});
+  const playlistRequest = useRef(0);
+  const playlistRoot = useRef(null);
+  const pendingScroll = useRef(null);
   const [loadingPlaylist, setLoadingPlaylist] = useState(false);
-  const [playlistFilter, setPlaylistFilter] = useState('');
+  const [playlistFilter, setPlaylistFilter] = usePageState('playlistFilter', '');
   const [importPlInput, setImportPlInput] = useState('');
   const [importError, setImportError] = useState('');
 
@@ -146,9 +153,19 @@ export default function MusicView({
   };
 
   useEffect(() => {
-    const reload = () => window.animeBox.music.playlistsList().then(setPlaylists).catch(() => {});
+    const reload = () => window.animeBox.music.playlistsList().then(setPlaylists).catch(() => {})
+      .finally(() => setLocalReady(true));
     const off = window.animeBox.windows.onEvent(e => {
       if (e.type === 'playlists-changed') reload();
+      if (e.type === 'refresh-audio-access') {
+        playlistRequest.current++;
+        pendingScroll.current = null;
+        setLoadingPlaylist(false);
+        setOpenedPlaylist(null);
+        setPlaylistPlace(null);
+        setPlaylistFilter('');
+        setFlowPlace({});
+      }
       if (e.type === 'netease-changed') {
         setNeteaseStatus({loggedIn:false,profile:null});
         setDiscover({sections:[]});
@@ -160,17 +177,19 @@ export default function MusicView({
     });
     reload();
     loadAccountAndUserPlaylists();
-    return () => { off(); stopQrPolling(); accountRevision.current++; discoverRevision.current++; };
+    return () => {
+      off();
+      stopQrPolling();
+      accountRevision.current++;
+      discoverRevision.current++;
+      playlistRequest.current++;
+    };
   }, []);
 
   useEffect(() => {
-    setOpenedPlaylist(null);
-    setPlaylistFilter('');
-    if (subPage === 'discover') {
-      loadDiscover(false);
-    } else if (subPage === 'library') {
-      loadAccountAndUserPlaylists();
-    }
+    if (subPage === 'discover') loadDiscover(false);
+    // Re-read the one selected playlist. Never keep a pasted link, account or track list in the page record.
+    if (playlistPlace?.id) openNeteasePlaylist(playlistPlace.id, true);
   }, [subPage]);
 
   const startQrFlow = async () => {
@@ -300,21 +319,50 @@ export default function MusicView({
     }
   };
 
-  const openNeteasePlaylist = async (idOrUrl) => {
+  const closePlaylist = () => {
+    playlistRequest.current++;
+    pendingScroll.current = playlistPlace;
+    setOpenedPlaylist(null);
+    setLoadingPlaylist(false);
+    setPlaylistPlace(null);
+    setPlaylistFilter('');
+  };
+
+  React.useLayoutEffect(() => {
+    const place = pendingScroll.current;
+    const main = playlistRoot.current?.closest('main');
+    if (!place || !main || (!openedPlaylist && (loadingDiscover || accountPending))) return;
+    pendingScroll.current = null;
+    main.scrollTop = place.top;
+    if (place.id) {
+      const cards = playlistRoot.current.querySelectorAll('[data-playlist]');
+      Array.from(cards).find(card => card.dataset.playlist === place.id)?.focus({preventScroll:true});
+    }
+  }, [openedPlaylist, loadingDiscover, accountPending, playlistPlace]);
+
+  const openNeteasePlaylist = async (idOrUrl, restoring = false) => {
+    const ticket = ++playlistRequest.current;
+    const top = playlistRoot.current?.closest('main')?.scrollTop || 0;
     setLoadingPlaylist(true);
     setImportError('');
-    setPlaylistFilter('');
+    if (!restoring) setPlaylistFilter('');
     try {
       const res = await window.animeBox.music.neteasePlaylistDetail(idOrUrl);
-      if (res?.ok) {
-        setOpenedPlaylist(res);
+      if (ticket !== playlistRequest.current) return;
+      if (!res?.ok || !res.playlist?.id || !Array.isArray(res.tracks)) throw Error('歌单读取失败');
+      if (!restoring) {
+        setPlaylistPlace({id:String(res.playlist.id),top});
+        pendingScroll.current = {top:0};
       }
+      setOpenedPlaylist(res);
     } catch (err) {
+      if (ticket !== playlistRequest.current) return;
+      if (restoring) closePlaylist();
       setImportError(err.message || '歌单读取失败');
       setActionStatus(err.message || '歌单读取失败');
       setTimeout(() => setActionStatus(''), 3000);
     } finally {
-      setLoadingPlaylist(false);
+      if (ticket === playlistRequest.current) setLoadingPlaylist(false);
     }
   };
 
@@ -555,7 +603,7 @@ export default function MusicView({
             : 'border-white/[0.06] bg-[#111218]/80 hover:border-white/[0.16] hover:bg-white/[0.05]'
         }`}
       >
-        <button onClick={play} className="flex items-center gap-3 min-w-0 flex-1 text-left"
+        <button onClick={play} data-view-item={favKey} className="flex items-center gap-3 min-w-0 flex-1 text-left"
           aria-label={(track.requiresSearch ? '在网易云搜歌 ' : '播放 ') + track.title}>
           <span className="w-5 text-center text-[11px] font-mono text-zinc-500 shrink-0 flex items-center justify-center">
             {isPlayingThis && playing ? (
@@ -662,10 +710,10 @@ export default function MusicView({
       : tracks;
 
     return (
-      <div className="max-w-6xl mx-auto px-6 sm:px-10 py-8 space-y-6 pb-20">
+      <div ref={playlistRoot} className="max-w-6xl mx-auto px-6 sm:px-10 py-8 space-y-6 pb-20">
         <div className="flex items-center justify-between gap-3">
           <button
-            onClick={() => setOpenedPlaylist(null)}
+            onClick={closePlaylist}
             className="px-3.5 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.12] border border-white/[0.08] text-xs text-zinc-200 inline-flex items-center gap-1.5 cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
@@ -735,10 +783,12 @@ export default function MusicView({
   if (subPage === 'flow') {
     return <>
       <FlowPlayer key={neteaseStatus.profile?.userId || 'guest'}
+        place={flowPlace}
         transport={transport} queue={audioQueue} index={audioIndex} resolved={resolvedTrack}
         onPlay={onPlayTrack} onNext={onQueueNext} onFavorite={onToggleFavorite}
         account={neteaseStatus} online={userNeteasePlaylists} local={playlists} favorites={favorites}
-        loading={accountPending} error={accountError} refresh={loadAccountAndUserPlaylists}
+        loading={accountPending || !localReady} queueReady={playing !== undefined}
+        error={accountError} refresh={loadAccountAndUserPlaylists}
         onLogin={() => setLoginModalOpen(true)} onSearch={kw => onJumpCrossMedia('music',kw)}
         onOfficial={openOfficial} onPage={onChangePage} startFocused={startFocused}
         modal={loginModalOpen} />
@@ -838,6 +888,13 @@ export default function MusicView({
     );
   }
 
+  if (playlistPlace && !openedPlaylist) {
+    return <div className="py-24 flex gap-3 items-center justify-center text-sm">
+      <Loader2 className="w-5 h-5 animate-spin" />正在读取歌单
+      <button onClick={closePlaylist} className="underline">返回</button>
+    </div>;
+  }
+
   if (openedPlaylist && (subPage === 'discover' || subPage === 'library')) {
     return (
       <>
@@ -861,7 +918,7 @@ export default function MusicView({
     };
 
     return (
-      <div className="max-w-6xl mx-auto px-6 sm:px-10 py-8 space-y-9 pb-20">
+      <div ref={playlistRoot} className="max-w-6xl mx-auto px-6 sm:px-10 py-8 space-y-9 pb-20">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-2xl font-bold text-white flex items-center gap-2.5 tracking-tight">
@@ -981,6 +1038,7 @@ export default function MusicView({
                   {discover.charts.map((chart) => (
                     <button
                       key={chart.id}
+                      data-playlist={chart.id}
                       onClick={() => openNeteasePlaylist(chart.id)}
                       className="group card-sheen card-elevate text-left rounded-2xl border border-white/[0.07] bg-[#111218]/90 hover:border-white/[0.22] overflow-hidden cursor-pointer"
                     >
@@ -1044,6 +1102,7 @@ export default function MusicView({
                   {discover.playlists.map((pl) => (
                     <button
                       key={pl.id}
+                      data-playlist={pl.id}
                       onClick={() => openNeteasePlaylist(pl.id)}
                       className="group card-sheen card-elevate text-left rounded-2xl border border-white/[0.07] bg-[#111218]/90 hover:border-white/[0.22] overflow-hidden cursor-pointer"
                     >
@@ -1097,9 +1156,9 @@ export default function MusicView({
           <div className="anim-stagger grid grid-cols-1 lg:grid-cols-2 gap-2.5">
             {visibleTracks.map((t, i) => renderTrackRow(t, visibleTracks, i))}
           </div>
-        ) : group?.error || searchQuery ? (
+        ) : group && !group.error && !group.blocked && searchQuery ? (
           <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-14 text-center text-sm text-zinc-500">
-            {group?.error || '网易云未找到匹配曲目'}
+            网易云未找到匹配曲目
           </div>
         ) : null}
         {renderLoginModal()}
@@ -1109,7 +1168,7 @@ export default function MusicView({
 
   if (subPage === 'library') {
     return (
-      <div className="max-w-6xl mx-auto px-6 sm:px-10 py-8 space-y-8 pb-20">
+      <div ref={playlistRoot} className="max-w-6xl mx-auto px-6 sm:px-10 py-8 space-y-8 pb-20">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-2xl font-bold text-white">我的歌单</h1>
@@ -1211,6 +1270,7 @@ export default function MusicView({
               {userNeteasePlaylists.map((pl) => (
                 <button
                   key={pl.id}
+                  data-playlist={pl.id}
                   onClick={() => openNeteasePlaylist(pl.id)}
                   className="group card-sheen card-elevate text-left rounded-2xl border border-white/[0.08] bg-[#111218]/90 hover:border-white/[0.24] overflow-hidden cursor-pointer"
                 >

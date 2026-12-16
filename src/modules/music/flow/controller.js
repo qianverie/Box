@@ -12,10 +12,10 @@ import template from './view.html?raw';
 import { coverThumbnail } from '../discovery.mjs';
 import { parseLrc, lyricIndex } from '../lyrics.mjs';
 import { asTrack, trackKey, indexLibrary, placeholder, artwork } from './library.mjs';
-import { dialRadius, findPositions, shelfGrid } from './browse.mjs';
+import { dialRadius, findPositions, shelfGrid, savePosition, findPosition } from './browse.mjs';
 
 // The shell is static. All track metadata is inserted as text or escaped.
-export function mountFlow(host, initial) {
+export function mountFlow(host, initial, place = {}) {
   let props = initial,
     destroyed = false;
   const surface = host.shadowRoot || host.attachShadow({ mode: 'open' });
@@ -1451,6 +1451,13 @@ export function mountFlow(host, initial) {
   const memories = new Map(),
     tabs = [0, 0, 0],
     tops = [0, 0, 0];
+  let pendingPlace = place.current,
+    restoringList = null,
+    resumeLyrics = false;
+  // A late playlist response must never navigate over a newer gesture.
+  for (const event of ['pointerdown', 'wheel', 'keydown', 'click']) {
+    listen(app, event, () => { pendingPlace = null; }, { capture:true, passive:true });
+  }
   const connected = () => props.account?.loggedIn && !props.account.stale;
   function refreshIndex() {
     const lib = indexLibrary(lists, liked, queue.tracks);
@@ -1548,7 +1555,7 @@ export function mountFlow(host, initial) {
     ];
     const first = lists.find((l) => l.liked) || lists[0];
     cue = null;
-    if (!first || props.loading) return;
+    if (!first || props.loading || pendingPlace?.active.list || pendingPlace?.back?.list) return;
     // Cue a real song for a fresh session. Do not resolve an audio URL or start playing.
     if (!queue.tracks.length || (!song().art && !window.animeBox.music.trackInfo))
       loadList(first)
@@ -1572,6 +1579,56 @@ export function mountFlow(host, initial) {
   }
   function viewState() {
     return { mode, tab, collection, queueMode, aim, mark };
+  }
+  function savePlace() {
+    if (destroyed || pendingPlace || props.loading) return;
+    rememberView();
+    // Return from a private find operation to its origin without saving the query.
+    const visible = searchOrigin || viewState();
+    place.current = {
+      active:savePosition(visible, lists),
+      back:visible.queueMode ? savePosition(saved, lists) : null,
+      tabs:[...tabs], tops:[...tops], focused:immersed, lyrics:reading || resumeLyrics,
+    };
+  }
+  function restorePlace() {
+    const point = pendingPlace;
+    if (!point || props.loading || props.queueReady === false || destroyed) return;
+    const source = point.active.list || point.back?.list;
+    const list = source && lists.find(p => p.id === source);
+    if (list?.cloud && !list.tracks.length && restoringList !== list) {
+      restoringList = list;
+      loadList(list).catch(() => {
+        if (!destroyed && pendingPlace === point && lists.includes(list)) notice('歌单读取失败，请重新打开');
+      }).then(() => {
+        if (pendingPlace === point && lists.includes(list)) restorePlace();
+      });
+      return;
+    }
+    if (list?.loading) return;
+    pendingPlace = null;
+    Object.assign(tabs, point.tabs);
+    Object.assign(tops, point.tops);
+    const library = {lists, albums, liked, queue};
+    saved = findPosition(point.back, library);
+    const target = findPosition(point.active, library) || saved;
+    if (target) {
+      if (target === saved) saved = null;
+      if (!queue.tracks.length && target.mode === 'tracks') cue = target.collection;
+      const sourceList = target.queueMode ? saved : target;
+      const tracks = sourceList?.collection.tracks;
+      if (sourceList?.mode === 'tracks' && tracks.length === queue.tracks.length &&
+          tracks.every((song, i) => trackKey(song) === trackKey(queue.tracks[i]))) {
+        queue.id = sourceList.collection.id;
+      }
+      restore(target);
+      updateCover();
+    } else shelf(point.active.tab);
+    if (point.focused || props.startFocused) focusMode(true);
+    if (point.lyrics && immersed) {
+      if (lyricData.length) toggleLines();
+      else resumeLyrics = !props.resolved || !!props.resolved.awaitingPlay;
+    }
   }
   function restore(v) {
     if (!v) return;
@@ -1677,6 +1734,7 @@ export function mountFlow(host, initial) {
     drag = null;
     clearHover();
     app.dataset.mode = mode;
+    if (immersed) updateReturnLabel();
     $('header').hidden = mode === 'search';
     $('#finder').hidden = mode !== 'search';
     $('#searchScope').hidden = searchOrigin?.mode !== 'tracks';
@@ -2108,6 +2166,11 @@ export function mountFlow(host, initial) {
     lyricSource = src;
     lyricTranslation = translation;
     lyricData = parseLrc(src, translation);
+    if (resumeLyrics && immersed && lyricData.length) {
+      resumeLyrics = false;
+      toggleLines();
+      return;
+    }
     if (!reading) return;
     if (!lyricData.length) {
       if (!props.resolved) {
@@ -2169,6 +2232,7 @@ export function mountFlow(host, initial) {
     if (reading) score.shift(d);
   }
   function hideLines() {
+    resumeLyrics = false;
     reading = false;
     score.clear();
     lyrics.hidden = true;
@@ -2219,6 +2283,10 @@ export function mountFlow(host, initial) {
           app.classList.add('idle');
       }, 3600);
   }
+  function updateReturnLabel() {
+    $('#listenBack span').textContent = mode === 'tracks' ? (queueMode ? '返回队列' : '返回选曲')
+      : mode === 'search' ? '返回搜索' : ['返回歌单', '返回专辑', '返回喜欢'][tab];
+  }
   function focusMode(on) {
     if (on === immersed) return;
     clearHover();
@@ -2237,10 +2305,7 @@ export function mountFlow(host, initial) {
     fitCaption();
     $('#browse').inert = on;
     $('#listenBack').hidden = !on;
-    if (on) {
-      $('#listenBack span').textContent = mode === 'tracks' ? (queueMode ? '返回队列' : '返回选曲')
-        : mode === 'search' ? '返回搜索' : ['返回歌单', '返回专辑', '返回喜欢'][tab];
-    }
+    if (on) updateReturnLabel();
     $('#sleeve').inert = on;
     deck.reset();
     $('#immersive').setAttribute('aria-label', on ? '返回播放器' : '沉浸聆听');
@@ -2248,10 +2313,14 @@ export function mountFlow(host, initial) {
     awaken();
     fadeTimer();
   }
+  function showQueue() {
+    const origin = searchOrigin || viewState();
+    if (!origin.queueMode) saved = origin;
+    showList(queue, index, true);
+  }
   function locate() {
     if (immersed) focusMode(false);
-    if (mode === 'search') searchOrigin = scope = saved = null;
-    if (queue.tracks.length) showList(queue, index, true);
+    if (queue.tracks.length) showQueue();
     else if (cue) showList(cue, 0);
   }
   const actions = {
@@ -2274,8 +2343,7 @@ export function mountFlow(host, initial) {
         notice('播放队列为空');
         return;
       }
-      if (mode !== 'search') saved = viewState();
-      showList(queue, index, true);
+      showQueue();
     },
     mute: () => (props.transport.snapshot()?.volume === 0 ? setVolume(lastGain) : command('mute')),
     sleep: () => command('sleep'),
@@ -2421,6 +2489,7 @@ export function mountFlow(host, initial) {
     const target = e.composedPath()[0];
     if (immersed && !props.modal && !e.defaultPrevented && e.key === 'Escape' &&
         (surface.contains(target) || target === document.body || target === document.documentElement)) {
+      pendingPlace = null;
       e.preventDefault();
       focusMode(false);
       return;
@@ -2441,11 +2510,13 @@ export function mountFlow(host, initial) {
     )
       return;
     if (!e.altKey && !e.isComposing && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+      pendingPlace = null;
       e.preventDefault();
       search();
       return;
     }
     if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+    pendingPlace = null;
     if (e.key === 'Escape') {
       cancelOrUp();
       return;
@@ -2583,6 +2654,7 @@ export function mountFlow(host, initial) {
       paintRows();
     }
     if (first && props.startFocused) focusMode(true);
+    restorePlace();
   }
   const deck = createDeck(app, reduce);
   const score = createVerses(lyrics, $('#catch'), reduce, cueLine, (seconds) => {
@@ -2607,7 +2679,9 @@ export function mountFlow(host, initial) {
   theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   return {
     update,
+    savePlace,
     destroy() {
+      savePlace();
       destroyed = true;
       cancelLoading();
       unsubscribe();

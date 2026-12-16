@@ -12,9 +12,12 @@ import { Handoff, command, useWorkspace, useWindowEvent } from './core/useWorksp
 import { usePlaybackBridge } from './core/usePlaybackBridge';
 import WindowBar, { MusicRemote } from './components/WindowBar.jsx';
 import ModuleHost from './core/ModuleHost.jsx';
+import ViewFrame from './core/ViewFrame.jsx';
+import { useNavigationKeys } from './core/useNavigationKeys';
+import { createWorkspaceData } from './core/workspaceData.mjs';
 import GlobalAudioBar from './components/GlobalAudioBar.jsx';
 import SettingsModal from './components/SettingsModal.jsx';
-import { SearchField, QuickSearch, focusSearch } from './components/SearchField.jsx';
+import { SearchField, QuickSearch, focusSearch, SearchFeedback } from './components/SearchField.jsx';
 import './components/actions.css';
 
 export default function App({ boot }) {
@@ -51,9 +54,9 @@ function Workspace({ boot }) {
   const videoEnabled = !!registry.get('video');
   const musicEnabled = !!registry.get('music');
   const {
-    domain, subPage, detail, open: handleDomainChange, openDefault, setSubPage,
+    domain, subPage, detail, views, revision, open: handleDomainChange, openDefault, setSubPage,
     search, runSearchForDomain, resetSearch, setSearchQuery, setSearchScope, clearSearch,
-    detached, detach, busy, recall, notice, handoff,
+    detached, detach, busy, recall, notice, notify, handoff,
   } = useWorkspace(boot);
   const home = !popup && domain === 'welcome' && !overview;
   useEffect(() => {
@@ -74,16 +77,16 @@ function Workspace({ boot }) {
     if (!compactable && mini) toggleMini();
   }, [compactable, mini]);
   useEffect(() => {
-    if (popup) document.title = registry.get(popup)?.name + ' · 追番盒';
+    if (popup) document.title = registry.get(popup)?.name + ' · Interlude';
   }, [popup, registry]);
   const [usageStats, setUsageStats] = useState(null);
   const sessionClock = useRef({ total:0, started:document.hidden ? null : performance.now() });
   const initialBootHandledRef = useRef(false);
 
-  const [sources, setSources] = useState([]);
-  const [favorites, setFavorites] = useState([]);
-  const [history, setHistory] = useState([]);
-  const [settings, setSettings] = useState({
+  const [sources, writeSources] = useState([]);
+  const [favorites, writeFavorites] = useState([]);
+  const [history, writeHistory] = useState([]);
+  const [settings, writeSettings] = useState({
     adBlockEnabled: true,
     filterM3u8Ads: true,
     useStreamProxy: true,
@@ -103,7 +106,7 @@ function Workspace({ boot }) {
     document.documentElement.dataset.theme = theme;
     document.documentElement.classList.toggle('dark', theme === 'dark');
   }, [theme]);
-  const [adblockStats, setAdblockStats] = useState({ blockedCount: 0, recentBlocked: [] });
+  const [adblockStats, writeStats] = useState({ blockedCount: 0, recentBlocked: [] });
   const [quickOpen, setQuickOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
@@ -114,47 +117,34 @@ function Workspace({ boot }) {
     playMusicTrack, pauseGlobalAudio, stepAudioQueue, onProgressTick,
   } = player;
 
-  const [downloads, setDownloads] = useState([]);
-  const reloadAllState = () => {
-    const api = window.animeBox;
-    if (!api) return;
-    Promise.all([
-      api.sources.list(),
-      api.favorites.list(),
-      api.history.list(),
-      api.settings.get(),
-      popup ? null : api.settings.adblockStats(),
-      api.downloads.list(),
-    ])
-      .then(([srcs, favs, hist, cfg, stats, dls]) => {
-        setSources(srcs || []);
-        setFavorites(favs || []);
-        setHistory(hist || []);
-        if (cfg) {
-          setSettings(cfg);
-          if (!initialBootHandledRef.current) {
-            initialBootHandledRef.current = true;
-            if (!popup && cfg.showWelcomeOnStartup === false) {
-              openDefault();
-            }
-          }
-        }
-        if (stats) setAdblockStats(stats);
-        setDownloads(dls || []);
-      })
-      .catch(() => {});
-  };
+  const [downloads, writeDownloads] = useState([]);
+  const [issues, setIssues] = useState([]);
+  const defaultRef = useRef(openDefault);
+  React.useLayoutEffect(() => { defaultRef.current = openDefault; });
+  const [data] = useState(() => createWorkspaceData(window.animeBox, {
+    sources:writeSources, favorites:writeFavorites, history:writeHistory, downloads:writeDownloads,
+    ...(popup ? {} : {stats:writeStats}),
+    settings:cfg => {
+      writeSettings(cfg);
+      if (initialBootHandledRef.current) return;
+      initialBootHandledRef.current = true;
+      if (!popup && cfg.showWelcomeOnStartup === false) defaultRef.current();
+    },
+  }, setIssues));
+  const setSources = next => data.update('sources',next);
+  const setFavorites = next => data.update('favorites',next);
+  const setHistory = next => data.update('history',next);
+  const setSettings = next => data.update('settings',next);
+  const setDownloads = next => data.update('downloads',next);
+  const setAdblockStats = next => { if (!popup) data.update('stats',next); };
+  const reloadAllState = () => data.reload();
 
   useWindowEvent(({type, section, stats}) => {
     if (type === 'stats') setAdblockStats(stats);
     if (type !== 'refresh') return;
-    const api = window.animeBox;
-    if (section === 'history') api.history.list().then(setHistory);
-    else if (section === 'favorites') api.favorites.list().then(setFavorites);
-    else if (section === 'progress') {
-      api.favorites.list().then(setFavorites);
-      api.history.list().then(setHistory);
-    } else reloadAllState();
+    if (section === 'history' || section === 'favorites') data.reload([section]);
+    else if (section === 'progress') data.reload(['history','favorites']);
+    else reloadAllState();
   });
 
   const navigateRef = useRef(handleDomainChange);
@@ -220,6 +210,7 @@ function Workspace({ boot }) {
     });
 
     return () => {
+      data.cancel();
       document.removeEventListener('visibilitychange', onVisibility);
       clearInterval(usageTickTimer);
       unsubDl?.();
@@ -245,34 +236,42 @@ function Workspace({ boot }) {
 
   const handleToggleFavorite = async (item, forceUpsert = false) => {
     const exists = favorites.some((f) => f.key === item.key);
-    if (exists && !forceUpsert) {
-      const next = await window.animeBox.favorites.remove(item.key);
+    try {
+      const api = window.animeBox.favorites;
+      const next = exists && !forceUpsert ? await api.remove(item.key) : await api.upsert(item);
       setFavorites(next);
-    } else {
-      const next = await window.animeBox.favorites.upsert(item);
-      setFavorites(next);
+      return true;
+    } catch {
+      notify('收藏更改未保存，请重试');
+      return false;
     }
   };
 
   const handleSaveHistory = async (item) => {
-    const next = await window.animeBox.history.upsert(item);
-    setHistory(next);
+    try {
+      const next = await window.animeBox.history.upsert(item);
+      if (!Array.isArray(next)) throw Error();
+      setHistory(next);
+      return true;
+    } catch {
+      notify('进度未保存，请检查磁盘空间和写入权限');
+      return false;
+    }
   };
 
   const handleUpdateSettings = async (patch) => {
-    const next = await window.animeBox.settings.update(patch);
+    let next;
+    try { next = await window.animeBox.settings.update(patch); }
+    catch {
+      notify('设置未保存，请检查磁盘空间和写入权限');
+      return false;
+    }
     setSettings(next);
     if ('enableMovieSources' in patch) {
-      const [srcs, favs, hist] = await Promise.all([
-        window.animeBox.sources.list(),
-        window.animeBox.favorites.list(),
-        window.animeBox.history.list(),
-      ]);
-      setSources(srcs || []);
-      setFavorites(favs || []);
-      setHistory(hist || []);
+      await data.reload(['sources','favorites','history']);
       if (videoEnabled) loadFeeds(feedsPage, true);
     }
+    return true;
   };
 
   const video = useVideo({
@@ -290,6 +289,8 @@ function Workspace({ boot }) {
   ).length;
 
   const isDetailView = Boolean(detail) && !musicFlow;
+  useNavigationKeys({domain, subPage, detail, overview, mini, player,
+    leave:() => handleDomainChange(domain), closeOverview:goHome});
   const searchPage = !detail && subPage === 'search' && registry.get(domain)?.search;
   const onTab = page => {
     if (page === 'search' && searchPage && focusSearch()) return;
@@ -342,6 +343,9 @@ function Workspace({ boot }) {
       />
 
       {notice && <div role="status" className={'text-xs py-2 text-center text-amber-300 ' + (home ? 'absolute bottom-4 inset-x-4 z-50 bg-zinc-900' : '')}>{notice}</div>}
+      {!!issues.length && !mini && !notice && <div role="status" className={'py-2 text-center text-sm ' + (home ? 'absolute bottom-4 inset-x-4 z-50 bg-zinc-900 text-white' : '')}>
+        {issues.join('、')}读取失败 <button className="ml-3 underline cursor-pointer" onClick={data.retry}>重试</button>
+      </div>}
       {!home && !popup && videoEnabled && ruleCount > 0 && settings.checkVideoRules && !isDetailView && subPage !== 'sources' && (
         <div className="flex gap-4 justify-center items-center bg-emerald-400/10 text-emerald-200 text-xs py-2">
           发现 {ruleCount} 项影视规则更新
@@ -350,14 +354,17 @@ function Workspace({ boot }) {
         </div>
       )}
       {!home && <main data-section={domain} data-view={detail ? "detail" : subPage} data-compact={mini ? domain : undefined} hidden={mini && domain === 'music'} className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
-        <div
-          key={JSON.stringify([domain, subPage, detail?.item?.detailUrl, detail?.stage])}
+        <ViewFrame views={views} page={subPage} detail={!!detail && !(domain === 'music' && subPage === 'flow')}
+          scope={searchPage ? JSON.stringify([search.query,search.scope]) : ''}
+          key={JSON.stringify([domain, subPage, detail?.item?.detailUrl, detail?.stage, revision])}
           className={domain === 'music' && subPage === 'flow' ? undefined : 'anim-page'}
           style={musicFlow ? {height:'100%', overflow:'hidden'} : undefined}
         >
           {searchPage && <SearchField target={registry.get(domain)}
             value={search.draft} onChange={setSearchQuery} onClear={resetSearch} filled={!!search.query}
             onSubmit={q => runSearchForDomain(domain, q)}/>}
+          {searchPage && <SearchFeedback search={search}
+            onRetry={() => runSearchForDomain(domain,search.query,search.scope)}/>}
           {domain === 'welcome' ? (
             <WelcomeView
               personalMode={false}
@@ -399,14 +406,15 @@ function Workspace({ boot }) {
                   transport:player.transport, playMusicTrack, playing:player.playing, enqueueNext:player.enqueueNext, pauseGlobalAudio, openStage,
                 },
                 search: {
-                  submittedQuery: search.query, searchScope: search.scope, searchLoading: search.loading,
+                  submittedQuery: search.query,
+                  searchScope: search.scope, searchLoading: search.loading,
                   searchResults: search.results, setSearchScope, clearSearch,
                 },
               }}
             />
             </Handoff.Provider>
           )}
-        </div>
+        </ViewFrame>
       </main>}
       {/* The full transport shares the content column, never the rail's height. */}
       {!popup && musicEnabled && <GlobalAudioBar
@@ -436,6 +444,7 @@ function Workspace({ boot }) {
       <SettingsModal
         onLaunch={(id, page) => { handleDomainChange(id,page); setSettingsOpen(false); }}
         open={settingsOpen}
+        warning={notice}
         settings={settings}
         stats={adblockStats}
         onClearStats={async () => setAdblockStats(await window.animeBox.settings.adblockClear())}

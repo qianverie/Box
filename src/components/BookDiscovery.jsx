@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import { usePageState } from '../core/ViewFrame.jsx';
+import React from 'react';
 import { ArrowLeft, ArrowRight, ArrowUpRight, RotateCw } from 'lucide-react';
 import { shelfPage } from '../core/shelfPage.mjs';
 
@@ -6,12 +7,13 @@ import Jacket from './Jacket.jsx';
 
 export function BookDiscovery({ domain, items, loading, retry, onOpen }) {
   const comic = domain === 'comic';
-  const [page, setPage] = useState(0);
+  const [page, setPage] = usePageState('page', 0);
   const { index, count, rows } = shelfPage(items, page, comic ? 7 : 11);
 
   function book(item, lead = false, position = 0) {
     const credit = comic ? item.remarks || item.sourceName : item.author || item.remarks || item.sourceName;
     return <button key={item.sourceId + ':' + item.detailUrl + ':' + position}
+      data-view-item={item.sourceId + ':' + item.detailUrl}
       className={lead ? 'il-lead' : 'il-book'} title={[item.title, credit].filter(Boolean).join(' · ')}
       onClick={() => onOpen(item)}>
       {lead && !comic ? <span className="il-binding"><Jacket item={item} priority/></span> : <Jacket item={item} priority={lead}/>}

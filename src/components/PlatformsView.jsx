@@ -11,7 +11,7 @@ function pauseGuest(el) {
   } catch { /* Guest may already be detached. */ }
 }
 
-function PlatformGuest({ platform, active, theme, views, urls, onPage, muted, onPlaybackStarted, onTitle, onProtect, close }) {
+function PlatformGuest({ platform, active, theme, views, urls, positions, onPage, muted, onPlaybackStarted, onTitle, onProtect, close }) {
   const ref = useRef(null);
   const [page, setPage] = useState(0);
   const [failed, setFailed] = useState(false);
@@ -46,8 +46,16 @@ function PlatformGuest({ platform, active, theme, views, urls, onPage, muted, on
     const ready = () => {
       guestId.current = el.getWebContentsId();
       views.current[platform.id] = el;
+      const at = positions.current[platform.id];
+      el.send('platforms:viewport', at?.url === el.getURL() ? at : null).catch(() => {});
       describe();
       setPage(n => n + 1);
+    };
+    const rememberScroll = event => {
+      if (event.channel !== 'platforms:scroll') return;
+      const [url, top] = event.args;
+      if (Number.isSafeInteger(top) && top >= 0 && top <= 40000000 && url === el.getURL() &&
+          /^https?:\/\//i.test(url)) positions.current[platform.id] = { url, top };
     };
     const play = () => {
       if (callbacks.current.active) callbacks.current.onPlaybackStarted?.();
@@ -56,7 +64,7 @@ function PlatformGuest({ platform, active, theme, views, urls, onPage, muted, on
     const listeners = {
       'page-title-updated': e => { callbacks.current.onTitle(e.title); describe(); },
       'did-navigate':remember, 'did-navigate-in-page':remember,
-      'dom-ready':ready, 'media-started-playing':play, close:() => callbacks.current.close(),
+      'dom-ready':ready, 'ipc-message':rememberScroll, 'media-started-playing':play, close:() => callbacks.current.close(),
     };
     for (const [name,fn] of Object.entries(listeners)) el.addEventListener(name,fn);
     return () => {
@@ -64,7 +72,7 @@ function PlatformGuest({ platform, active, theme, views, urls, onPage, muted, on
       guestId.current = null;
       delete views.current[platform.id];
     };
-  }, [platform.id, views, urls, failed]);
+  }, [platform.id, views, urls, positions, failed]);
 
   useEffect(() => {
     if (!page || !ref.current) return;
@@ -107,14 +115,17 @@ export default function PlatformsView({ onPlaybackStarted }) {
         if (/^https?:\/\//i.test(url)) urls[id] = url;
       } catch { /* A closing guest may already be gone. */ }
     }
-    return { activePlatId, tabs, recent, urls, webMuted, saving };
+    return { activePlatId, tabs, recent, urls, positions:{...positions.current}, webMuted, saving,
+      roots:loaded ? Object.fromEntries(platforms.map(p => [p.id,p.url])) : transferred?.roots };
   });
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState(false);
+  const [retry, reload] = useState(0);
   const [info, setInfo] = useState(null);
   const [platforms, setPlatforms] = useState([]);
   const [activePlatId, setActivePlatId] = useState(transferred?.activePlatId || '');
   const savedUrls = useRef({...transferred?.urls});
+  const positions = useRef({...transferred?.positions});
   const [saving, setSaving] = useState(() => transferred?.saving ?? (localStorage.getItem('platform-memory-saving') !== 'off'));
   const [protectedIds, setProtectedIds] = useState(new Set());
   const protect = (id, keep) => setProtectedIds(prev => {
@@ -128,11 +139,18 @@ export default function PlatformsView({ onPlaybackStarted }) {
   const webviewRefs = useRef({});
   const [tabs, setTabs] = useState(transferred?.tabs || []);
   const [recent, setRecent] = useState(transferred?.recent || []);
-  const selectTab = id => setRecent(ids => prioritize(ids,id));
+  // Keep selection history across visits without waking hidden guests on re-entry.
+  const [visited, setVisited] = useState([]);
+  const selectTab = id => {
+    setRecent(ids => prioritize(ids,id));
+    setVisited(ids => prioritize(ids,id));
+  };
   const forget = id => {
     delete savedUrls.current[id];
+    delete positions.current[id];
     protect(id, false);
     setRecent(ids => ids.filter(x => x !== id));
+    setVisited(ids => ids.filter(x => x !== id));
   };
   const closeTab = id => {
     setTabs(list => list.filter(tab => tab.id !== id));
@@ -157,12 +175,25 @@ export default function PlatformsView({ onPlaybackStarted }) {
     let cancelled = false;
     window.animeBox.platforms.list().then(items => {
       if (cancelled) return;
+      const owners = new Set(items.map(p => p.id));
+      for (const p of items) {
+        if (transferred?.roots?.[p.id] && transferred.roots[p.id] !== p.url) {
+          delete savedUrls.current[p.id];
+          delete positions.current[p.id];
+        }
+      }
+      const keep = new Set([...owners,...(transferred?.tabs || []).filter(t => owners.has(t.owner)).map(t => t.id)]);
+      setTabs(prev => prev.filter(tab => owners.has(tab.owner)));
+      setRecent(ids => ids.filter(id => keep.has(id)));
+      for (const list of [positions.current,savedUrls.current]) {
+        for (const id of Object.keys(list)) if (!keep.has(id)) delete list[id];
+      }
       setPlatforms(items);
       setActivePlatId(id => items.some(p => p.id === id) ? id : items[0]?.id || '');
       setLoaded(true);
     }).catch(() => { if (!cancelled) setError(true); });
     return () => { cancelled = true; };
-  }, []);
+  }, [retry]);
 
   useEffect(() => {
     const unsubBoss = window.animeBox?.appEvents.onBossHide(() => {
@@ -184,12 +215,13 @@ export default function PlatformsView({ onPlaybackStarted }) {
   const openTabs = tabs.filter(t => t.owner === activePlatId);
   const pages = activePlat ? [activePlat, ...openTabs] : [];
   const selectedId = recent.find(id => pages.some(p => p.id === id)) || activePlat?.id;
-  const resident = residentTabs(selectedId, recent, tabs, protectedIds, saving);
+  const resident = residentTabs(selectedId, visited, tabs, protectedIds, saving);
   useEffect(() => { if (selectedId) selectTab(selectedId); }, [selectedId]);
   const activeView = () => webviewRefs.current[selectedId];
   function openBookmark() {
     const { id, url } = activePlat;
     delete savedUrls.current[id];
+    delete positions.current[id];
     selectTab(id);
     const root = webviewRefs.current[id];
     if (root && root.getURL() !== url) root.loadURL(url).catch(() => {});
@@ -215,8 +247,10 @@ export default function PlatformsView({ onPlaybackStarted }) {
     setPlatforms(next);
     setActivePlatId(id => select || (byId.has(id) ? id : next[0]?.id || ''));
   };
-  if (error) return <div role="alert">无法读取站点收藏</div>;
-  if (!loaded) return null;
+  if (error) return <div role="alert" className="il-retry">无法读取站点收藏
+    <button onClick={() => { setError(false); reload(n => n+1); }}>重试</button>
+  </div>;
+  if (!loaded) return <div className="il-empty" role="status">正在读取站点收藏…</div>;
   const page = pages.find(p => p.id === selectedId);
   const current = info?.id === selectedId ? info : page && {url:page.url, name:page.name};
   const themes = new Map(platforms.map(p => [p.id,
@@ -262,7 +296,7 @@ export default function PlatformsView({ onPlaybackStarted }) {
                 onPage={(url, name) => {
                   const address = siteAddress(url);
                   if (address) setInfo({id:p.id, url:address.href, name:name || address.hostname});
-                }} urls={savedUrls} onProtect={keep => protect(p.id,keep)} active={isActive}
+                }} urls={savedUrls} positions={positions} onProtect={keep => protect(p.id,keep)} active={isActive}
                 views={webviewRefs} muted={webMuted}
                 close={() => p.owner && closeTab(p.id)}
                 onTitle={title => {

@@ -1,4 +1,6 @@
+import { usePageState } from '../core/ViewFrame.jsx';
 import { BookDiscovery } from './BookDiscovery.jsx';
+import ReadingRuleUpdates from './ReadingRuleUpdates.jsx';
 import { useDiscovery } from '../core/useDiscovery';
 import React, { useEffect, useState } from 'react';
 import { Loader2, Plus, Trash2, CheckCircle2, XCircle } from 'lucide-react';
@@ -19,9 +21,13 @@ export default function ComicView({
 }) {
   const { items:discoverItems, loading:discoverLoading, retry } = useDiscovery('comic', subPage === 'discover');
   const [sources, setSources] = useState([]);
-  const [selectedSourceId, setSelectedSourceId] = useState('ALL');
-  useEffect(() => setSelectedSourceId('ALL'), [searchQuery]);
-  const [libTab, setLibTab] = useState('history');
+  const [savedSourceId, setSelectedSourceId] = usePageState('selectedSourceId', 'ALL');
+  const selectedSourceId = searchResults?.some(g => g.sourceId === savedSourceId) ? savedSourceId : 'ALL';
+  const hasSourceList = subPage === 'search' && !searchLoading && searchResults.length > 0;
+  useEffect(() => {
+    if (hasSourceList && savedSourceId !== selectedSourceId) setSelectedSourceId('ALL');
+  }, [hasSourceList, savedSourceId, selectedSourceId, setSelectedSourceId]);
+  const [libTab, setLibTab] = usePageState('libTab', 'history');
 
   const [ruleOpen, setRuleOpen] = useState(false);
   const [ruleDraft, setRuleDraft] = useState({ name: '', baseURL: '', searchURL: '', searchList: '', chapterSelector: '', imageSelector: '' });
@@ -103,6 +109,7 @@ export default function ComicView({
             {visibleItems.map((item, idx) => (
               <AnimeCard
                 key={`${item.sourceId}-${item.detailUrl}-${idx}`}
+                viewKey={JSON.stringify([item.sourceId,item.detailUrl])}
                 title={item.title}
                 subtitle={item.remarks || item.sourceName}
                 cover={item.cover}
@@ -111,9 +118,10 @@ export default function ComicView({
               />
             ))}
           </div>
-        ) : searchQuery ? (
+        ) : searchQuery && !searchResults.every(r => r.error || r.blocked) ? (
           <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-14 text-center text-sm text-zinc-500">
-            没有找到匹配的漫画
+            {searchResults.some(r => r.sourceId === selectedSourceId && (r.error || r.blocked)) ? '该漫源暂时不可用' :
+              searchResults.some(r => r.error || r.blocked) ? '可用漫源中未找到匹配结果' : '没有找到匹配的漫画'}
           </div>
         ) : null}
       </div>
@@ -151,6 +159,7 @@ export default function ComicView({
             {list.map((item) => (
               <AnimeCard
                 key={item.key}
+                viewKey={item.key}
                 title={item.title}
                 subtitle={`${item.sourceName} · ${item.episodeName || ''}`}
                 cover={item.cover}
@@ -206,6 +215,8 @@ export default function ComicView({
           新增自定义图源
         </button>
       </div>
+
+      <ReadingRuleUpdates domain="comic" sources={sources} onChanged={setSources}/>
 
       {ruleOpen && (
         <form

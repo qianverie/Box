@@ -1,4 +1,6 @@
+import { usePageState } from '../core/ViewFrame.jsx';
 import { BookDiscovery } from './BookDiscovery.jsx';
+import ReadingRuleUpdates from './ReadingRuleUpdates.jsx';
 import { useDiscovery } from '../core/useDiscovery';
 import React, { useEffect, useState } from 'react';
 import { Loader2, Plus, Trash2, CheckCircle2, XCircle } from 'lucide-react';
@@ -20,9 +22,13 @@ export default function NovelView({
 }) {
   const { items:discoverItems, loading:discoverLoading, retry } = useDiscovery('novel', subPage === 'discover');
   const [sources, setSources] = useState([]);
-  const [selectedSourceId, setSelectedSourceId] = useState('ALL');
-  useEffect(() => setSelectedSourceId('ALL'), [searchQuery]);
-  const [libTab, setLibTab] = useState('history');
+  const [savedSourceId, setSelectedSourceId] = usePageState('selectedSourceId', 'ALL');
+  const selectedSourceId = searchResults?.some(g => g.sourceId === savedSourceId) ? savedSourceId : 'ALL';
+  const hasSourceList = subPage === 'search' && !searchLoading && searchResults.length > 0;
+  useEffect(() => {
+    if (hasSourceList && savedSourceId !== selectedSourceId) setSelectedSourceId('ALL');
+  }, [hasSourceList, savedSourceId, selectedSourceId, setSelectedSourceId]);
+  const [libTab, setLibTab] = usePageState('libTab', 'history');
 
   const [legadoOpen, setLegadoOpen] = useState(false);
   const [legadoJson, setLegadoJson] = useState('');
@@ -105,6 +111,7 @@ export default function NovelView({
             {visibleItems.map((item, idx) => (
               <AnimeCard
                 key={`${item.sourceId}-${item.detailUrl}-${idx}`}
+                viewKey={JSON.stringify([item.sourceId,item.detailUrl])}
                 title={item.title}
                 subtitle={item.author || item.remarks || item.sourceName}
                 cover={item.cover}
@@ -113,9 +120,10 @@ export default function NovelView({
               />
             ))}
           </div>
-        ) : searchQuery ? (
+        ) : searchQuery && !searchResults.every(r => r.error || r.blocked) ? (
           <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-14 text-center text-sm text-zinc-500">
-            没有找到匹配的小说
+            {searchResults.some(r => r.sourceId === selectedSourceId && (r.error || r.blocked)) ? '该书源暂时不可用' :
+              searchResults.some(r => r.error || r.blocked) ? '可用书源中未找到匹配结果' : '没有找到匹配的小说'}
           </div>
         ) : null}
       </div>
@@ -153,6 +161,7 @@ export default function NovelView({
             {list.map((item) => (
               <AnimeCard
                 key={item.key}
+                viewKey={item.key}
                 title={item.title}
                 subtitle={`${item.sourceName} · ${item.episodeName || ''}`}
                 cover={item.cover}
@@ -204,6 +213,8 @@ export default function NovelView({
           导入 Legado 书源 JSON
         </button>
       </div>
+
+      <ReadingRuleUpdates domain="novel" sources={sources} onChanged={setSources}/>
 
       {legadoOpen && (
         <div className="rounded-2xl border border-white/[0.1] bg-[#111218] p-5 space-y-3 text-xs">

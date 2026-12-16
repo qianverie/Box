@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import { usePageState } from '../core/ViewFrame.jsx';
+import React, { useMemo } from 'react';
 import { CalendarDays, RefreshCw, Search } from 'lucide-react';
 import AnimeCard from './AnimeCard.jsx';
 
@@ -7,8 +8,8 @@ export default function ScheduleView({ calendar, loading, onRefresh, onSelectAni
   const jsDay = new Date().getDay();
   const todayBgmId = jsDay === 0 ? 7 : jsDay;
 
-  const [selectedDay, setSelectedDay] = useState(todayBgmId);
-  const [filterText, setFilterText] = useState('');
+  const [selectedDay, setSelectedDay] = usePageState('selectedDay', todayBgmId);
+  const [filterText, setFilterText] = usePageState('filterText', '');
 
   const activeDayObj = useMemo(() => {
     return days.find((d) => d.weekday?.id === selectedDay) || days[0];
@@ -97,6 +98,7 @@ export default function ScheduleView({ calendar, loading, onRefresh, onSelectAni
           {filteredItems.map((item) => (
             <AnimeCard
               key={item.id}
+              viewKey={item.id}
               title={item.nameCn}
               subtitle={item.airDate ? `开播 ${item.airDate}` : item.name}
               cover={item.cover}

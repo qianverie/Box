@@ -15,12 +15,14 @@ export function useVideo({
   const [updateSummary, setUpdateSummary] = useState('');
 
   const generation = useRef(0);
+  const feedsTicket = useRef(0);
+  const calendarTicket = useRef(0);
   const homeRequests = useRef(new Map());
   // A quick trip through another module should reuse the original IPC call.
   function request(key, force, send) {
     const requests = homeRequests.current;
     if (!force && requests.has(key)) return requests.get(key);
-    const job = Promise.resolve(send()).finally(() => {
+    const job = Promise.resolve().then(send).finally(() => {
       if (requests.get(key) === job) requests.delete(key);
     });
     requests.set(key, job);
@@ -28,30 +30,34 @@ export function useVideo({
   }
   const loadCalendar = async (force = false) => {
     const ticket = generation.current;
+    const requestId = ++calendarTicket.current;
+    const current = () => requestId === calendarTicket.current && ticket === generation.current;
     setCalendarLoading(true);
     try {
       const data = await request('calendar', force, () => window.animeBox?.bangumi.calendar(force));
-      if (ticket === generation.current && data) setCalendar(data);
+      if (current() && data) setCalendar(data);
     } catch {
       // ignore offline error
     } finally {
-      if (ticket === generation.current) setCalendarLoading(false);
+      if (current()) setCalendarLoading(false);
     }
   };
 
   const loadFeeds = async (nextPage = 1, force = false) => {
     const ticket = generation.current;
+    const requestId = ++feedsTicket.current;
+    const current = () => requestId === feedsTicket.current && ticket === generation.current;
     setFeedsLoading(true);
     try {
       const data = await request('feeds:' + nextPage, force, () => window.animeBox?.discover.feeds(nextPage, force));
-      if (ticket === generation.current && data) {
+      if (current() && data) {
         setFeeds(data);
         setFeedsPage(nextPage);
       }
     } catch {
       // ignore offline error
     } finally {
-      if (ticket === generation.current) setFeedsLoading(false);
+      if (current()) setFeedsLoading(false);
     }
   };
 
@@ -138,7 +144,7 @@ export function useVideo({
     }
     if (!needsHome) return;
     loadCalendar(false);
-    loadFeeds(1, false);
+    loadFeeds(feedsPage, false);
     return () => { generation.current++; };
   }, [enabled, needsHome]);
 

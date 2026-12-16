@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import { usePageState } from '../core/ViewFrame.jsx';
+import React, { useMemo } from 'react';
 import { Bookmark, Clock, Trash2, RefreshCw, Sparkles } from 'lucide-react';
 import AnimeCard from './AnimeCard.jsx';
 
@@ -37,7 +38,7 @@ export default function LibraryView({
   onMigrate,
   onClearHistory,
 }) {
-  const [tab, setTab] = useState('history');
+  const [tab, setTab] = usePageState('tab', 'history');
 
   const favorites = useMemo(
     () => (rawFavorites || []).filter((f) => !f.mediaType || f.mediaType === 'video'),
@@ -141,6 +142,7 @@ export default function LibraryView({
               return (
                 <AnimeCard
                   key={item.key}
+                  viewKey={item.key}
                   title={item.title}
                   subtitle={`${item.sourceName} · ${item.roadName || '默认线路'}`}
                   cover={item.cover}
@@ -174,6 +176,7 @@ export default function LibraryView({
           {filteredFavorites.map((item) => (
             <AnimeCard
               key={item.key}
+              viewKey={item.key}
               title={item.title}
               subtitle={
                 item.checkError ? <span className="text-amber-300" title={item.checkError}>{item.checkError}</span> : item.latestEpisode

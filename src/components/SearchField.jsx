@@ -2,6 +2,19 @@ import React, { useLayoutEffect, useRef, useState } from 'react';
 import { ArrowRight, X } from 'lucide-react';
 import Overlay from './Overlay';
 import { useModules } from '../modules';
+import { searchIssue } from '../core/navigation.mjs';
+
+export function SearchFeedback({ search, onRetry }) {
+  const issue = searchIssue(search);
+  if (!issue) return null;
+  return <section role="status" className="il-retry">
+    {issue.failures.length ? <details>
+      <summary>{issue.label}</summary>
+      {issue.failures.map(({name, reason}, i) => <p key={i}>{name} · {reason}</p>)}
+    </details> : <span>{issue.label}</span>}
+    <button onClick={onRetry}>重新搜索</button>
+  </section>;
+}
 
 const labels = {
   comic:'漫画名或作者', novel:'书名或作者', video:'番剧、电影或电视剧', music:'歌名、歌手或专辑',
@@ -19,7 +32,7 @@ export function focusSearch() {
 export function SearchField({ target, value, onChange, onSubmit, onClear, quick = false, filled = false }) {
   const input = useRef(null);
   useLayoutEffect(() => {
-    if (!quick) focusSearch();
+    if (!quick && !filled) focusSearch();
   }, [target.id, quick]);
   const label = labels[target.id] || target.searchPlaceholder;
   return <form role="search" aria-label={target.name} className="il-query"

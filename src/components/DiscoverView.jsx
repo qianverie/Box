@@ -1,4 +1,5 @@
 import Jacket from './Jacket.jsx';
+import { usePageState } from '../core/ViewFrame.jsx';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Play,
@@ -24,10 +25,11 @@ export default function DiscoverView({
   onQuickSearch,
   onOpenDirectItem,
   onRefreshFeeds,
+  onRetryFeeds,
   onAddFavoriteQuick,
   onPlaybackStarted,
 }) {
-  const [heroIdx, setHeroIdx] = useState(0);
+  const [heroIdx, setHeroIdx] = usePageState('hero', 0);
   const [heroHovered, setHeroHovered] = useState(false);
 
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -247,6 +249,7 @@ export default function DiscoverView({
           {items.slice(0, 6).map((item, idx) => (
             <AnimeCard
               key={`${item.sourceId}-${item.detailUrl}-${idx}`}
+              viewKey={JSON.stringify([item.sourceId,item.detailUrl])}
               title={item.title}
               subtitle={item.remarks || item.sourceName}
               cover={item.cover}
@@ -410,7 +413,7 @@ export default function DiscoverView({
         </section>
       ) : (
         <section className="il-empty" role="status">
-          {feedsLoading ? '加载中…' : <>暂无推荐<button onClick={onRefreshFeeds}><RefreshCw size={15}/>重试</button></>}
+          {feedsLoading ? '加载中…' : <>暂未获取到推荐<button onClick={onRetryFeeds}><RefreshCw size={15}/>重试</button></>}
         </section>
       )}
 
@@ -426,6 +429,7 @@ export default function DiscoverView({
               {wideShowcaseItems.map((item, idx) => (
                 <AnimeCard
                   key={`wide-${item.sourceId}-${item.detailUrl}-${idx}`}
+                  viewKey={JSON.stringify(['wide',item.sourceId,item.detailUrl])}
                   variant="wide"
                   title={item.title}
                   subtitle={item.remarks || item.sourceName}
@@ -459,6 +463,7 @@ export default function DiscoverView({
               {todayData.items.slice(0, 6).map((item) => (
                 <AnimeCard
                   key={item.id}
+                  viewKey={item.id}
                   title={item.nameCn}
                   subtitle={item.name !== item.nameCn ? item.name : item.airDate}
                   cover={item.cover}

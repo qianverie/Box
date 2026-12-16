@@ -96,6 +96,8 @@ export default function NovelReader({
   const prefetchRef = useRef(new Map());
   const [loaded, setLoaded] = useState(null);
   const articleRef = useRef(null);
+  const historyWriter = useRef(onSaveHistory);
+  useEffect(() => { historyWriter.current = onSaveHistory; }, [onSaveHistory]);
   const firstLoad = useRef(true);
   const topRef = useRef(null);
 
@@ -228,7 +230,6 @@ export default function NovelReader({
           };
           firstLoad.current = false;
           setLoaded(record);
-          onSaveHistory?.(record);
           // Prefetch next chapter
           const nextCh = chapters[chapterIndex + 1];
           if (nextCh) {
@@ -264,18 +265,23 @@ export default function NovelReader({
   }, [novelKey, currentChapter?.url, currentChapter?.name, chapterIndex]);
 
   useEffect(() => {
+    if (!loaded || loaded.key !== novelKey || loaded.chapterIndex !== chapterIndex) return;
     const article = articleRef.current;
     const main = article?.closest('main');
-    if (!main || !loaded || loaded.chapterIndex !== chapterIndex) return;
     const top = () => main.scrollTop + article.getBoundingClientRect().top - main.getBoundingClientRect().top;
     const span = () => Math.max(1, article.offsetHeight - main.clientHeight);
-    if (loaded.scrollRatio > 0) main.scrollTop = top() + loaded.scrollRatio * span();
-    let timer, position = loaded.scrollRatio, saved = position;
-    const flush = () => {
+    if (main && loaded.scrollRatio > 0) main.scrollTop = top() + loaded.scrollRatio * span();
+    let timer, position = loaded.scrollRatio, latest;
+    const flush = async () => {
       clearTimeout(timer);
-      if (position !== saved) {
-        saved = position;
-        onSaveHistory?.({ ...loaded, scrollRatio: position });
+      if (latest?.position === position && latest.state !== 'failed') return;
+      // A late reply can only update its own attempt, never a newer scroll position.
+      const attempt = latest = { position, state: 'pending' };
+      try {
+        const ok = await historyWriter.current?.({ ...loaded, scrollRatio: position });
+        attempt.state = ok === false ? 'failed' : 'saved';
+      } catch {
+        attempt.state = 'failed';
       }
     };
     const track = () => {
@@ -284,9 +290,15 @@ export default function NovelReader({
       clearTimeout(timer);
       timer = setTimeout(flush, 500);
     };
-    main.addEventListener('scroll', track);
-    return () => { main.removeEventListener('scroll', track); flush(); };
-  }, [loaded, chapterIndex]);
+    void flush();
+    main?.addEventListener('scroll', track);
+    window.addEventListener('pagehide', flush);
+    return () => {
+      main?.removeEventListener('scroll', track);
+      window.removeEventListener('pagehide', flush);
+      void flush();
+    };
+  }, [loaded, chapterIndex, novelKey]);
 
   const interruptSpeech = () => {
     speechRun.current++;

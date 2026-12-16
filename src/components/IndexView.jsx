@@ -1,3 +1,4 @@
+import { usePageState } from '../core/ViewFrame.jsx';
 import React, { useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight, Loader2 } from 'lucide-react';
 import AnimeCard from './AnimeCard.jsx';
@@ -55,12 +56,14 @@ const INDEX_YEARS = [
 ];
 
 export default function IndexView({ settings, onOpenDirectItem }) {
-  const [idxChannel, setIdxChannel] = useState('anime');
-  const [idxGenre, setIdxGenre] = useState('all');
-  const [idxYear, setIdxYear] = useState('all');
-  const [idxSort, setIdxSort] = useState('latest');
-  const [idxPage, setIdxPage] = useState(1);
+  const [idxChannel, setIdxChannel] = usePageState('idxChannel', 'anime');
+  const [idxGenre, setIdxGenre] = usePageState('idxGenre', 'all');
+  const [idxYear, setIdxYear] = usePageState('idxYear', 'all');
+  const [idxSort, setIdxSort] = usePageState('idxSort', 'latest');
+  const [idxPage, setIdxPage] = usePageState('idxPage', 1);
   const [idxLoading, setIdxLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [retry, reset] = useState(0);
   const [idxResult, setIdxResult] = useState({ items: [], total: 0, page: 1, pageCount: 1 });
 
   useEffect(() => {
@@ -77,6 +80,7 @@ export default function IndexView({ settings, onOpenDirectItem }) {
   useEffect(() => {
     let cancelled = false;
     setIdxLoading(true);
+    setFailed(false);
     window.animeBox?.discover
       .index({
         channel: idxChannel,
@@ -86,10 +90,12 @@ export default function IndexView({ settings, onOpenDirectItem }) {
         page: idxPage,
       })
       .then((res) => {
-        if (!cancelled && res) setIdxResult(res);
+        if (cancelled) return;
+        if (!Array.isArray(res?.items) || res.error) throw Error('索引读取失败');
+        setIdxResult(res);
       })
       .catch(() => {
-        if (!cancelled) setIdxResult({ items: [], total: 0, page: 1, pageCount: 1 });
+        if (!cancelled) setFailed(true);
       })
       .finally(() => {
         if (!cancelled) setIdxLoading(false);
@@ -99,6 +105,7 @@ export default function IndexView({ settings, onOpenDirectItem }) {
       cancelled = true;
     };
   }, [
+    retry,
     idxChannel,
     idxGenre,
     idxYear,
@@ -127,7 +134,7 @@ export default function IndexView({ settings, onOpenDirectItem }) {
           <h1 className="text-2xl font-bold tracking-tight text-white">片库索引</h1>
         </div>
         <span className="text-xs text-zinc-400 font-mono">
-          {idxLoading ? '索引查询中...' : `共找到 ${idxResult.total || idxResult.items.length} 部`}
+          {idxLoading ? '索引查询中...' : failed ? '' : `共找到 ${idxResult.total || idxResult.items.length} 部`}
         </span>
       </div>
 
@@ -234,12 +241,15 @@ export default function IndexView({ settings, onOpenDirectItem }) {
           <Loader2 className="w-7 h-7 animate-spin text-zinc-300" />
           <span className="text-xs">正在按条件索引片库...</span>
         </div>
+      ) : failed || (idxResult.partial && !idxResult.items?.length) ? (
+        <div role="status" className="il-retry">片库暂时无法加载<button onClick={() => reset(n => n+1)}>重试</button></div>
       ) : idxResult.items?.length > 0 ? (
         <>
           <div className="anim-stagger grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
             {idxResult.items.map((item, idx) => (
               <AnimeCard
                 key={`${item.sourceId}-${item.detailUrl}-${idx}`}
+                viewKey={JSON.stringify([item.sourceId,item.detailUrl])}
                 title={item.title}
                 subtitle={item.remarks || item.sourceName}
                 cover={item.cover}
@@ -249,6 +259,9 @@ export default function IndexView({ settings, onOpenDirectItem }) {
             ))}
           </div>
 
+          {idxResult.partial && <div role="status" className="il-retry">
+            部分分类未能加载<button onClick={() => reset(n => n+1)}>重试</button>
+          </div>}
           <div className="flex items-center justify-center gap-3 pt-4">
             <button
               disabled={idxPage <= 1 || idxLoading}

@@ -40,6 +40,7 @@ export default function VideoEntry({
         onQuickSearch={(q) => runSearchForDomain('video', q)}
         onOpenDirectItem={openDetail}
         onRefreshFeeds={() => loadFeeds(feedsPage >= 5 ? 1 : feedsPage + 1, true)}
+        onRetryFeeds={() => loadFeeds(feedsPage, true)}
         onAddFavoriteQuick={handleAddFavoriteQuick}
         onPlaybackStarted={pauseGlobalAudio}
       />
