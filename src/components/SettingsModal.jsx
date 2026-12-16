@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { X, ArrowUpRight, Moon, Sun, FolderOpen, EyeOff } from 'lucide-react';
+import { X, ArrowUpRight, Moon, Sun, EyeOff } from 'lucide-react';
+import DataPreferences from './DataPreferences';
 import ModuleManager from './ModuleManager';
 import BlockRules from './BlockRules';
 import Overlay from './Overlay';
@@ -18,14 +19,12 @@ export default function SettingsModal({ open, ...props }) {
   return open ? <Preferences {...props}/> : null;
 }
 
-function Preferences({ settings, stats, onUpdate, onBackupImported, onLaunch, onOpenSourceManager, onClose, onClearStats }) {
+function Preferences({ settings, stats, onUpdate, onBackupImported, onLaunch, onOpenSourceManager, onClose, onClearStats, warning }) {
   const { sourceManagers, get } = useModules();
   const pages = ['通用', ...(get('video') ? ['播放'] : []), '模块管理',
     ...(sourceManagers.length ? ['来源'] : []), '拦截', '数据'];
   const [active, choose] = useState('通用');
   const page = pages.includes(active) ? active : '通用';
-  const [message, setMessage] = useState('');
-  const [busy, setBusy] = useState(false);
   const toggle = (key, label, fallback = true, hint = null) => {
     const checked = settings[key] ?? fallback;
     return <div className="il-pref-row">
@@ -34,24 +33,6 @@ function Preferences({ settings, stats, onUpdate, onBackupImported, onLaunch, on
         onClick={() => onUpdate({[key]: !checked})}><i/></button>
     </div>;
   };
-
-  async function dataAction(action) {
-    setMessage('');
-    setBusy(true);
-    try {
-      if (action === 'directory') {
-        const updated = await window.animeBox.downloads.chooseDir();
-        if (updated?.downloadDir) await onUpdate({ downloadDir:updated.downloadDir });
-        return;
-      }
-      const res = await window.animeBox.backup[action]();
-      if (!res?.ok) return;
-      if (action === 'import') await onBackupImported?.();
-      setMessage(action === 'export' ? '已导出到 ' + res.filePath : '备份已恢复');
-    } catch (err) {
-      setMessage(err.message || '操作失败');
-    } finally { setBusy(false); }
-  }
 
   return <Overlay label="设置" variant="il-preferences" onClose={onClose}>
     <div className="il-pref-side">
@@ -63,6 +44,7 @@ function Preferences({ settings, stats, onUpdate, onBackupImported, onLaunch, on
     </div>
     <button className="il-pref-close" aria-label="关闭设置" onClick={onClose}><X size={19}/></button>
     <section key={page} className="il-pref-main" aria-label={page}>
+      {warning && <div role="alert" className="mb-4">{warning}</div>}
       {page === '通用' && <>
         <h3>外观</h3>
         <div className="il-pref-row"><span>主题</span>
@@ -111,19 +93,7 @@ function Preferences({ settings, stats, onUpdate, onBackupImported, onLaunch, on
         {get('video') && toggle('filterM3u8Ads','跳过 M3U8 贴片广告')}
         <BlockRules stats={stats} settings={settings} onUpdateSettings={onUpdate} onClearStats={onClearStats}/>
       </>}
-      {page === '数据' && <>
-        <h3>离线缓存</h3>
-        <button disabled={busy} className="il-pref-row" onClick={() => dataAction('directory')}>
-          <span title={settings.downloadDir}>{settings.downloadDir || '默认下载目录'}</span>
-          <FolderOpen size={16}/>更改
-        </button>
-        <h3>备份与恢复</h3>
-        {['export','import'].map((action,i) => <button key={action} className="il-pref-row"
-          disabled={busy} onClick={() => dataAction(action)}>
-          <span>{i ? '从备份恢复' : '导出备份'}</span><ArrowUpRight size={18}/>
-        </button>)}
-        {message && <p role="status">{message}</p>}
-      </>}
+      {page === '数据' && <DataPreferences settings={settings} onUpdate={onUpdate} onBackupImported={onBackupImported}/>}
     </section>
   </Overlay>;
 }

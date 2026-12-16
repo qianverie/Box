@@ -58,8 +58,8 @@ function createNovelCache(dataDir, { maxBytes = 64 * 1024 * 1024, maxFiles = 102
     return record;
   }
 
-  async function save(name, value) {
-    const data = JSON.stringify({key:name, at:now(), value});
+  async function save(name, value, revision) {
+    const data = JSON.stringify({key:name, at:now(), value, revision: revision || undefined});
     const size = Buffer.byteLength(data);
     if (size > Math.min(maxBytes,MAX_ENTRY)) return false;
     const file = path.join(root,name);
@@ -87,11 +87,17 @@ function createNovelCache(dataDir, { maxBytes = 64 * 1024 * 1024, maxFiles = 102
     return files.has(name);
   }
 
-  function load(name, valid, fetch, refresh = false) {
-    const flight = name + (refresh ? ':refresh' : ':normal');
+  function load(name, valid, fetch, refresh = false, revision = '') {
+    const flight = name + (refresh ? ':refresh:' : ':normal:') + revision;
     if (pending.has(flight)) return pending.get(flight);
+    // A late prefetch from the previous rule must not replace the new response.
+    for (const key of pending.keys()) {
+      if (key.startsWith(name + ':') && !key.endsWith(':' + revision)) pending.delete(key);
+    }
     const run = async () => {
       const record = await disk(() => read(name, valid)).catch(() => null);
+      // Revalidate after a rule change or rollback. The old copy remains available offline.
+      if (record && (record.revision || '') !== revision) refresh = true;
       const catalog = valid === isCatalog;
       const discovery = valid === isDiscovery;
       if (record && discovery && !refresh && now() - record.at >= FRESH) {
@@ -116,7 +122,7 @@ function createNovelCache(dataDir, { maxBytes = 64 * 1024 * 1024, maxFiles = 102
         title:fresh.title, author:fresh.author, description:fresh.description,
         chapters:fresh.chapters.map(({name,url}) => ({name,url})),
       } : {ok:true,text:fresh.text};
-      const saved = await disk(() => pending.get(flight) === task && save(name, value)).catch(() => false);
+      const saved = await disk(() => pending.get(flight) === task && save(name, value, revision)).catch(() => false);
       return { ...fresh, cacheState:saved ? 'saved' : 'unsaved' };
     };
     const task = run().finally(() => {
@@ -131,13 +137,13 @@ function createNovelCache(dataDir, { maxBytes = 64 * 1024 * 1024, maxFiles = 102
       if (!root) return fetch();
       return load(digest(['quanben', 'home']) + '-discover.json', isDiscovery, fetch, refresh);
     },
-    details(sourceId, url, fetch, refresh) {
+    details(sourceId, url, fetch, refresh, revision) {
       if (!root || !url) return fetch();
-      return load(bookKey(sourceId,url) + 'toc.json', isCatalog, fetch, refresh);
+      return load(bookKey(sourceId,url) + 'toc.json', isCatalog, fetch, refresh, revision);
     },
-    chapter(sourceId, url, chapter, fetch) {
+    chapter(sourceId, url, chapter, fetch, revision) {
       if (!root || !url || !chapter?.url) return fetch();
-      return load(pageKey(bookKey(sourceId,url),chapter), isPage, fetch);
+      return load(pageKey(bookKey(sourceId,url),chapter), isPage, fetch, false, revision);
     },
     cached(sourceId, url, chapters) {
       const book = bookKey(sourceId,url);

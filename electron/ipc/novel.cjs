@@ -10,8 +10,52 @@ const {
 const { TTS_VOICES, synthesizeTts } = require('../services/ttsEngine.cjs');
 
 const { createNovelCache } = require('../services/novelCache.cjs');
+const { registerReadingRules, readingSearch, readingDetails, readingLink, ruleHash } = require('../services/readingRules.cjs');
 
-function register(handle, { store, streamProxy, downloadManager }) {
+// Derive the same canonical address IDs used for imports, including the original shelf identity.
+function addressIds(source) {
+  const addresses = [source.legado];
+  if (source._readingOrigin) {
+    addresses.push({ ...source.legado, bookSourceUrl: readingLink(source, source, 'baseURL', true).baseURL });
+  }
+  return parseLegadoBookSources(addresses).map(s => s.id);
+}
+
+function validateImports(sources, imported) {
+  const incoming = new Set(imported.map(s => s.id));
+  const owners = new Map();
+  for (const source of sources) {
+    if (source.mode !== 'legado') continue;
+    const [live, original = live] = addressIds(source);
+    if (original !== live && incoming.has(original)) throw Error('此书源已换域名，请用当前地址导入或先回退规则');
+    if (!incoming.has(live)) continue;
+    // Legacy duplicates of one original site share updates. Independent sites must never do so.
+    if (owners.has(live) && owners.get(live) !== original) throw Error('书源地址存在冲突，已取消整批导入');
+    owners.set(live, original);
+  }
+}
+
+function validateMoves(sources, staged) {
+  const moved = sources.filter(s => s.mode === 'legado' && staged.has(s.id) && staged.get(s.id).baseURL !== s.baseURL);
+  if (!moved.length) return;
+  const reserved = new Map();
+  for (const source of sources) {
+    if (source.mode !== 'legado') continue;
+    for (const id of addressIds(source)) {
+      reserved.set(id, reserved.has(id) ? null : source.id);
+    }
+  }
+  for (const source of moved) {
+    const [next] = parseLegadoBookSources(staged.get(source.id).legado);
+    if (!next || (reserved.has(next.id) && reserved.get(next.id) !== source.id)) {
+      throw Error('规则包无效，目标地址与其他 Legado 书源冲突');
+    }
+    reserved.set(next.id, source.id);
+  }
+}
+
+function register(handle, context) {
+  const { store, streamProxy, downloadManager } = context;
   const cache = createNovelCache(store?.dataDir);
   const getNovelSourcesFiltered = () => {
     const stored = store.getJsonList('novelSources', []);
@@ -31,6 +75,9 @@ function register(handle, { store, streamProxy, downloadManager }) {
     if (!src) throw Error('书源已移除，请在书架中换源，原进度已保留');
     return src;
   };
+  registerReadingRules(handle, context, 'novel', DEFAULT_NOVEL_SOURCES, getNovelSourcesFiltered, validateMoves);
+  // Direct Legado imports can change selectors without a versioned package.
+  const revision = src => (src.mode === 'legado' || src._readingVersion) ? ruleHash(src) : '';
   handle('novel:sourcesList', () => getNovelSourcesFiltered());
   handle('novel:sourcesSave', (incoming) => {
     store.saveJsonList('novelSources', (incoming || []).filter((s) => s.category !== 'nsfw'));
@@ -40,20 +87,25 @@ function register(handle, { store, streamProxy, downloadManager }) {
     const imported = parseLegadoBookSources(rawJson);
     if (!imported.length) throw new Error('未解析出有效 Legado 书源（需包含 bookSourceName、bookSourceUrl、searchUrl）');
     const cur = store.getJsonList('novelSources', DEFAULT_NOVEL_SOURCES);
+    validateImports(cur, imported);
     store.saveJsonList('novelSources', mergeLegadoBookSources(cur, imported));
     return { importedCount: imported.length, sources: getNovelSourcesFiltered() };
   });
   handle('novel:discover', refresh => fetchNovelDiscover(streamProxy, cache, refresh === true));
-  handle('novel:searchAll', ({ keyword }) =>
-    searchNovelsAll(getNovelSourcesFiltered(), keyword, { streamProxy })
-  );
+  handle('novel:searchAll', ({ keyword }) => {
+    const sources = getNovelSourcesFiltered();
+    return readingSearch(sources, searchNovelsAll(sources, keyword, { streamProxy }));
+  });
   handle('novel:details', ({ sourceId, novelItem, refresh }) => {
     const src = requireSource(sourceId);
-    return cache.details(sourceId, novelItem.detailUrl, () => fetchNovelDetails(src, novelItem, streamProxy), refresh);
+    const live = readingLink(src, novelItem, 'detailUrl');
+    return cache.details(sourceId, novelItem.detailUrl,
+      () => readingDetails(src, fetchNovelDetails(src, live, streamProxy)), refresh, revision(src));
   });
   handle('novel:chapterContent', ({ sourceId, chapter, bookUrl }) => {
     const src = requireSource(sourceId);
-    return cache.chapter(sourceId, bookUrl, chapter, () => fetchNovelChapterContent(src, chapter));
+    return cache.chapter(sourceId, bookUrl, chapter,
+      () => fetchNovelChapterContent(src, readingLink(src, chapter, 'url')), revision(src));
   });
   handle('novel:cachedChapters', ({sourceId, bookUrl, chapters}) => {
     requireSource(sourceId);
@@ -65,7 +117,8 @@ function register(handle, { store, streamProxy, downloadManager }) {
   });
   handle('downloads:novelExport', ({ novelTitle, author, chapters, sourceId, format }) => {
     const src = requireSource(sourceId);
-    return downloadManager.enqueueNovelExport({ novelTitle, author, chapters, source: src, format });
+    const live = src._readingOrigin ? chapters.map(ch => readingLink(src, ch, 'url')) : chapters;
+    return downloadManager.enqueueNovelExport({ novelTitle, author, chapters: live, source: src, format });
   });
   handle('tts:voices', () => TTS_VOICES);
   handle('tts:synthesize', (payload) => synthesizeTts(payload || {}));

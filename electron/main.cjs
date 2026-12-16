@@ -16,6 +16,8 @@ const { mountIpc } = require('./ipc/index.cjs');
 const { createListFilter } = require('./ipc/present.cjs');
 const { ModulePreferences } = require('./services/modulePreferences.cjs');
 const { ModuleWindows } = require('./services/moduleWindows.cjs');
+const { manageWindowRecovery } = require('./services/windowRecovery.cjs');
+const diagnostics = require('./services/diagnostics.cjs').createDiagnostics();
 let windows;
 let modules;
 let unmountIpc;
@@ -32,6 +34,20 @@ let cleanupFinished = false;
 let audioStatus = { hasTrack: false, playing: false, title: '', artist: '' };
 
 const isSmokeTest = process.argv.includes('--smoke-test');
+if (isSmokeTest) {
+  // A release check must not trigger the installed profile, shortcuts or sites.
+  const temp = require('node:os').tmpdir();
+  const requested = app.commandLine.getSwitchValue('user-data-dir');
+  const root = requested && path.dirname(path.resolve(requested)) === temp &&
+    path.basename(requested).startsWith('interlude-check-') && fs.existsSync(requested) ? requested : temp;
+  const dir = fs.mkdtempSync(path.join(root,'interlude-smoke-'));
+  app.setPath('userData',dir);
+  app.setPath('sessionData',dir);
+  app.commandLine.appendSwitch('disable-background-networking');
+  app.commandLine.appendSwitch('mute-audio');
+  global.fetch = async () => { throw Error('Offline installation check'); };
+  setTimeout(() => app.exit(1), 25000).unref();
+}
 const hasInstanceLock = isSmokeTest ? true : app.requestSingleInstanceLock();
 
 if (process.platform === 'win32') {
@@ -173,7 +189,7 @@ function createTray() {
   if (tray || isSmokeTest) return;
   const img = getTrayImage();
   tray = new Tray(img);
-  tray.setToolTip('追番盒 · Anime Box');
+  tray.setToolTip('Interlude');
   refreshTrayMenu();
 
   tray.on('click', () => {
@@ -213,7 +229,6 @@ function createAppWindow(options) {
 function createMainWindow() {
   mainWindow = createAppWindow({width:1320, height:840, minWidth:1020, minHeight:680});
   mainWindow.on('closed', () => windows.closeAll());
-  mainWindow.webContents.on('render-process-gone', () => windows.closeAll());
   mainWindow.webContents.on('did-start-navigation', (_e, _url, inPlace, mainFrame) => {
     if (mainFrame && !inPlace) windows.closeAll();
   });
@@ -226,15 +241,31 @@ function createMainWindow() {
     }
   });
 
-  mainWindow.once('ready-to-show', () => {
+  if (!isSmokeTest) mainWindow.once('ready-to-show', () => {
     mainWindow.show();
   });
 
-  loadApp(mainWindow);
+  const win = mainWindow;
+  manageWindowRecovery(win, {
+    load: () => loadApp(win),
+    stopping: () => isQuitting || mainWindow !== win,
+    release: () => {
+      diagnostics.lost('main');
+      windows.closeAll();
+      cancelActiveSniff();
+      syncAudio({hasTrack:false, playing:false, title:'', artist:''});
+    },
+    confirm: async () => !isSmokeTest && (await dialog.showMessageBox(win, {
+      type:'error', title:'Interlude', message:'主窗口无法正常打开',
+      detail:'可以重新加载窗口，或退出后检查本地文件。',
+      buttons:['重新加载','退出'], defaultId:0, cancelId:1,
+    })).response === 0,
+    quit: () => isSmokeTest ? app.exit(1) : app.quit(),
+  });
 }
 
 function loadApp(win, popup) {
-  if (process.env.NODE_ENV === 'development' || (!app.isPackaged && process.argv.includes('--dev'))) {
+  if (!app.isPackaged && (process.env.NODE_ENV === 'development' || process.argv.includes('--dev'))) {
     return win.loadURL('http://localhost:5173/' + (popup ? '?popup=' + popup : ''));
   } else {
     return win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'), popup ? {query:{popup}} : {});
@@ -291,9 +322,9 @@ function protectWindow(win) {
 function syncAudio(nextState) {
   audioStatus = { ...audioStatus, ...(nextState || {}) };
   if (tray && audioStatus.hasTrack) {
-    tray.setToolTip(`♪ ${audioStatus.title || '播放中'} - 追番盒全能视听`);
+    tray.setToolTip(`♪ ${audioStatus.title || '播放中'} · Interlude`);
   } else if (tray) {
-    tray.setToolTip('追番盒 · Anime Box');
+    tray.setToolTip('Interlude');
   }
   refreshTrayMenu();
   return true;
@@ -348,6 +379,11 @@ async function startHost() {
 
   // Keep the aggressive player sanitizer away from ordinary browsing and sign-in.
   app.on('web-contents-created', (_, contents) => {
+    contents.on('render-process-gone', (_, info) => {
+      if (isQuitting || info?.reason === 'clean-exit' || contents.isDestroyed() ||
+          (mainWindow && !mainWindow.isDestroyed() && contents === mainWindow.webContents)) return;
+      diagnostics.lost(contents.getType() === 'webview' ? 'guest' : 'popup');
+    });
     if (contents.getType() === 'webview') {
       contents.on('dom-ready', () => windows.silence(contents));
       if (modules.state.local.some(m => modules.enabled(m.id) &&
@@ -371,6 +407,12 @@ async function startHost() {
   });
 
   unmountIpc = mountIpc(ipcMain, {
+    diagnostics,
+    report: () => diagnostics.report({
+      metrics:app.getAppMetrics(), store, modules,
+      windows:BrowserWindow.getAllWindows().length,
+      guests:webContents.getAllWebContents().filter(w=>w.getType()==='webview').length,
+    }),
     store, modules, windows, streamProxy, downloadManager, filterClean,
     BrowserWindow, session, dialog, shell, nativeTheme, getWindow,
     getAppIconPath, refreshTrayMenu, registerBossShortcut, triggerBossKey, syncAudio,
@@ -379,59 +421,37 @@ async function startHost() {
     refreshPlatformFilters: platformFilter.refresh,
   });
   createMainWindow();
-  createTray();
-  registerBossShortcut();
-
-  if (process.argv.includes('--smoke-test')) {
+  if (isSmokeTest) {
     mainWindow.webContents.once('did-finish-load', async () => {
       try {
-        await new Promise((r) => setTimeout(r, 900));
-        const uiCheck = await mainWindow.webContents.executeJavaScript(`(async () => {
-          const errs = [];
-          window.addEventListener('error', (e) => errs.push(e.message));
-          window.addEventListener('unhandledrejection', (e) => errs.push(String(e.reason)));
+        const result = await mainWindow.webContents.executeJavaScript(`(async () => {
           const api = window.animeBox;
-          const apisOk = Boolean(
-            api && api.sources && api.anime && api.comic && api.novel && api.music &&
-            api.tts && api.platforms?.defaults && api.proxy && api.audio
-          );
-          const tabNames = ['漫画', '小说', '音乐', '分栏', '影视'];
-          const visited = [];
-          for (const label of tabNames) {
-            const btn = Array.from(document.querySelectorAll('header button')).find((b) => b.textContent.trim() === label);
-            if (btn) {
-              btn.click();
-              await new Promise((r) => setTimeout(r, 150));
-              visited.push(label);
-            }
+          const [sources, sites, backup] = await Promise.all([
+            api.sources.list(), api.platforms.list(), api.backup.status()
+          ]);
+          for (let i=0; i<100 && !document.querySelector('[data-entry="platforms"]'); i++) {
+            await new Promise(resolve => setTimeout(resolve, 50));
           }
           return {
-            rootChildren: document.getElementById('root')?.children?.length || 0,
-            hasApi: apisOk,
-            visited,
-            errCount: errs.length,
-            errs,
-            title: document.title
+            title:document.title, modules:['video','comic','novel','music','platforms'].every(id =>
+              !!document.querySelector('[data-entry="'+id+'"]')),
+            data:Array.isArray(sources) && Array.isArray(sites) && backup.enabled === false
           };
         })()`);
-        console.log('SMOKE_UI:', JSON.stringify(uiCheck));
-
-        const moonciSrc = store.getSources().find((s) => s.id === 'moonci');
-        const sniffRes = await resolveEpisodeStream({
-          episode: { name: '第01话', url: 'https://www.moonci.com/anime/272/play/1-1.html' },
-          source: moonciSrc,
-          adBlockEnabledFn: () => true,
-          timeoutMs: 12000,
-        });
-        console.log('SMOKE_SNIFF_MOONCI:', JSON.stringify({ ok: sniffRes.ok, format: sniffRes.format, method: sniffRes.method, hasUrl: Boolean(sniffRes.streamUrl), reason: sniffRes.reason }));
-        const pass = uiCheck.rootChildren > 0 && uiCheck.hasApi && uiCheck.visited.length === 5 && uiCheck.errCount === 0;
+        const info = { ...result, packaged:app.isPackaged, name:app.getName(), version:app.getVersion() };
+        console.log('SMOKE_UI:', JSON.stringify(info));
+        const pass = info.title === 'Interlude' && info.modules && info.data &&
+          (!app.isPackaged || (info.version === require('../package.json').version && info.name === 'anime-box'));
         app.exit(pass ? 0 : 1);
-      } catch (err) {
-        console.error('SMOKE_ERR:', err);
+      } catch {
+        console.error('Installation check failed');
         app.exit(1);
       }
     });
+    return;
   }
+  createTray();
+  registerBossShortcut();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
@@ -439,7 +459,11 @@ async function startHost() {
   });
 }
 
-if (hasInstanceLock) app.whenReady().then(startHost);
+if (hasInstanceLock) app.whenReady().then(startHost).catch(() => {
+  if (isSmokeTest) return app.exit(1);
+  if (!isQuitting) dialog.showErrorBox('Interlude', '启动失败，请检查应用文件是否完整、数据目录是否可写。');
+  app.quit();
+});
 
 app.on('before-quit', event => {
   isQuitting = true;

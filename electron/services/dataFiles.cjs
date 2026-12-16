@@ -5,7 +5,10 @@ const { validatePlatforms } = require('./platformSites.cjs');
 
 const extraLists = ['comicSources','novelSources','musicSources','platforms','iptvSources','musicPlaylists'];
 const backupFields = ['sources','favorites','history','settings','animePrefs',...extraLists];
-const transactional = new Set([...backupFields,'ruleBackup']);
+// Internal restore points can put optional lists back to their original
+// absent state. This sentinel cannot be supplied by an imported JSON file.
+const removeOptionalList = Symbol('remove optional list');
+const transactional = new Set([...backupFields,'ruleBackup','novelRuleBackup','comicRuleBackup']);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const named = row => object(row) && typeof row.key === 'string' && !!row.key.trim();
 
@@ -26,7 +29,7 @@ function backupChanges(store, data, fromFile) {
       ((fromFile || Object.hasOwn(data,'app')) && data.app !== 'anime-box') ||
       ((fromFile || Object.hasOwn(data,'version')) && ![1,2].includes(data.version)) ||
       (fromFile && (!Array.isArray(data.favorites) || !Array.isArray(data.history)))) {
-    throw Error('无法识别追番盒备份或备份版本不受支持，未更改数据');
+    throw Error('无法识别 Interlude 备份或备份版本不受支持，未更改数据');
   }
   const changes = {};
   for (const key of backupFields) {
@@ -106,7 +109,10 @@ function commitFiles(store, changes) {
       before[key] = hash(copy);
     }
     store._writeJson(pending,{id,before});
-    for (const [key,value] of Object.entries(changes)) store._writeJson(store.files[key],value);
+    for (const [key,value] of Object.entries(changes)) {
+      if (value === removeOptionalList && extraLists.includes(key)) fs.rmSync(store.files[key], { force: true });
+      else store._writeJson(store.files[key],value);
+    }
     fs.unlinkSync(pending); // Commit point. A restart before this line restores the old set.
   } catch (error) {
     store.networkSettings = network;
@@ -122,4 +128,7 @@ function commitFiles(store, changes) {
     }
   }
 }
-module.exports = { readData, backupChanges, recoverFiles, commitFiles };
+module.exports = {
+  readData, backupChanges, recoverFiles, commitFiles,
+  backupFields, extraLists, removeOptionalList, validDataFile: valid,
+};

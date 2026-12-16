@@ -59,7 +59,7 @@ export default function TitleBar({
     {home && <Tool label="个人概览" icon={History} onClick={onOverview}/>}
     {mod && mod.kind !== 'web' && <button className="il-tool app-no-drag" onClick={detach}
       disabled={busy} title="在独立窗口打开" aria-label="在独立窗口打开"><ExternalLink size={16}/></button>}
-    <Tool label="盒子设置" icon={SlidersHorizontal} onClick={onOpenSettings}/>
+    <Tool label="Interlude 设置" icon={SlidersHorizontal} onClick={onOpenSettings}/>
     <div className="custom-window-controls app-no-drag">
       <Tool label="最小化" icon={Minus} onClick={() => controls.minimize()}/>
       <Tool label={maximized ? '还原' : '最大化'} icon={maximized ? Copy : Square}

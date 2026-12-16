@@ -7,6 +7,7 @@ const path = require('node:path');
 const { mountIpc } = require('../electron/ipc/index.cjs');
 const { createListFilter } = require('../electron/ipc/present.cjs');
 const { AppStore } = require('../electron/services/store.cjs');
+const { createDiagnostics } = require('../electron/services/diagnostics.cjs');
 
 function transport() {
   const routes = new Map();
@@ -56,6 +57,35 @@ function fixture(t, overrides = {}) {
   });
   return { api, context, dir, store };
 }
+
+test('manual diagnostics export contains only explicit health fields and count data', async t => {
+  const diagnostics = createDiagnostics();
+  let selected;
+  const {api,dir,store} = fixture(t,{
+    diagnostics,
+    dialog:{showSaveDialog:async()=>selected || {canceled:true}},
+    report:()=>diagnostics.report({
+      metrics:[{memory:{privateBytes:1024},pid:4599,url:'secret'}],
+      store,modules:{state:{warning:'secret',local:[{url:'secret'}]}},windows:1,guests:0,
+    }),
+  });
+  const file = path.join(dir,'diagnostic.json');
+  assert.equal((await api.settings.diagnostics()).canceled,true);
+  assert.equal(fs.existsSync(file),false);
+  selected={filePath:file};
+  diagnostics.failed('secret');
+  diagnostics.lost('main');
+  diagnostics.lost('secret');
+  await assert.rejects(api.backup.restore('secret'));
+  assert.equal((await api.settings.diagnostics()).ok,true);
+  const report = JSON.parse(fs.readFileSync(file,'utf8'));
+  assert.deepEqual(report.failedRequests,{settings:1});
+  assert.equal(report.rendererLosses.main,1);
+  assert.equal(report.privateMiB,1);
+  assert.equal(report.moduleConfigWarning,true);
+  assert.equal(report.version,require('../package.json').version);
+  assert.doesNotMatch(JSON.stringify(report),/secret|4599|interlude-ipc-/);
+});
 
 test('preload and main expose matching channels, with removable event subscriptions', () => {
   const calls = [];
@@ -162,7 +192,12 @@ test('settings, backup round trip and canceled file dialogs use the current wind
   assert.equal((await api.backup.export()).ok, true);
   win = {};
   await api.settings.update({theme:'dark'});
-  assert.equal((await api.backup.import()).ok, true);
+  const preview = await api.backup.import();
+  assert.equal(preview.ok, true);
+  assert.equal(preview.rows.some(row => row.key === 'settings'), true);
+  assert.equal(context.nativeTheme.themeSource, 'dark');
+  assert.equal((await api.backup.restore(preview.token)).ok, true);
+  assert.equal((await api.backup.status()).points[0].kind, 'before');
   assert.equal(context.nativeTheme.themeSource, 'light');
   context.dialog.showOpenDialog = async () => ({canceled:true});
   for (const choose of [api.rules.open, api.downloads.chooseDir]) {

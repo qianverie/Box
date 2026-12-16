@@ -41,6 +41,8 @@ class AppStore {
       sources: path.join(this.dataDir, 'sources.json'),
       ruleCheckedAt: path.join(this.dataDir, 'rules-check.json'),
       ruleBackup: path.join(this.dataDir, 'rules-previous.json'),
+      novelRuleBackup: path.join(this.dataDir, 'novel-rules-previous.json'),
+      comicRuleBackup: path.join(this.dataDir, 'comic-rules-previous.json'),
       favorites: path.join(this.dataDir, 'favorites.json'),
       history: path.join(this.dataDir, 'history.json'),
       settings: path.join(this.dataDir, 'settings.json'),

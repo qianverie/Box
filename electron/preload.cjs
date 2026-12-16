@@ -110,7 +110,10 @@ contextBridge.exposeInMainWorld('animeBox', {
   },
   backup: {
     export: () => ipcRenderer.invoke('backup:export'),
-    import: () => ipcRenderer.invoke('backup:import'),
+    import: id => ipcRenderer.invoke('backup:import', id),
+    restore: token => ipcRenderer.invoke('backup:restore', token),
+    status: () => ipcRenderer.invoke('backup:status'),
+    automatic: enabled => ipcRenderer.invoke('backup:automatic', enabled),
   },
   history: {
     list: () => ipcRenderer.invoke('history:list'),
@@ -119,6 +122,7 @@ contextBridge.exposeInMainWorld('animeBox', {
     clear: type => ipcRenderer.invoke('history:clear', type),
   },
   settings: {
+    diagnostics: () => ipcRenderer.invoke('settings:diagnostics'),
     get: () => ipcRenderer.invoke('settings:get'),
     update: (patch) => ipcRenderer.invoke('settings:update', patch),
     adblockStats: () => ipcRenderer.invoke('adblock:stats'),
@@ -163,6 +167,10 @@ contextBridge.exposeInMainWorld('animeBox', {
     syncState: (state) => ipcRenderer.invoke('audio:syncState', state),
   },
   comic: {
+    rulesStatus: () => ipcRenderer.invoke('comic:rulesStatus'),
+    rulesOpen: () => ipcRenderer.invoke('comic:rulesOpen'),
+    rulesApply: (token) => ipcRenderer.invoke('comic:rulesApply', token),
+    rulesRollback: (token) => ipcRenderer.invoke('comic:rulesRollback', token),
     sourcesList: () => ipcRenderer.invoke('comic:sourcesList'),
     sourcesSave: (list) => ipcRenderer.invoke('comic:sourcesSave', list),
     discover: () => ipcRenderer.invoke('comic:discover'),
@@ -171,6 +179,10 @@ contextBridge.exposeInMainWorld('animeBox', {
     pages: (sourceId, chapter) => ipcRenderer.invoke('comic:pages', { sourceId, chapter }),
   },
   novel: {
+    rulesStatus: () => ipcRenderer.invoke('novel:rulesStatus'),
+    rulesOpen: () => ipcRenderer.invoke('novel:rulesOpen'),
+    rulesApply: (token) => ipcRenderer.invoke('novel:rulesApply', token),
+    rulesRollback: (token) => ipcRenderer.invoke('novel:rulesRollback', token),
     sourcesList: () => ipcRenderer.invoke('novel:sourcesList'),
     sourcesSave: (list) => ipcRenderer.invoke('novel:sourcesSave', list),
     importLegado: (rawJson) => ipcRenderer.invoke('novel:importLegado', rawJson),

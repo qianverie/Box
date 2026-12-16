@@ -1,3 +1,5 @@
+const { BackupService } = require('../services/backups.cjs');
+
 // Only built-in providers may expose handlers. Renderer manifests never select executable code.
 const providers = [
   require('./modules.cjs'),
@@ -15,6 +17,8 @@ const providers = [
 function mountIpc(ipc, context, modules = providers) {
   const routes = new Map();
   const ids = new Set();
+  const backups = context.store?.dataDir && modules.some(m => m.id === 'settings')
+    ? new BackupService(context.store) : null;
   for (const { id, register } of modules) {
     if (!id || ids.has(id)) throw new Error('重复或无效的后台模块 ' + id);
     ids.add(id);
@@ -23,7 +27,7 @@ function mountIpc(ipc, context, modules = providers) {
         throw new Error('无效接口 ' + id + ' ' + channel);
       if (routes.has(channel)) throw new Error('重复接口 ' + channel + ' (' + routes.get(channel).id + ', ' + id + ')');
       routes.set(channel, { id, handler });
-    }, context, (channel, payload) => {
+    }, id === 'settings' ? { ...context, backups } : context, (channel, payload) => {
       const route = routes.get(channel);
       if (!route) throw new Error('服务不可用 ' + channel);
       return dispatch(channel, payload);
@@ -45,9 +49,13 @@ function mountIpc(ipc, context, modules = providers) {
         windows.broadcast('windows:event', {type:'netease-changed'}, sender);
         windows.broadcast('windows:event', {type:'refresh-audio-access'});
       }
-      if (channel === 'backup:import' && value?.ok) windows.broadcast('windows:event', {type:'playlists-changed'});
+      if (channel === 'backup:restore' && value?.ok) {
+        windows.broadcast('windows:event', {type:'backup-applied', changed:value.changed});
+        windows.broadcast('windows:event', {type:'playlists-changed'});
+        windows.broadcast('windows:event', {type:'refresh', section:'backup'}, sender);
+      }
       if (channel === 'settings:update' || (channel === 'downloads:chooseDir' && value)) windows.broadcast('settings:updated', value, sender);
-      if (/^(favorites:(upsert|remove|checkUpdates)|history:(upsert|remove|clear)|progress:(apply|undo)|backup:import|sources:(save|updateBaseUrl|reset|kazumiInstall)|rules:(apply|rollback))$/.test(channel)) {
+      if (/^(favorites:(upsert|remove|checkUpdates)|history:(upsert|remove|clear)|progress:(apply|undo)|sources:(save|updateBaseUrl|reset|kazumiInstall)|rules:(apply|rollback))$/.test(channel)) {
         windows.broadcast('windows:event', { type:'refresh', section:channel.split(':')[0] }, sender);
       }
       return value;
@@ -57,13 +65,24 @@ function mountIpc(ipc, context, modules = providers) {
   // Validate the whole set before binding. Roll back only channels bound by this mount.
   const installed = [];
   const unmount = () => {
+    backups?.stop();
     while (installed.length) ipc.removeHandler(installed.pop());
   };
   try {
     for (const channel of routes.keys()) {
-      ipc.handle(channel, (event, payload) => dispatch(channel, payload, event.sender));
+      const failed = error => {
+        context.diagnostics?.failed(routes.get(channel).id);
+        throw error;
+      };
+      ipc.handle(channel, (event, payload) => {
+        try {
+          const result = dispatch(channel, payload, event.sender);
+          return typeof result?.then === 'function' ? Promise.resolve(result).catch(failed) : result;
+        } catch (error) { return failed(error); }
+      });
       installed.push(channel);
     }
+    backups?.start();
   } catch (error) {
     unmount();
     throw error;

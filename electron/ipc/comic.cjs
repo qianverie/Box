@@ -5,8 +5,10 @@ const {
   fetchComicDetails,
   fetchComicPages,
 } = require('../services/comicEngine.cjs');
+const { registerReadingRules, readingSearch, readingDetails, readingLink } = require('../services/readingRules.cjs');
 
-function register(handle, { store, streamProxy, downloadManager }) {
+function register(handle, context) {
+  const { store, streamProxy, downloadManager } = context;
   const getComicSourcesFiltered = () => {
     const stored = store.getJsonList('comicSources', []);
     const merged = stored.length ? stored : DEFAULT_COMIC_SOURCES;
@@ -26,26 +28,28 @@ function register(handle, { store, streamProxy, downloadManager }) {
     if (!src) throw Error('漫画源已移除，请在书架中换源，原进度已保留');
     return src;
   };
+  registerReadingRules(handle, context, 'comic', DEFAULT_COMIC_SOURCES, getComicSourcesFiltered);
   handle('comic:sourcesList', () => getComicSourcesFiltered());
   handle('comic:sourcesSave', (incoming) => {
     store.saveJsonList('comicSources', (incoming || []).filter((s) => s.category !== 'nsfw'));
     return getComicSourcesFiltered();
   });
   handle('comic:discover', () => fetchComicDiscover({ streamProxy }));
-  handle('comic:searchAll', ({ keyword }) =>
-    searchComicsAll(getComicSourcesFiltered(), keyword, { streamProxy })
-  );
+  handle('comic:searchAll', ({ keyword }) => {
+    const sources = getComicSourcesFiltered();
+    return readingSearch(sources, searchComicsAll(sources, keyword, { streamProxy }));
+  });
   handle('comic:details', ({ sourceId, comicItem }) => {
     const src = requireSource(sourceId);
-    return fetchComicDetails(src, comicItem, streamProxy);
+    return readingDetails(src, fetchComicDetails(src, readingLink(src, comicItem, 'detailUrl'), streamProxy));
   });
   handle('comic:pages', ({ sourceId, chapter }) => {
     const src = requireSource(sourceId);
-    return fetchComicPages(src, chapter, streamProxy);
+    return fetchComicPages(src, readingLink(src, chapter, 'url'), streamProxy);
   });
   handle('downloads:comicChapter', ({ comicTitle, chapter, sourceId, format }) => {
     const src = requireSource(sourceId);
-    return downloadManager.enqueueComicChapter({ comicTitle, chapter, source: src, format });
+    return downloadManager.enqueueComicChapter({ comicTitle, chapter: readingLink(src, chapter, 'url'), source: src, format });
   });
 }
 

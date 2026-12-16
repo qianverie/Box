@@ -53,7 +53,7 @@ test('Legado IDs survive separate imports, reordering and repeated addresses wit
   assert.deepEqual(api['novel:sourcesList'](), result.sources);
 });
 
-test('a rule update preserves legacy source IDs, settings, shelf, history and cached text', async t => {
+test('a rule update preserves legacy source IDs, settings, shelf and history while revalidating cached text', async t => {
   const store = fixture(t);
   const api = routes('novel', store);
   const sourceId = 'legado-6874747073-0';
@@ -83,8 +83,9 @@ test('a rule update preserves legacy source IDs, settings, shelf, history and ca
   assert.deepEqual(store.getFavorites(), favorites);
   assert.deepEqual(store.getHistory(), history);
   const reopened = routes('novel', store);
-  assert.equal((await reopened['novel:chapterContent'](read)).text, '甲');
-  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal((await reopened['novel:chapterContent'](read)).text, '乙');
+  assert.equal(fetch.mock.callCount(), 2);
+  assert.equal((await reopened['novel:chapterContent'](read)).cacheState, 'local');
   const next = { name: '章二', url: detailUrl + '/2' };
   assert.equal((await reopened['novel:chapterContent']({ ...read, chapter: next })).text, '乙');
 });
