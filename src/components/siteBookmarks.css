@@ -1,4 +1,3 @@
-.il-top:has(#platform-toolbar) { padding-left:0; }
 #platform-toolbar { min-width:0; height:100%; }
 .site-bar {
   --base:#0c0c0d; --face:#f3f2ed; --wash:#8882;
@@ -6,7 +5,7 @@
   min-width:0; height:100%; font-size:14px;
 }
 :root[data-theme=light] .site-bar { --base:#f3f2ed; --face:#0b0b0c; }
-.il-browser > .site-bar { flex:0 0 44px; border-bottom:1px solid var(--edge); }
+.il-browser > .site-bar { flex:0 0 42px; border-bottom:1px solid var(--edge); }
 .site-bar .il-sites { display:flex; min-width:0; height:100%; overflow:auto hidden; scrollbar-width:none; }
 .site-bar button {
   display:grid; place-items:center; flex:none; cursor:pointer;
@@ -21,7 +20,7 @@
 .site-bar [data-site] span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .site-bar [data-site][aria-current] {
   background:var(--face); color:var(--base); font-weight:700;
-  clip-path:polygon(0 0,100% 0,100% calc(100% - 11px),calc(100% - 11px) 100%,0 100%);
+  clip-path:polygon(0 0,100% 0,100% calc(100% - 8px),calc(100% - 8px) 100%,0 100%);
 }
 .site-bar button[data-drop] { box-shadow:inset 0 -3px currentColor; }
 .site-bar .site-add { margin-inline:4px; }

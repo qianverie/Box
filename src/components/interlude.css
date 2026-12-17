@@ -158,6 +158,11 @@
   border-bottom:1px solid #86868833;
   font-size:13px;
 }
+/* Size the bar from the permanent portal slot even while the site view loads. */
+.il-top:has(> #platform-toolbar) {
+  --module-bar:42px;
+  padding-left:0;
+}
 .il-homebar {
   position:absolute;
   inset:0 0 auto;
@@ -220,6 +225,7 @@
   --cut:6px; --controls:136px;
   height:44px; padding-right:4px; background:none; color:inherit;
 }
+.il-top:has(> #platform-toolbar) .record-dock { height:calc(var(--module-bar) - 4px); }
 .il-top .record-dock .record-identity { justify-content:flex-start; gap:10px; }
 .record-dock .record-sleeve { width:32px; border-radius:0; }
 .record-dock .record-info { flex:1; padding-bottom:8px; }

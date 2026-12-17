@@ -1,7 +1,16 @@
 const { attachPlatformMenu } = require('./platformMenu.cjs');
 const { attachPlatformZoom } = require('./platformZoom.cjs');
 
+// Platform tabs own web navigation, including their child frames. Leave
+// in-document content alone but never hand an app scheme to the OS.
+function keepInBrowser(event, redirectURL) {
+  const url = event.url || redirectURL;
+  if (url && !/^(?:https?|about|blob|data|javascript):/i.test(url)) event.preventDefault();
+}
+
 function configurePlatformWindows(contents, blockPopup) {
+  contents.on('will-frame-navigate', keepInBrowser);
+  contents.on('will-redirect', keepInBrowser);
   attachPlatformZoom(contents);
   // Send only the guest id and a boolean. Never read keys or form contents.
   let interacted = false, dialogs = 0;

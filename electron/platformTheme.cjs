@@ -143,6 +143,7 @@ function syncBiliTheme(root, dark) {
 }
 
 const themeAttrs = ['data-theme', 'theme', 'arco-theme'];
+const douyinAttrs = [...themeAttrs, 'theme-mode', 'douyin-theme'];
 const siteAttrs = [...themeAttrs, 'data-bs-theme', 'data-color-scheme', 'data-color-mode'];
 function syncSiteTheme(root, theme) {
   // Opt into existing light/dark switches only. Leave branded themes, "auto",
@@ -155,8 +156,13 @@ function syncSiteTheme(root, theme) {
   }
 }
 
-function syncDouyinTheme(root, dark) {
+function syncDouyinTheme(root, dark, shell) {
   const theme = dark ? 'dark' : 'light';
+  // Douyin declares its palette on both :root[dark] and #root > #dark.
+  // dark="false" still matches [dark]. Keep intentional dark player regions
+  // inside the shell intact, and let the site own its stored preference.
+  edit(root).attribute('dark', dark ? 'true' : null);
+  if (shell) edit(shell).attribute('id', theme);
   const canvas = dark ? '#101114' : '#f7f8fa';
   const surface = dark ? '#191a20' : '#ffffff';
   const text = dark ? '#f5f6f8' : '#161823';
@@ -174,6 +180,7 @@ function syncDouyinTheme(root, dark) {
   }
   const body = document.body;
   if (!body) return;
+  edit(body).attribute('theme-mode', theme);
   edit(body).attribute('douyin-theme', theme);
   edit(body).style('background-color', canvas);
   edit(body).style('color', text);
@@ -193,8 +200,10 @@ function followTheme() {
   // Chromium already supplies the app's prefers-color-scheme on ordinary
   // sites. CSS color-scheme cannot override a site's own media queries.
   const managed = () => mode !== 'original' && (bili || douyin || mode !== 'auto');
+  const douyinMount = () => douyin && managed() ? document.getElementById('root') : null;
+  const douyinShell = mount => mount?.querySelector(':scope > :is(#dark, #light)');
   const apply = () => {
-    const root = document.documentElement;
+    const root = document?.documentElement;
     if (!root) return;
     root.toggleAttribute('data-interlude-scrollbars', mode !== 'original');
     if (bili) ensureGallery();
@@ -203,7 +212,7 @@ function followTheme() {
     const theme = dark ? 'dark' : 'light';
     edit(root).style('color-scheme', theme);
     if (bili) syncBiliTheme(root, dark);
-    else if (douyin) syncDouyinTheme(root, dark);
+    else if (douyin) syncDouyinTheme(root, dark, douyinShell(douyinMount()));
     else syncSiteTheme(root, theme);
   };
   const attrs = new MutationObserver(apply);
@@ -215,27 +224,40 @@ function followTheme() {
     )) apply();
   });
   const bind = () => {
-    const root = document.documentElement;
     attrs.disconnect();
+    mounts.disconnect();
     links.disconnect();
+    // Removing the site's mount can queue one final callback during teardown.
+    if (!document) return;
+    const root = document.documentElement;
+    const mount = douyinMount();
+    const shell = douyinShell(mount);
     for (const [node, editor] of edits) {
-      if (!managed() || (node !== root && node !== document.body)) editor.restore();
+      if (!managed() || (node !== root && node !== document.body && node !== shell)) editor.restore();
     }
     if (!managed()) removePalette();
     if (!root) return;
     if (managed()) {
-      attrs.observe(root, { attributeFilter: bili ? ['class'] : douyin ? themeAttrs : siteAttrs });
+      attrs.observe(root, { attributeFilter: bili ? ['class'] : douyin ? [...themeAttrs, 'dark'] : siteAttrs });
       if (!bili && document.body) {
-        attrs.observe(document.body, { attributeFilter: douyin ? [...themeAttrs, 'douyin-theme'] : siteAttrs });
+        attrs.observe(document.body, { attributeFilter: douyin ? douyinAttrs : siteAttrs });
+      }
+      if (douyin && document.body) {
+        // React may mount or replace this wrapper after the body exists. Only
+        // inspect direct children of the mounting points, never the feed.
+        mounts.observe(document.body, {childList:true});
+        if (mount) mounts.observe(mount, {childList:true});
+        if (shell) attrs.observe(shell, {attributeFilter:['id']});
       }
     }
     if (bili && document.head) links.observe(document.head, { childList:true });
     apply();
   };
+  const mounts = new MutationObserver(bind);
   const structure = new MutationObserver(bind);
   const attach = () => {
     structure.disconnect();
-    if (document.documentElement && (bili || managed())) {
+    if (document?.documentElement && (bili || managed())) {
       structure.observe(document.documentElement, { childList:true });
     }
     bind();

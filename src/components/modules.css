@@ -362,8 +362,10 @@ main:is([data-section=comic],[data-section=novel])[data-view=detail] .sticky but
 .il-browser [role=tablist] { gap:0;border-bottom:1px solid var(--edge); }
 .il-browser [role=tablist] > div {
   border:0; border-right:1px solid var(--edge);border-radius:0;
-  padding-inline:14px; height:37px;
+  padding-inline:12px; height:32px;
 }
+.il-browser [role=tablist] button { height:100%; }
+.il-browser [role=tablist] button[aria-label] { display:grid;place-items:center;min-width:24px; }
 .il-browser [role=tablist] > div:has([aria-selected=true]) {background:var(--wash); box-shadow:inset 0 -2px var(--ink);}
 .il-daily-list button { width:100%; text-align:left; }
 .il-daily-list button img { border-radius:0; }

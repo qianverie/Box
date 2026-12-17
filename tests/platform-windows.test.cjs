@@ -31,8 +31,29 @@ test('video, live, sign-in, cross-site links and nested windows keep the platfor
 test('non-web protocols do not open privileged windows', () => {
   const view = guest({});
   configurePlatformWindows(view);
-  for (const url of ['file:///test', 'javascript:void(0)', 'data:text/html,test']) {
+  for (const url of ['file:///test', 'javascript:void(0)', 'data:text/html,test', 'bitbrowser://probe']) {
     assert.equal(view.open(url).action, 'deny');
+  }
+});
+
+test('platform pages and login windows reject app launches from frames and redirects', () => {
+  const page = guest({});
+  const login = guest(page.session);
+  configurePlatformWindows(page);
+  page.emit('did-create-window', {webContents:login});
+  for (const target of [page, login]) {
+    for (const isMainFrame of [true,false]) {
+      for (const url of ['bitbrowser://probe','BITBROWSER:check','other-app://launch','file:///example',
+        'https://passport.example.com/login','http://example.com', 'about:blank','about:srcdoc',
+        'data:text/html,test','blob:https://example.com/id']) {
+        const blocked = /^(?:bitbrowser|other-app|file):/i.test(url);
+        let stops = 0;
+        const event = {isMainFrame,preventDefault(){ stops++; }};
+        target.emit('will-frame-navigate', {...event,url});
+        target.emit('will-redirect', event, url);
+        assert.equal(stops,blocked?2:0,url);
+      }
+    }
   }
 });
 
@@ -240,6 +261,74 @@ test('platform theme is set during parsing, even when the site resets it before 
   link.remove();
   await Promise.resolve();
   assert.equal(root.dataset.interludeBili, undefined);
+});
+
+test('Douyin synchronizes the root, Semi UI and mounted shell without changing nested media', async t => {
+  const {document, change, appearance} = openPage(t, 'https://www.douyin.com/', {
+    dark:false,
+    markup:'<html dark="true"><body theme-mode="dark"><div id="root"><div id="dark" class="header-ui">' +
+      '<video class="isDark"></video><section id="light"></section></div></div></body></html>',
+  });
+  const root=document.documentElement;
+  const body=document.body;
+  const shell=body.querySelector('.header-ui');
+  const video=shell.querySelector('video');
+  function assertMode(mode) {
+    assert.equal(root.hasAttribute('dark'),mode==='dark');
+    assert.equal(body.getAttribute('theme-mode'),mode);
+    assert.equal(shell.id,mode);
+    assert.equal(video.className,'isDark');
+    assert.equal(video.nextElementSibling.id,'light');
+    assert.equal(video.getAttribute('style'),null);
+  }
+  assertMode('light');
+  root.setAttribute('dark','false');
+  body.setAttribute('theme-mode','dark');
+  shell.id='dark';
+  await Promise.resolve();
+  assertMode('light');
+  change(true);
+  assertMode('dark');
+  appearance('light');
+  change(false);
+  change(true);
+  assertMode('light');
+  appearance('original');
+  assertMode('dark');
+  assert.equal(root.getAttribute('dark'),'false');
+  root.removeAttribute('dark');
+  shell.id='light';
+  body.setAttribute('theme-mode','light');
+  await Promise.resolve();
+  assertMode('light');
+  appearance('auto');
+  assertMode('dark');
+  appearance('original');
+  assertMode('light');
+});
+
+test('Douyin controls late mounts and releases replaced shells on opt-out', async t => {
+  const {document,appearance} = openPage(t, 'https://www.douyin.com/', {dark:false});
+  const mount = document.createElement('div');
+  mount.id = 'root';
+  document.body.append(mount);
+  await Promise.resolve();
+  const old = document.createElement('div');
+  old.id='dark';
+  mount.append(old);
+  await Promise.resolve();
+  assert.equal(old.id,'light');
+  const next = document.createElement('div');
+  next.id='dark';
+  old.replaceWith(next);
+  await Promise.resolve();
+  assert.equal(old.id,'dark');
+  assert.equal(next.id,'light');
+  next.id='other-route';
+  appearance('original');
+  assert.equal(next.id,'other-route');
+  assert.equal(document.body.hasAttribute('theme-mode'),false);
+  assert.equal(document.documentElement.hasAttribute('dark'),false);
 });
 
 test('Douyin follows both themes on body creation, replacement and site resets', async t => {

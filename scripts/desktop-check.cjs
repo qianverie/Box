@@ -156,6 +156,27 @@ if (!process.versions.electron) {
     const offsets=await run('pane.scrollTo(143,201);window.scrollTo(0,632);[pane.scrollLeft,pane.scrollTop,scrollY]');
     assert.ok(offsets.every((value,i)=>Math.abs(value-[143,201,632][i])<=1),JSON.stringify(offsets));
     log('scrollbars',{nested:true,original:true,forcedColors:!standard});
+    // Check the production listener first. The test itself must also keep the
+    // synthetic protocol from reaching the desktop if the guard ever regresses.
+    const launches=[];
+    const guard=event=>{
+      if (!event.url.startsWith('interlude-qa:')) return;
+      launches.push({main:event.isMainFrame,blocked:event.defaultPrevented});
+      event.preventDefault();
+    };
+    guest.on('will-frame-navigate',guard);
+    try {
+      await run(`const frame=document.createElement('iframe');
+        frame.hidden=true;frame.src='interlude-qa://frame';document.body.append(frame)`);
+      await wait(()=>launches.some(x=>!x.main),'subframe navigation not observed');
+      await run('location.href="interlude-qa://main"');
+      await wait(()=>launches.some(x=>x.main),'page navigation not observed');
+      assert.ok(launches.every(x=>x.blocked));
+      assert.equal(await run('window.fixtureMarker'),true);
+      log('externalProtocols',{frames:true,page:true});
+    } finally {
+      guest.removeListener('will-frame-navigate',guard);
+    }
   }
   async function clickLabel(text) {
     const button='[...document.querySelectorAll("dialog[open] button")].find(b=>!b.disabled && b.textContent.trim().startsWith('+JSON.stringify(text)+'))';
@@ -231,6 +252,28 @@ if (!process.versions.electron) {
       if (railPosition) assert.deepEqual(rail,railPosition,'module rail shifted');
       else railPosition=rail;
     }
+  }
+  async function platformBarCheck() {
+    await check(q('#platform-toolbar [data-site][aria-current]'));
+    await check(q('.il-top .record-dock .record-key.primary'));
+    const layout=await js(`(()=>{
+      const box=s=>document.querySelector(s).getBoundingClientRect();
+      const bar=box('.il-top.app-drag'),sites=box('#platform-toolbar .site-bar.app-no-drag');
+      const drag=box('.il-top .il-drag-space'),player=box('.il-audio-dock.app-no-drag .record-dock');
+      const inside=rect=>rect.top>=bar.top-1 && rect.bottom<=bar.bottom+1;
+      return {height:bar.height,sites:inside(sites) && sites.height>=38 && box('.site-add').height>=32,
+        drag:drag.width>=43 && drag.height>=38 && sites.right<=drag.left+1 && drag.right<=player.left+1,
+        player:inside(player) && box('.record-dock .record-key.primary').height>=27};
+    })()`);
+    assert.ok(layout.height>=40 && layout.height<=44 && layout.sites && layout.drag && layout.player,
+      'compact platform bar: '+JSON.stringify(layout));
+    await click('.record-dock [aria-label="播放队列"]');
+    // offsetTop excludes the opening animation's transform.
+    await check(`(()=>{const list=document.querySelector('.il-audio-queue');
+      return list?.offsetParent && Math.abs(list.offsetTop+list.offsetParent.getBoundingClientRect().top
+        -document.querySelector('.il-top').getBoundingClientRect().bottom)<=2;})()`);
+    await click('.il-audio-queue [aria-label="关闭播放队列"]');
+    log('platformBar',layout);
   }
   async function detach(id) {
     await click('[title="在独立窗口打开"]');
@@ -368,6 +411,7 @@ if (!process.versions.electron) {
     await open('platforms');
     await wait(()=>guests().some(g=>/site.invalid/.test(g.getURL())),'site not loaded');
     await scrollCheck();
+    await platformBarCheck();
     await click('[aria-label="添加站点"]');
     await check('document.querySelectorAll(".site-editor select").length===2');
     await capture('site-dialog-dark');
@@ -382,6 +426,10 @@ if (!process.versions.electron) {
     }
     const last='https://site.invalid/tab'+(n-1);
     await wait(()=>guests().some(g=>g.getURL()===last&&!g.isLoading())&&guests().length<=3,'expected at most three resident tabs');
+    // Measure the tab buttons, excluding any native horizontal scrollbar.
+    await check(`(()=>{const buttons=document.querySelectorAll('.il-browser [role=tablist] button');
+      return buttons.length>=${n} && [...buttons].every(el=>
+        el.offsetHeight>=28 && el.offsetHeight<=34 && el.offsetWidth>=23);})()`);
     await guests().find(g=>g.getURL()===last).executeJavaScript('window.scrollTo(0,1540)');
     await delay(350);
     metrics('webTabs'+n);
