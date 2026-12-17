@@ -8,7 +8,7 @@ const backupFields = ['sources','favorites','history','settings','animePrefs',..
 // Internal restore points can put optional lists back to their original
 // absent state. This sentinel cannot be supplied by an imported JSON file.
 const removeOptionalList = Symbol('remove optional list');
-const transactional = new Set([...backupFields,'ruleBackup','novelRuleBackup','comicRuleBackup']);
+const transactional = new Set([...backupFields,'sourceMaintenance','ruleBackup','novelRuleBackup','comicRuleBackup']);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const named = row => object(row) && typeof row.key === 'string' && !!row.key.trim();
 

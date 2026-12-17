@@ -13,7 +13,6 @@ import {
   RefreshCw,
   Loader2,
   AlertTriangle,
-  ExternalLink,
   Sliders,
 } from 'lucide-react';
 
@@ -41,7 +40,6 @@ function formatTime(sec) {
 export default function VideoPlayer({
   streamInfo,
   sniffing,
-  sniffMessage,
   episode,
   selectionNotice,
   resumeTime, transfer,
@@ -98,7 +96,8 @@ export default function VideoPlayer({
   const [saturate, setSaturate] = useState(100);
   const [boostActive, setBoostActive] = useState(false);
   const [toast, setToast] = useState('');
-  const [videoError, setVideoError] = useState('');
+  const canEmbed = /^https?:\/\//i.test(episode?.url || '') &&
+    episode.url !== episode.directVideoUrl && !/\.(?:m3u8|mp4|webm|flv)(?:[?#]|$)/i.test(episode.url);
 
   const showToast = (msg) => {
     setToast(msg);
@@ -118,7 +117,6 @@ export default function VideoPlayer({
 
   useEffect(() => {
     setWebMode(false);
-    setVideoError('');
     setCurrentTime(0);
     setDuration(0);
     setBuffered(0);
@@ -144,7 +142,6 @@ export default function VideoPlayer({
       hlsRef.current = null;
     }
 
-    setVideoError('');
     const playUrl = streamInfo.playUrl;
     const position = initialPlayback.current;
     video.volume = volume;
@@ -174,7 +171,7 @@ export default function VideoPlayer({
             width: lv.width || 0,
             height: lv.height || 0,
             bitrate: lv.bitrate || 0,
-            label: lv.height ? `${lv.height}P` : `线路 ${index + 1}`,
+            label: lv.height ? `${lv.height}P` : `画质 ${index + 1}`,
           }));
           setHlsLevels(levels);
 
@@ -201,8 +198,7 @@ export default function VideoPlayer({
         });
         hls.on(Hls.Events.ERROR, (_, data) => {
           if (data.fatal && hlsRef.current === hls) {
-            const msg = `HLS 播放异常 (${data.details})，可重试或切换「内嵌原网页播放」`;
-            reportPlaybackError(msg);
+            reportPlaybackError();
           }
         });
       } else {
@@ -213,7 +209,7 @@ export default function VideoPlayer({
     if (isHls) {
       import('hls.js').then(module => attach(module.default)).catch(() => {
         if (disposed) return;
-        reportPlaybackError('播放器载入失败，请重试');
+        reportPlaybackError();
       });
     } else attach();
 
@@ -406,11 +402,10 @@ export default function VideoPlayer({
   const skipIntro = effectiveSkipIntro ?? settings?.skipIntroSec ?? 0;
   const skipOutro = effectiveSkipOutro ?? settings?.skipOutroSec ?? 0;
 
-  const reportPlaybackError = (msg) => {
+  const reportPlaybackError = () => {
     if (!streamInfo?.ok || playback.current.failed) return;
     playback.current.failed = true;
-    setVideoError(msg);
-    onPlaybackError?.(msg);
+    onPlaybackError?.();
   };
 
   const handleLoadedMetadata = () => {
@@ -520,23 +515,16 @@ export default function VideoPlayer({
         </defs>
       </svg>
 
-      {webMode && episode?.url ? (
+      {webMode && canEmbed ? (
         <div className="w-full h-full flex flex-col bg-[#0b0e18]">
           <div className="h-9 px-3 bg-white/5 border-b border-white/10 flex items-center justify-between text-xs text-slate-300 shrink-0">
-            <span className="truncate">内嵌网页播放：{episode.name}</span>
+            <span className="truncate">{episode.name}</span>
             <div className="flex items-center gap-2">
               <button
                 onClick={() => setWebMode(false)}
-                className="px-2 py-0.5 rounded bg-violet-600/80 hover:bg-violet-500 text-white cursor-pointer"
+                className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-white cursor-pointer"
               >
-                切回纯净播放器
-              </button>
-              <button
-                onClick={() => window.animeBox?.browser.openSiteWindow(episode.url, episode.name)}
-                className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-slate-200 inline-flex items-center gap-1 cursor-pointer"
-              >
-                <ExternalLink className="w-3 h-3" />
-                独立窗口
+                返回播放器
               </button>
             </div>
           </div>
@@ -577,7 +565,7 @@ export default function VideoPlayer({
             onResize={syncVideoResolution}
             onTimeUpdate={handleTimeUpdate}
             onEnded={handleEnded}
-            onError={() => reportPlaybackError('视频流加载失败，请重试或切换线路 / 内嵌原网页播放')}
+            onError={reportPlaybackError}
             style={filterCss ? { filter: filterCss } : undefined}
             className={`w-full h-full bg-black cursor-pointer ${activeAspectCls}`}
           />
@@ -602,62 +590,30 @@ export default function VideoPlayer({
             </div>
           )}
 
-          {/* Top quick toggle */}
-          {episode?.url && (
-            <div
-              className={`absolute top-3 right-3 z-20 flex items-center gap-2 transition-opacity duration-200 ${
-                controlsVisible || sniffing || !streamInfo?.ok ? 'opacity-100' : 'opacity-0'
-              }`}
-            >
-              <button
-                onClick={() => setWebMode(true)}
-                className="px-2.5 py-1 rounded-lg bg-black/65 hover:bg-black/85 backdrop-blur-md border border-white/15 text-xs text-slate-200 flex items-center gap-1.5 cursor-pointer"
-                title="如果直链播放异常，可切换到内置去广告网页播放"
-              >
-                <Globe className="w-3.5 h-3.5 text-violet-300" />
-                内嵌原网页播放
-              </button>
-            </div>
-          )}
-
           {/* Sniffing overlay */}
           {sniffing && (
             <div className="absolute inset-0 bg-black/85 backdrop-blur-sm flex flex-col items-center justify-center gap-3 z-10 p-6 text-center">
               <Loader2 className="w-8 h-8 animate-spin text-zinc-200" />
               <div className="text-sm font-medium text-white">
-                {sniffMessage || '正在解析与嗅探高清视频流...'}
+                正在准备播放
               </div>
-              <div className="text-xs text-zinc-400 max-w-md">
-                {episode?.name ? `正在准备「${episode.name}」` : '请稍候...'}
-              </div>
-              <div className="flex items-center gap-2 mt-1">
+              {onCancelSniff && (
                 <button
                   onClick={onCancelSniff}
                   className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs text-zinc-200 cursor-pointer"
                 >
-                  取消嗅探
+                  取消
                 </button>
-                {episode?.url && (
-                  <button
-                    onClick={() => {
-                      onCancelSniff?.();
-                      setWebMode(true);
-                    }}
-                    className="px-3 py-1.5 rounded-xl bg-white text-black font-medium text-xs cursor-pointer"
-                  >
-                    直接内嵌原网页播放
-                  </button>
-                )}
-              </div>
+              )}
             </div>
           )}
 
           {/* Error / Blocked overlay */}
-          {!sniffing && (videoError || (streamInfo && !streamInfo.ok)) && (
+          {!sniffing && streamInfo?.ok === false && (
             <div className="absolute inset-0 bg-black/85 backdrop-blur-sm flex flex-col items-center justify-center gap-3 z-10 p-6 text-center">
               <AlertTriangle className="w-9 h-9 text-amber-400" />
               <div className="text-sm font-semibold text-white">
-                {videoError || streamInfo?.reason || '未能提取到直链视频'}
+                {streamInfo.cancelled ? '已取消播放' : episode ? '暂时无法播放' : '暂时无法加载剧集'}
               </div>
               <div className="flex flex-wrap items-center justify-center gap-2.5 mt-1">
                 <button
@@ -665,32 +621,23 @@ export default function VideoPlayer({
                   className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs text-white flex items-center gap-1.5 cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
-                  重新嗅探
+                  重试
                 </button>
-                {episode?.url && (
-                  <>
-                    <button
-                      onClick={() => setWebMode(true)}
-                      className="px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs text-white flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Globe className="w-3.5 h-3.5" />
-                      内嵌原网页播放
-                    </button>
-                    <button
-                      onClick={() => window.animeBox?.browser.openSiteWindow(episode.url, episode.name)}
-                      className="px-3.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/30 text-xs text-amber-200 flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      弹窗去验证/观看
-                    </button>
-                  </>
+                {canEmbed && (
+                  <button
+                    onClick={() => setWebMode(true)}
+                    className="px-3.5 py-2 rounded-xl bg-white text-black text-xs flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Globe className="w-3.5 h-3.5" />
+                    兼容播放
+                  </button>
                 )}
               </div>
             </div>
           )}
 
           {/* Custom Bottom Control Bar */}
-          {!sniffing && streamInfo?.ok && !videoError && (
+          {!sniffing && streamInfo?.ok && (
             <div
               className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/70 to-transparent pt-10 pb-3 px-4 transition-opacity duration-200 z-20 ${
                 controlsVisible || !playing ? 'opacity-100' : 'opacity-0 pointer-events-none'

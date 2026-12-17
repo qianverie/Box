@@ -183,6 +183,13 @@ function createProgress(store, invoke, timeout = 18000) {
           }
         }
       }
+      if (type !== 'video') {
+        for (const row of [rows.favorite, rows.history]) if (row) {
+          delete row.readingAlternates;
+          delete row.readingVersion;
+          row.author = target.author || '';
+        }
+      }
       if (checked(token).plan !== plan || digest(source(type, target.sourceId)) !== plan.sourceHash)
         throw new Error('目标配置已变化，请重新预览');
       const { state } = current(s, nextKey);

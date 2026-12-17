@@ -39,6 +39,7 @@ class AppStore {
     fs.mkdirSync(this.dataDir, { recursive: true });
     this.files = {
       sources: path.join(this.dataDir, 'sources.json'),
+      sourceMaintenance: path.join(this.dataDir, 'source-maintenance.json'),
       ruleCheckedAt: path.join(this.dataDir, 'rules-check.json'),
       ruleBackup: path.join(this.dataDir, 'rules-previous.json'),
       novelRuleBackup: path.join(this.dataDir, 'novel-rules-previous.json'),

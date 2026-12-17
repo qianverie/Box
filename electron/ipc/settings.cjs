@@ -1,9 +1,18 @@
 const { writeAtomic } = require('../services/backups.cjs');
 
 function register(handle, {
-  store, backups, cache, getWindow, dialog, nativeTheme, report,
+  store, backups, cache, maintenance, windows, getWindow, dialog, nativeTheme, report,
   refreshTrayMenu, registerBossShortcut, refreshPlatformFilters,
 }) {
+  handle('maintenance:status', () => maintenance.status());
+  handle('maintenance:command', value => {
+    const state = maintenance.command(value);
+    windows?.broadcast('maintenance:changed');
+    return state;
+  });
+  handle('maintenance:run', () => maintenance.run());
+  handle('maintenance:undo', () => maintenance.undo());
+
   handle('cache:status', () => cache.status());
   handle('cache:enabled', id => cache.enabled(id));
   handle('cache:update', options => cache.update(options));

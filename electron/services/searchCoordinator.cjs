@@ -9,8 +9,9 @@ function failure(source, issue, error) {
 }
 
 class SearchCoordinator {
-  constructor(modules, {now = Date.now, timeout = 12500, parallel = 20} = {}) {
+  constructor(modules, {now = Date.now, timeout = 12500, parallel = 20, maintenance} = {}) {
     this.modules = modules;
+    this.maintenance = maintenance;
     this.now = now;
     this.timeout = timeout;
     this.parallel = parallel;
@@ -22,6 +23,13 @@ class SearchCoordinator {
   register(id, plan) {
     if (!domains.has(id) || this.plans.has(id) || typeof plan !== 'function') throw Error('搜索来源注册失败');
     this.plans.set(id, plan);
+  }
+
+  // Let visible results finish streaming when maintenance commits mid-search.
+  // An old plan must not penalize a freshly installed rule with its failures.
+  changed(id) {
+    for (const job of this.active) if (job.id === id) job.retired = true;
+    this.health.get(id)?.clear();
   }
 
   reset(id) {
@@ -41,6 +49,9 @@ class SearchCoordinator {
     const parent = controller.signal;
     const health = this.health.get(id);
     const previous = health.get(source.sourceId);
+    if (!manual && this.maintenance?.paused(id,source.sourceId)) {
+      return failure(source, 'cooldown', '来源暂缓请求');
+    }
     if (!manual && previous?.retryAt > this.now()) {
       return {...failure(source, 'cooldown', '来源暂缓请求'), retryAt:previous.retryAt};
     }
@@ -65,6 +76,8 @@ class SearchCoordinator {
       parent.removeEventListener('abort', stop);
     }
     if (parent.aborted) return;
+    if (job.retired) return group;
+    this.maintenance?.record(id,group);
     const current = health.get(source.sourceId);
     const now = this.now();
     // Pause automatic requests after two consecutive failures, then try again

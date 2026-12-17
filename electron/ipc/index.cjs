@@ -1,4 +1,5 @@
 const { BackupService } = require('../services/backups.cjs');
+const { SourceMaintenance } = require('../services/sourceMaintenance.cjs');
 const { SearchCoordinator } = require('../services/searchCoordinator.cjs');
 
 // Only built-in providers may expose handlers. Renderer manifests never select executable code.
@@ -19,14 +20,23 @@ const providers = [
 function mountIpc(ipc, context, modules = providers) {
   const routes = new Map();
   const ids = new Set();
-  const searches = new SearchCoordinator(context.modules);
+  const maintenance = context.store?.files?.sourceMaintenance && modules.some(m => m.id === 'settings')
+    ? new SourceMaintenance(context.store, {
+        modules:context.modules, idle:()=>!searches.active.size && context.canMaintain?.()!==false,
+        notify:(changed,removed)=>{
+          for (const domain of changed) removed ? searches.reset(domain) : searches.changed(domain);
+          if (changed.length) context.windows?.broadcast('windows:event', {type:'refresh',section:'catalogues',changed});
+          context.windows?.broadcast('maintenance:changed');
+        },
+      }) : null;
+  const searches = new SearchCoordinator(context.modules, {maintenance});
   const backups = context.store?.dataDir && modules.some(m => m.id === 'settings')
     ? new BackupService(context.store) : null;
   for (const { id, register } of modules) {
     if (!id || ids.has(id)) throw new Error('重复或无效的后台模块 ' + id);
     ids.add(id);
     const proxy = ['comic','novel','music'].includes(id) && context.streamProxy?.forModule?.(id);
-    const provider = { ...context, backups, searches, streamProxy:proxy || context.streamProxy,
+    const provider = { ...context, backups, searches, maintenance, streamProxy:proxy || context.streamProxy,
       registerSearch:(domain, plan) => {
         if (id !== domain) throw Error('搜索模块不匹配');
         searches.register(id, plan);
@@ -49,6 +59,7 @@ function mountIpc(ipc, context, modules = providers) {
     const { id, handler } = routes.get(channel);
     if (context.modules && !context.modules.enabled(id) &&
         !['anime:cancelSniff', 'sources:list', 'music:neteaseQrCancel'].includes(channel)) throw new Error('该模块已停用');
+    if (channel==='backup:restore' || channel==='modules:update' || (channel==='settings:update' && payload?.enableMovieSources===false)) maintenance?.cancel();
     const result = handler(payload, sender);
     if (!sender || !context.windows) return result;
     return Promise.resolve(result).then(value => {
@@ -86,6 +97,7 @@ function mountIpc(ipc, context, modules = providers) {
   const installed = [];
   const unmount = () => {
     searches.reset();
+    maintenance?.stop();
     context.cache?.stop();
     backups?.stop();
     while (installed.length) ipc.removeHandler(installed.pop());
@@ -106,6 +118,7 @@ function mountIpc(ipc, context, modules = providers) {
     }
     backups?.start();
     context.cache?.start();
+    if (context.backgroundMaintenance) maintenance?.start();
   } catch (error) {
     unmount();
     throw error;

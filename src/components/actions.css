@@ -5,21 +5,9 @@
   font-variant-numeric:tabular-nums;
 }
 .il-retry { justify-content:space-between; align-items:baseline; }
-.il-retry details { flex:1; min-width:0; }
-.il-retry summary { width:fit-content; line-height:38px; }
 .il-retry button { min-height:36px; padding-inline:6px; flex:none; font-weight:600; color:var(--ink); }
 .il-retry button:disabled { opacity:.55; }
-.il-retry summary:hover, .il-retry button:enabled:hover { color:var(--ink); text-decoration:underline; text-underline-offset:4px; }
-.il-retry-row { max-width:680px; display:flex; flex-wrap:wrap; align-items:center; gap:0 12px; border-top:1px solid var(--edge); }
-.il-retry-row > span:first-child { flex:1; min-width:5em; overflow-wrap:anywhere; color:var(--ink); }
-.il-source-filter { display:flex; flex-wrap:wrap; gap:6px; }
-.il-source-filter button { min-height:34px; padding-inline:12px; background:var(--wash); color:var(--dim); font-size:13px; }
-.il-source-filter button:hover { color:var(--ink); }
-.il-source-filter button[aria-pressed=true] {
-  color:var(--sheet); background:var(--ink); font-weight:600;
-  clip-path:polygon(0 0,100% 0,100% calc(100% - 6px),calc(100% - 6px) 100%,0 100%);
-}
-.il-source-filter button span { margin-inline-start:4px; font-variant-numeric:tabular-nums; }
+.il-retry button:enabled:hover { color:var(--ink); text-decoration:underline; text-underline-offset:4px; }
 [data-view-item]:focus-visible { outline:2px solid currentColor; outline-offset:3px; }
 .il-overlay, .il-window-options {
   --sheet:#101011; --ink:#f3f2ed; --dim:#a8a8a5; --edge:#ffffff24; --wash:#ffffff0c;

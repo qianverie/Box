@@ -1,5 +1,5 @@
 import { useHandoff } from '../core/useWorkspace';
-import { locateChapter } from '../core/locateChapter.mjs';
+import { loadReadingDirectory, locateReadingChapter, readingMetadata, readingVersion } from '../core/readingWorks.mjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
@@ -18,6 +18,11 @@ import {
 import CrossMediaBar from './CrossMediaBar.jsx';
 import ChapterTickRail from './ChapterTickRail.jsx';
 
+function pageErrorMessage(result) {
+  const counts = String(result?.errorReason || '').match(/(\d{1,6})\s*\/\s*(\d{1,6})\s*页/);
+  return counts ? `本话图片不完整，已加载 ${counts[1]} / ${counts[2]} 页，请重试` : '本话图片加载失败，请重试';
+}
+
 function hasCompletePages(result) {
   return result?.ok && result.pages?.length > 0 &&
     (result.expectedPages == null || result.pages.length === result.expectedPages);
@@ -25,6 +30,7 @@ function hasCompletePages(result) {
 
 export default function ComicReader({
   comicItem,
+  moreCandidates,
   initialContext,
   favorites,
   settings,
@@ -37,6 +43,7 @@ export default function ComicReader({
   const [detail, setDetail] = useState(null);
   const [loadingDetail, setLoadingDetail] = useState(true);
   const [detailError, setDetailError] = useState('');
+  const [detailAttempt, setDetailAttempt] = useState(0);
   const [chapterIndex, setChapterIndex] = useState(initialContext?.chapterIndex || 0);
   const [pageIndex, setPageIndex] = useState(initialContext?.pageIndex || 0);
 
@@ -50,7 +57,8 @@ export default function ComicReader({
   const [dlToast, setDlToast] = useState('');
 
   const transferred = useHandoff(() => ({
-    context:currentChapter ? { chapterIndex, pageIndex, episodeName:currentChapter.name } : initialContext,
+    context:currentChapter ? { chapterIndex, pageIndex, episodeName:currentChapter.name,
+      readingVersion:readingVersion(comicItem, detail) } : initialContext,
     detail, pages:loadedChapter.current?.url === currentChapter?.url && loadedChapter.current?.pages === pages ? pages : null,
     readMode, doublePage, rtlFlip, widthPx,
   }));
@@ -88,22 +96,21 @@ export default function ComicReader({
     setDetailError('');
     setDetail(null);
 
-    (transferred?.detail ? Promise.resolve(transferred.detail) : window.animeBox.comic.details(comicItem.sourceId, comicItem))
+    (!detailAttempt && transferred?.detail ? Promise.resolve(transferred.detail)
+      : loadReadingDirectory(window.animeBox.comic, comicItem, !!detailAttempt, () => cancelled, moreCandidates))
       .then((res) => {
         if (cancelled) return;
+        if (!res?.chapters?.length) throw Error('目录暂不可用');
         setDetail(res);
         setTocQuery('');
-        if (!res?.chapters?.length) {
-          setDetailError(res?.errorReason || '该漫画源暂无可用章节，请尝试切换其他漫画源');
-        }
-        const index = locateChapter(res?.chapters, initialContext);
+        const index = locateReadingChapter(comicItem, res, initialContext);
         setChapterIndex(index);
-        setPageIndex(initialContext?.pageIndex || 0);
+        setPageIndex(index < 0 ? 0 : initialContext?.pageIndex || 0);
         setTocRangeIdx(Math.floor(Math.max(index, 0) / 200));
-        if (index < 0) setDetailError('目录已变化，请重新选择章节或换源');
+        if (index < 0) setDetailError('未能确认上次进度，请在目录中选择章节');
       })
-      .catch((err) => {
-        if (!cancelled) setDetailError(err.message || '漫画详情加载失败');
+      .catch(() => {
+        if (!cancelled) setDetailError('目录暂不可用，请重试');
       })
       .finally(() => {
         if (!cancelled) setLoadingDetail(false);
@@ -112,10 +119,11 @@ export default function ComicReader({
     return () => {
       cancelled = true;
     };
-  }, [comicItem.sourceId, comicItem.detailUrl]);
+  }, [comicItem.sourceId, comicItem.detailUrl, detailAttempt]);
 
   const chapters = detail?.chapters || [];
   const currentChapter = chapters[chapterIndex] || null;
+  const metadata = useMemo(() => readingMetadata(comicItem, detail), [comicItem, detail]);
 
   const TOC_CHUNK = 200;
   const totalTocRanges = Math.max(1, Math.ceil(chapters.length / TOC_CHUNK));
@@ -155,7 +163,7 @@ export default function ComicReader({
         if (!hasCompletePages(res)) {
           prefetchCacheRef.current.delete(cacheKey);
           setPages([]);
-          setPageError(res?.errorReason || '未获取到完整的漫画图片，请重试或切换漫源');
+          setPageError(pageErrorMessage(res));
         } else {
           loadedChapter.current = { url: currentChapter.url, pages: res.pages };
           setPages(res.pages);
@@ -183,8 +191,8 @@ export default function ComicReader({
             }
           }
         }
-      } catch (err) {
-        if (!cancelled) setPageError(err.message || '图片加载失败');
+      } catch {
+        if (!cancelled) setPageError('本话图片加载失败，请重试');
       } finally {
         if (!cancelled) setLoadingPages(false);
       }
@@ -194,7 +202,7 @@ export default function ComicReader({
     return () => {
       cancelled = true;
     };
-  }, [comicItem.sourceId, currentChapter?.url, pageAttempt]);
+  }, [comicItem.sourceId, detail?.resolvedSourceId, currentChapter?.sourceId, currentChapter?.url, pageAttempt]);
 
   const savePosition = async record => {
     // Older page requests can settle after the latest one. Retry only the latest failure.
@@ -231,7 +239,8 @@ export default function ComicReader({
         key: comicKey,
         mediaType: 'comic',
         title: detail?.title || comicItem.title,
-        cover: detail?.cover || comicItem.cover,
+        cover: comicItem.cover || detail?.cover,
+        ...metadata,
         sourceId: comicItem.sourceId,
         sourceName: comicItem.sourceName,
         category: comicItem.category || 'comic',
@@ -332,7 +341,7 @@ export default function ComicReader({
           <div className="min-w-0">
             <h1 className="text-sm font-bold text-white truncate">{detail?.title || comicItem.title}</h1>
             <p className="text-[11px] text-zinc-400 truncate">
-              {detail?.resolvedSourceName || comicItem.sourceName} · {currentChapter?.name || (loadingDetail ? '加载中' : '暂无章节')}
+              {currentChapter?.name || (loadingDetail ? '加载中' : '目录')}
               {pages.length > 0 && readMode === 'page' ? ` (${pageIndex + 1} / ${pages.length})` : ''}
               {pages.length > 0 && readMode === 'strip' ? ` (共 ${pages.length} 页)` : ''}
             </p>
@@ -419,7 +428,8 @@ export default function ComicReader({
                 key: comicKey,
                 mediaType: 'comic',
                 title: detail?.title || comicItem.title,
-                cover: detail?.cover || comicItem.cover,
+                cover: comicItem.cover || detail?.cover,
+                ...metadata,
                 sourceId: comicItem.sourceId,
                 sourceName: comicItem.sourceName,
                 category: comicItem.category || 'comic',
@@ -444,13 +454,19 @@ export default function ComicReader({
       {loadingDetail || loadingPages ? (
         <div className="rounded-3xl border border-white/[0.06] bg-[#111218] py-28 flex flex-col items-center gap-3 text-zinc-400">
           <Loader2 className="w-7 h-7 animate-spin text-white" />
-          <span className="text-xs">正在通过本地代理装载高清漫画画页...</span>
+          <span role="status" className="text-xs">{loadingDetail ? '正在加载目录' : '正在加载图片'}</span>
         </div>
       ) : detailError || pageError ? (
         <div className="rounded-3xl border border-white/[0.06] bg-[#111218] py-20 px-6 flex flex-col items-center gap-4 text-center">
           <AlertTriangle className="w-8 h-8 text-amber-400" />
           <p role="alert" className="text-sm text-zinc-200 max-w-lg leading-relaxed">{detailError || pageError}</p>
           <div className="flex items-center gap-2.5">
+            {detailError && !chapters.length && (
+              <button onClick={() => setDetailAttempt(value => value + 1)}
+                className="px-4 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-xs text-zinc-200 cursor-pointer">
+                重新加载
+              </button>
+            )}
             {pageError && currentChapter && (
               <button
                 onClick={() => setPageAttempt(attempt => attempt + 1)}
@@ -469,7 +485,7 @@ export default function ComicReader({
               onClick={() => onJumpCrossMedia?.('comic', comicItem.title)}
               className="px-4 py-2 rounded-xl bg-white text-black hover:bg-zinc-200 text-xs font-semibold cursor-pointer"
             >
-              切换其他漫源搜索「{comicItem.title}」
+              重新搜索「{comicItem.title}」
             </button>
           </div>
         </div>
@@ -557,7 +573,7 @@ export default function ComicReader({
               </button>
               <button
                 onClick={() => { setDetailError(''); setChapterIndex(chapterIndex + 1); setPageIndex(0); }}
-                disabled={chapterIndex + 1 >= chapters.length}
+                disabled={chapterIndex < 0 || chapterIndex + 1 >= chapters.length}
                 className="px-3 py-1.5 rounded-xl bg-white text-black hover:bg-zinc-200 text-xs font-semibold disabled:opacity-40 cursor-pointer"
               >
                 下一话
@@ -640,7 +656,7 @@ export default function ComicReader({
         onJump={onJumpCrossMedia}
       />
 
-      <ChapterTickRail
+      {currentChapter && <ChapterTickRail
         chapters={chapters}
         chapterIndex={chapterIndex}
         unitLabel="话"
@@ -650,7 +666,7 @@ export default function ComicReader({
           setPageIndex(0);
           readerTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }}
-      />
+      />}
     </div>
   );
 }

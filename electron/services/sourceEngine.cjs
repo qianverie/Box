@@ -1,3 +1,4 @@
+const { checkRequest, managedLoad, publicLink } = require('./subscriptionTransport.cjs');
 const { JSDOM } = require('jsdom');
 const { responseIssue, searchError, parseSearchJson, fetchSearch, runSourceSearch } = require('./searchFailure.cjs');
 
@@ -250,6 +251,7 @@ async function httpRequest(url, { method = 'GET', headers = {}, query = {}, time
     ...headers,
   };
   if (referer && !reqHeaders.Referer) reqHeaders.Referer = referer;
+  if (!searchSignal && checkRequest.getStore()) searchSignal = AbortSignal.timeout(timeoutMs);
   if (searchSignal) return fetchSearch(target.href, { method, headers:reqHeaders, signal:searchSignal });
 
   const deadline = Date.now() + timeoutMs;
@@ -323,11 +325,12 @@ async function searchSource(rawSource, keyword, timeoutMs = 12000, signal) {
         .map((row) => {
           const title = evalJsonScalar(row, cfg.namePath);
           const rawSrc = evalJsonScalar(row, cfg.sourcePath);
-          if (!title || !rawSrc) return null;
+          if (!title || !rawSrc || (source._subscribed && !/^[a-z\d_-]{1,100}$/i.test(rawSrc))) return null;
           const detailUrl = cfg.sourceTemplate
             ? replacePlaceholders(cfg.sourceTemplate, { source: rawSrc })
             : rawSrc;
-          const cover = cfg.coverPath ? resolveUrl(evalJsonScalar(row, cfg.coverPath), source.baseURL) : '';
+          let cover = cfg.coverPath ? resolveUrl(evalJsonScalar(row, cfg.coverPath), source.baseURL) : '';
+          if (source._subscribed && !publicLink(cover)) cover = '';
           const typeName = cfg.typePath ? evalJsonScalar(row, cfg.typePath) : '';
           const rawRemarks = cfg.remarksPath ? evalJsonScalar(row, cfg.remarksPath) : '';
           const remarks = [typeName, rawRemarks].filter(Boolean).join(' · ');
@@ -440,6 +443,7 @@ async function fetchSourceDetails(rawSource, animeItem, timeoutMs = 12000) {
                 episodeUrl: epVal,
                 source: target,
                 roadIndex,
+                roadNumber: roadIndex + 1,
                 episodeNumber: idx + 1,
               })
             );
@@ -450,6 +454,7 @@ async function fetchSourceDetails(rawSource, animeItem, timeoutMs = 12000) {
                   episodeUrl: epVal,
                   source: target,
                   roadIndex,
+                  roadNumber: roadIndex + 1,
                   episodeNumber: idx + 1,
                 })
               );
@@ -495,6 +500,7 @@ async function fetchSourceDetails(rawSource, animeItem, timeoutMs = 12000) {
                 episodeUrl: epVal,
                 source: target,
                 roadIndex,
+                roadNumber: roadIndex + 1,
                 episodeNumber: idx + 1,
               })
             );
@@ -505,6 +511,7 @@ async function fetchSourceDetails(rawSource, animeItem, timeoutMs = 12000) {
                   episodeUrl: epVal,
                   source: target,
                   roadIndex,
+                  roadNumber: roadIndex + 1,
                   episodeNumber: idx + 1,
                 })
               );
@@ -678,8 +685,8 @@ module.exports = {
   getEffectiveSource,
   resolveDetailTarget,
   updateSourceBaseUrl,
-  searchSource,
-  fetchSourceDetails,
+  searchSource: managedLoad(searchSource),
+  fetchSourceDetails: managedLoad(fetchSourceDetails),
   probeSourceConnectivity,
   fetchKazumiRegistry,
   fetchKazumiRule,

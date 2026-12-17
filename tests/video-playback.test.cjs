@@ -42,7 +42,9 @@ test.before(async () => {
   PlayerDetailView = compileModule('components/PlayerDetailView.jsx', {
     './SecondsField': compileModule('components/SecondsField.jsx'),
     '../core/useWorkspace': { useHandoff: () => null },
-    '../utils/animeGrouping.js': compileModule('utils/animeGrouping.js'),
+    '../utils/animeGrouping.js': compileModule('utils/animeGrouping.js', {
+      '../../electron/services/videoGrouping.mjs': await import('../electron/services/videoGrouping.mjs'),
+    }),
     '../../electron/services/videoEpisodes.mjs': await import('../electron/services/videoEpisodes.mjs'),
     './VideoPlayer.jsx': VideoPlayer,
     './CrossMediaBar.jsx': () => null,
@@ -78,8 +80,8 @@ async function mount(t, options = {}) {
   const { window } = dom;
   Object.assign(global, { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true });
   const { store, api } = library();
-  const calls = [], probes = [], saves = [];
-  const sources = [a, options.other || b];
+  const calls = [], probes = [], saves = [], details = [];
+  const sources = options.single ? [a] : [a, options.other || b];
   const media = window.HTMLMediaElement.prototype;
   media.play = async function () { this.started = true; };
   media.pause = function () { this.started = false; };
@@ -88,7 +90,10 @@ async function mount(t, options = {}) {
   window.animeBox = {
     animePrefs: { get: async () => null },
     anime: {
-      details: async id => options[id] || detail(first),
+      details: async id => {
+        details.push(id);
+        return options.details ? options.details(id) : options[id] || detail(first);
+      },
       resolveStream: async (id, ep) => {
         calls.push([id, ep.name]);
         return options.resolve ? options.resolve(id, ep) : playable(ep);
@@ -138,7 +143,16 @@ async function mount(t, options = {}) {
     assert.ok(button, 'missing button ' + text);
     await act(async () => button.click());
   }
-  return { store, calls, probes, saves, click, video, event };
+  const selector = () => document.querySelector('select[aria-label="播放方式"]');
+  async function choose(index) {
+    const control = selector();
+    assert.ok(control?.options[index], 'missing choice ' + index);
+    await act(async () => {
+      control.value = String(index);
+      control.dispatchEvent(new window.Event('change', { bubbles: true }));
+    });
+  }
+  return { store, calls, details, probes, saves, click, video, event, selector, choose };
 }
 
 test('the seconds control keeps long per-title skips and Space does not toggle playback', async t => {
@@ -166,16 +180,16 @@ test('manual switches match a shifted episode, pause on ambiguity and retain the
   await p.event('timeupdate', 601);
   await p.event('timeupdate', 603);
   const old = p.video();
-  await p.click('重复 (3)');
+  await p.choose(1);
   assert.equal(old.paused, true);
   assert.equal(p.video().src, '');
   assert.match(document.body.textContent, /手动选集/);
-  await p.click('改名 (2)');
+  await p.choose(3);
   assert.equal(p.calls.length, 1);
-  await p.click('线路二 (3)');
+  await p.choose(2);
   await p.event('loadedmetadata');
   assert.equal(p.video().currentTime, 603);
-  await p.click('源B');
+  await p.choose(4);
   await p.event('loadedmetadata');
   assert.equal(p.video().currentTime, 603);
   assert.deepEqual(p.calls, [['A', '第2集'], ['A', 'EP02'], ['B', 'EP02']]);
@@ -183,7 +197,7 @@ test('manual switches match a shifted episode, pause on ambiguity and retain the
 
 test('an uncertain manual source requires a fresh explicit selection', async t => {
   const p = await mount(t, { B: detail(renamed) });
-  await p.click('源B');
+  await p.choose(1);
   assert.deepEqual(p.calls, [['A', '第2集']]);
   await p.click('第2集预告');
   await p.event('loadedmetadata');
@@ -193,9 +207,8 @@ test('an uncertain manual source requires a fresh explicit selection', async t =
 
 test('same episode number on a different season cannot inherit a playhead', async t => {
   const p = await mount(t, { other: { ...b, title: '样片 第二季' } });
-  await p.click('源B');
+  assert.equal(p.selector(), null);
   assert.deepEqual(p.calls, [['A', '第2集']]);
-  assert.match(document.body.textContent, /手动选集/);
 });
 
 test('duplicate labels at the original index cannot auto-resume from history', async t => {
@@ -207,7 +220,7 @@ test('duplicate labels at the original index cannot auto-resume from history', a
   assert.equal(p.video().currentTime, 0);
   await p.event('playing');
   await p.event('timeupdate', 7);
-  await p.click('源B');
+  await p.choose(1);
   assert.deepEqual(p.calls, [['A', '第2集']]);
   assert.match(document.body.textContent, /手动选集/);
 });
@@ -215,7 +228,7 @@ test('duplicate labels at the original index cannot auto-resume from history', a
 test('a previous resolver cannot restart playback after the new road failed identity checks', async t => {
   let finish;
   const p = await mount(t, { A: detail(first, renamed), resolve: () => new Promise(resolve => { finish = resolve; }) });
-  await p.click('改名 (2)');
+  await p.choose(1);
   await act(async () => finish(playable(first.episodes[1])));
   assert.equal(p.video().src, '');
   assert.match(document.body.textContent, /手动选集/);
@@ -252,7 +265,7 @@ test('a failed stream, metadata seek, pause and unplayed end never save history 
   const p = await mount(t, { resolve: (_, ep) => fail ? { ok: false } : playable(ep) });
   assert.equal(p.store.getFavorites()[0].hasNewEpisode, true);
   fail = false;
-  await p.click('重新嗅探');
+  await p.click('重试');
   await p.event('loadedmetadata');
   await p.event('timeupdate', 600);
   await p.event('playing');
@@ -284,24 +297,133 @@ test('an intro skip alone is not progress and playing an earlier episode leaves 
   assert.equal(p.store.getFavorites()[0].hasNewEpisode, false);
 });
 
-test('automatic and forced best source selection preserve identity even if a result carries a stale index', async t => {
+test('automatic selection preserves identity even if a result carries a stale index', async t => {
   const p = await mount(t, { auto: true, context: { ...context, roadName: undefined },
     pick: () => ({ best: { sourceItem: b, detail: detail(shifted), roadIndex: 0, episodeIndex: 1 }, allSources: [a, b] }) });
   assert.equal(p.probes[0].episodeName, '第2集');
   await p.event('loadedmetadata');
   assert.equal(p.video().currentTime, 600);
-  await p.click('自动优选');
-  assert.equal(p.probes[1].episodeName, 'EP02');
-  assert.deepEqual(p.calls, [['B', 'EP02'], ['B', 'EP02']]);
+  assert.equal(p.probes.length, 1);
+  assert.deepEqual(p.calls, [['B', 'EP02']]);
+  assert.deepEqual(p.details, []);
+  assert.equal(p.selector(), null);
+  assert.doesNotMatch(document.body.textContent, /源A|源B|自动优选|线路|验证|原站|嗅探/);
 });
 
-test('a delayed best source result cannot overwrite a later manual selection', async t => {
+test('a delayed fallback cannot overwrite a later manual selection', async t => {
   let finish;
-  const p = await mount(t, { pick: () => new Promise(resolve => { finish = resolve; }) });
-  await p.click('自动优选');
+  const p = await mount(t, { auto: true, single: true,
+    resolve: (_, ep) => ep.name === '第2集' ? { ok: false } : playable(ep),
+    pick: () => new Promise(resolve => { finish = resolve; }) });
+  assert.equal(p.probes[0].discover, true);
   await p.click('第1集');
   await act(async () => finish({ best: { sourceItem: b, detail: detail(shifted), roadIndex: 0 } }));
   assert.deepEqual(p.calls, [['A', '第2集'], ['A', '第1集']]);
+});
+
+for (const [kind, broken] of [
+  ['blocked', () => ({ blocked: true, reason: '源A 需要验证' })],
+  ['empty', () => detail(road('空'))],
+  ['rejected', () => { throw Error('源A 请求超时'); }],
+]) {
+  test('a ' + kind + ' directory resumes the same episode using existing matches', async t => {
+    const p = await mount(t, { auto: true, details: id => id === 'A' ? broken() : detail(shifted) });
+    assert.deepEqual(p.details, ['A', 'B']);
+    assert.equal(p.probes.length, 0);
+    assert.deepEqual(p.calls, [['B', 'EP02']]);
+    await p.event('loadedmetadata');
+    assert.equal(p.video().currentTime, 600);
+    assert.equal(p.selector(), null);
+    assert.doesNotMatch(document.body.textContent, /源A|源B|验证|超时|换源|线路/);
+    await p.event('playing');
+    await p.event('timeupdate', 604);
+    assert.equal(p.saves[0].trackingKey, firstKey);
+  });
+}
+
+test('a single healthy item opens without discovery or a preliminary probe', async t => {
+  const p = await mount(t, { auto: true, context: null, single: true });
+  assert.deepEqual(p.details, ['A']);
+  assert.deepEqual(p.calls, [['A', '第1集']]);
+  assert.equal(p.probes.length, 0);
+});
+
+test('favorites resume the last working episode while preserving the original choice in manual mode', async t => {
+  const { useVideo } = compileModule('modules/video/useVideo.js');
+  const dom = new JSDOM('<main></main>');
+  Object.assign(global, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true });
+  const opened = [];
+  const history = [
+    { ...b, key: 'B::' + b.detailUrl, trackingKey: firstKey, episodeName: 'EP02', currentTime: 630 },
+    { ...favourite, episodeName: '第1集', currentTime: 18 },
+  ];
+  const root = createRoot(document.querySelector('main'));
+  function Stage({ auto }) {
+    const { handleOpenFavorite } = useVideo({
+      enabled: true, needsHome: false, history, settings: { autoSelectBestSource: auto },
+      openItem: (_, item, ctx) => opened.push({ item, ctx }),
+    });
+    return React.createElement('button', { onClick: () => handleOpenFavorite(favourite) });
+  }
+  t.after(async () => {
+    await act(async () => root.unmount());
+    dom.window.close();
+    delete global.window;
+    delete global.document;
+    delete global.IS_REACT_ACT_ENVIRONMENT;
+  });
+  for (const auto of [true, false]) {
+    await act(async () => root.render(React.createElement(Stage, { auto })));
+    await act(async () => document.querySelector('button').click());
+    const { item, ctx } = opened.at(-1);
+    assert.equal(item.sourceId, auto ? 'B' : 'A');
+    assert.deepEqual(item.matchedSources.map(row => row.sourceId), ['A', 'B']);
+    assert.equal(ctx.trackingKey, firstKey);
+    assert.equal(ctx.episodeName, 'EP02');
+    assert.equal(ctx.currentTime, 630);
+  }
+});
+
+test('a single broken item attempts discovery once and preserves the episode and position', async t => {
+  const p = await mount(t, { auto: true, single: true, A: detail(),
+    pick: () => ({ best: { sourceItem: b, detail: detail(shifted), roadIndex: 0 }, allSources: [b] }) });
+  assert.deepEqual(p.details, ['A']);
+  assert.equal(p.probes.length, 1);
+  assert.equal(p.probes[0].discover, true);
+  assert.deepEqual(p.probes[0].excludeSourceIds, ['A']);
+  assert.equal(p.probes[0].episodeName, '第2集');
+  assert.deepEqual(p.calls, [['B', 'EP02']]);
+  await p.event('loadedmetadata');
+  assert.equal(p.video().currentTime, 600);
+});
+
+test('a fresh result from the wrong season cannot replace the requested item', async t => {
+  const p = await mount(t, { auto: true, single: true, A: detail(),
+    pick: () => ({ best: { sourceItem: { ...b, title: '样片第二季' }, detail: detail(shifted), roadIndex: 0 } }) });
+  assert.equal(p.calls.length, 0);
+  assert.match(document.body.textContent, /暂时无法加载剧集/);
+});
+
+test('disabled auto-selection retries only the chosen item and hides provider errors', async t => {
+  let fail = true;
+  const p = await mount(t, { details: () => fail ? { blocked: true, reason: '源A 需要验证' } : detail(first) });
+  assert.deepEqual(p.details, ['A']);
+  assert.doesNotMatch(document.body.textContent, /源A|源B|验证|超时|换源|线路/);
+  assert.match(document.body.textContent, /重试/);
+  fail = false;
+  await p.click('重试');
+  assert.deepEqual(p.details, ['A', 'A']);
+  assert.equal(p.probes.length, 0);
+  assert.deepEqual(p.calls, [['A', '第2集']]);
+});
+
+test('failed playback offers retry and an embedded-only option for an episode page', async t => {
+  const p = await mount(t, { resolve: () => ({ ok: false, reason: '源A 需要验证' }) });
+  assert.doesNotMatch(document.body.textContent, /源A|源B|验证|原站|嗅探|线路/);
+  await p.click('兼容播放');
+  assert.equal(document.querySelector('webview').getAttribute('src'), first.episodes[1].url);
+  await p.click('返回播放器');
+  assert.match(document.body.textContent, /重试/);
 });
 
 test('the IPC probe checks only the unique direct URL for the requested episode', async t => {
@@ -320,6 +442,59 @@ test('the IPC probe checks only the unique direct URL for the requested episode'
   assert.deepEqual(probes, ['https://media.invalid/2.mp4']);
   assert.equal(pick.best.sourceItem.sourceId, 'B');
   assert.equal(pick.best.episodeIndex, 2);
+});
+
+test('known choices reuse the search and the first playable match need not wait for its peers', async t => {
+  const { store } = library(), api = {}, urls = [];
+  require('../electron/ipc/video.cjs').register((name, fn) => { api[name] = fn; }, { store });
+  let release, timer;
+  t.mock.method(global, 'fetch', async url => {
+    urls.push(url);
+    if (url.endsWith('/A')) return new Promise(resolve => { release = resolve; });
+    if (url.endsWith('/B')) return directory('第1集', 'EP02');
+    return new Response('video', { headers: { 'content-type': 'video/mp4' } });
+  });
+  try {
+    const pick = await Promise.race([
+      api['anime:pickBestSource']({
+        animeItem: { ...a, title: '样片 第二季' },
+        matchedSources: [{ ...b, title: '样片 Season 2' }], episodeName: '第2集',
+      }),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(Error('waited on a slow peer')), 1500); }),
+    ]);
+    assert.equal(pick.best.sourceItem.sourceId, 'B');
+    assert.equal(urls.length, 3);
+  } finally {
+    clearTimeout(timer);
+    release?.(directory('第1集'));
+  }
+});
+
+test('discovery is opt-in, bounded and skips excluded, disabled, private and unrelated providers', async t => {
+  const { store } = library(), api = {}, urls = [];
+  store.getSources = () => ['A','X','Y','Z','B','C','D','E'].map(id => ({
+    ...source(id), enabled: id !== 'X', category: id === 'Y' ? 'nsfw' : id === 'Z' ? 'movie' : 'anime',
+    searchMode: 'api', searchApiConfig: {
+      request: { url: 'https://fixture.invalid/search/' + id },
+      listPath: '$.list[*]', namePath: '$.title', sourcePath: '$.id',
+    },
+  }));
+  require('../electron/ipc/video.cjs').register((name, fn) => { api[name] = fn; }, { store });
+  t.mock.method(global, 'fetch', async url => {
+    urls.push(url);
+    if (url.includes('/search/')) {
+      return Response.json({ list: [{ title: url.endsWith('/D') ? '样片' : '样片 第二季', id: url }] });
+    }
+    if (url.startsWith('https://media.invalid/')) return new Response('v', { headers:{ 'content-type':'video/mp4' } });
+    return directory('第1集', 'EP02');
+  });
+  const payload = { animeItem: a, episodeName: '第2集', excludeSourceIds: ['A'] };
+  assert.equal((await api['anime:pickBestSource'](payload)).best, null);
+  assert.equal(urls.length, 0);
+  const picked = await api['anime:pickBestSource']({ ...payload, discover: true });
+  assert.equal(picked.best?.sourceItem.sourceId, 'D');
+  assert.deepEqual(urls.filter(url => url.includes('/search/')).map(url => url.at(-1)), ['B', 'C', 'D']);
+  assert.deepEqual(urls.filter(url => !url.includes('/search/')), ['https://fixture.invalid/D', 'https://media.invalid/1.mp4']);
 });
 
 test('polling keeps reminders on zero or mismatched progress, and a concurrent confirmation cannot erase a newer release', async t => {

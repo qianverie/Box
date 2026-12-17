@@ -5,11 +5,14 @@ import React, { createElement as el, act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { load } from './music-renderer.mjs';
 import * as navigation from '../src/core/navigation.mjs';
+import * as reading from '../src/core/readingWorks.mjs';
+import * as grouping from '../electron/services/videoGrouping.mjs';
 
 const shared = {
   '../core/ViewFrame.jsx':load('core/ViewFrame.jsx'),
   '../core/navigation.mjs':navigation,
-  '../utils/animeGrouping.js':load('utils/animeGrouping.js'),
+  '../core/readingWorks.mjs':reading,
+  '../utils/animeGrouping.js':load('utils/animeGrouping.js', { '../../electron/services/videoGrouping.mjs':grouping }),
   './AnimeCard.jsx':load('components/AnimeCard.jsx'),
 };
 const results = load('components/SearchResults.jsx', shared);
@@ -49,10 +52,10 @@ function fixture(t, id, boot) {
   let workspace;
   function App() {
     workspace = useWorkspace(boot);
-    const {search, retrySource} = workspace;
+    const {search} = workspace;
     const props = {results:search.results, query:search.query, loading:search.loading, sources:[]};
     return el(React.Fragment, null,
-      el(SearchFeedback, {search, onRetrySource:retrySource}),
+      el(SearchFeedback, {search, onRetry:() => workspace.runSearchForDomain(id,search.query,search.scope)}),
       id==='video' ? el(Video,{...props, scope:search.scope})
         : el(results.ReadingSearchResults,{...props, kind:id==='comic'?'漫画':'小说'}));
   }
@@ -82,35 +85,33 @@ for (const id of ['video','comic','novel']) test(id+' renders the first result, 
   const job = state.jobs[0];
   act(()=>job.deliver({group:denied,total:3}));
   assert.equal(get('.il-empty'),null);
+  assert.equal(get('[data-search-progress]').textContent,'正在搜索');
   act(()=>job.deliver({group:fast,total:3}));
-  assert.match(get('[data-search-progress]').textContent,/2 \/ 3/);
+  assert.equal(get('[data-search-progress]'),null);
   const card = get('[data-view-item]');
   assert.match(card.textContent,/作品甲/);
   await act(async()=>job.resolve([fast,gated,denied]));
   assert.equal(get('[data-view-item]'),card);
-  assert.equal(get('.il-retry details').open,false);
+  assert.equal(get('.il-retry'),null);
   assert.equal(get('[data-search-progress]'),null);
-  act(()=>get('summary').click());
-  assert.equal(document.querySelectorAll('.il-retry button[aria-label$="验证页"]').length,1);
-  assert.match(get('.il-retry').textContent,/拒绝访问/);
-  assert.doesNotMatch(document.body.textContent,/raw diagnostic/);
-  act(()=>get('[aria-label="打开乙验证页"]').click());
-  assert.deepEqual(state.opened,['https://example.invalid/check']);
+  assert.equal(get('summary, [data-retry-source], .il-source-filter, a'),null);
+  assert.doesNotMatch(document.body.textContent,/raw diagnostic|拒绝访问|验证|乙|丙|来源|片源|去重|条结果/);
+  assert.deepEqual(state.opened,[]);
   act(()=>state.current.setSearchQuery('未提交草稿'));
-  act(()=>get('[data-retry-source="乙"]').click());
+  act(()=>{ void state.current.retrySource('乙'); });
   assert.equal(state.jobs.length,2);
   assert.deepEqual(state.jobs[1].payload,{id,keyword:'作品',scope,sourceId:'乙'});
-  assert.ok(get('[data-retry-source="丙"]').disabled);
+  act(()=>{ void state.current.retrySource('丙'); });
+  assert.equal(state.jobs.length,2,'a second simultaneous retry must be refused');
   assert.equal(get('[data-view-item]'),card);
   await act(async()=>state.jobs[1].resolve([hit('乙')]));
   assert.equal(state.current.search.draft,'未提交草稿');
   assert.deepEqual(state.current.search.results,[fast,hit('乙'),denied]);
   assert.equal(get('[data-retry-source="乙"]'),null);
-  assert.ok(get('[data-retry-source="丙"]'));
+  assert.equal(get('[data-retry-source="丙"]'),null);
   assert.equal(document.querySelectorAll('[data-view-item]').length,2);
-  act(()=>document.querySelectorAll('.il-source-filter button')[2].click());
-  assert.equal(document.querySelectorAll('[data-view-item]').length,1);
-  assert.match(get('[data-view-item]').textContent,/作品乙/);
+  assert.equal(get('.il-source-filter'),null);
+  assert.match(document.body.textContent,/作品乙/);
 });
 
 test('replacing or clearing a search cancels work and ignores stray progress and final responses', async t=>{
@@ -147,8 +148,9 @@ for (const interrupted of ['cancelled', 'rejected']) test(interrupted+' searches
     job.deliver({group:bad,total:3});
   });
   await act(async()=>interrupted==='cancelled' ? job.resolve([]) : job.reject(Error('private IPC fault')));
-  assert.match(get('.il-retry').textContent,/搜索未完成/);
-  act(()=>get('[data-retry-source="乙"]').click());
+  assert.equal(get('.il-retry'),null);
+  assert.equal(state.current.search.failed,true);
+  act(()=>{ void state.current.retrySource('乙'); });
   await act(async()=>state.jobs[1].reject(Error('unavailable')));
   assert.deepEqual(state.current.search.results,[good,bad]);
   assert.equal(state.current.search.loading,false);
@@ -176,7 +178,7 @@ test('retrying a partially available catalogue keeps earlier matches until the w
   const first=hit('甲').items[0], next={...first,title:'作品二',detailUrl:'https://example.invalid/2'};
   await act(async()=>state.jobs[0].resolve([failure('甲','network',{items:[first]})]));
   const retry = async group => {
-    act(()=>get('[data-retry-source="甲"]').click());
+    act(()=>{ void state.current.retrySource('甲'); });
     await act(async()=>state.jobs.at(-1).resolve([group]));
     return state.current.search.results[0].items;
   };
@@ -194,10 +196,27 @@ test('complete failures expose actions but no raw error text, non-web links or f
     failure('乙','verify',{verificationUrl:'https://user:secret@example.invalid'}),
     failure('丙','network'), failure('丁','rateLimit'), failure('戊','parse'), failure('己','cooldown'),
   ]));
-  assert.ok(get('.il-retry details').open);
+  assert.equal(get('.il-retry [role=status]').textContent,'暂时无法搜索');
   assert.equal(get('.il-empty'),null);
-  assert.doesNotMatch(document.body.textContent,/raw diagnostic|原站验证/);
-  for (const label of ['连接失败','请求过于频繁','解析失败','暂缓请求']) {
-    assert.ok(get('.il-retry').textContent.includes(label));
-  }
+  assert.equal(get('details, a, [data-retry-source], .il-source-filter'),null);
+  assert.doesNotMatch(document.body.innerHTML,/raw diagnostic|原站验证|连接失败|请求过于频繁|解析失败|暂缓请求|secret|some-app|来源|甲|乙|丙|丁|戊|己/);
+  assert.equal(document.querySelectorAll('.il-retry button').length,1);
+  act(()=>get('.il-retry button').click());
+  assert.deepEqual(state.jobs[1].payload,{id:'novel',keyword:'作品',scope:'all',sourceId:undefined});
+  await act(async()=>state.jobs[1].resolve([hit('甲')]));
+  assert.equal(get('.il-retry'),null);
+  assert.match(get('[data-view-item]').textContent,/作品甲/);
+});
+
+test('a completed empty search has a single retry for the submitted query and scope', async t=>{
+  const state=fixture(t,'video');
+  state.run('片名','anime');
+  await act(async()=>state.jobs[0].resolve([{sourceId:'x',sourceName:'站点',items:[]}]));
+  assert.equal(get('.il-retry [role=status]').textContent,'未找到匹配的作品');
+  assert.equal(get('details, a, [data-retry-source], .il-source-filter'),null);
+  act(()=>state.current.setSearchQuery('新草稿'));
+  act(()=>get('.il-retry button').click());
+  assert.deepEqual(state.jobs[1].payload,{id:'video',keyword:'片名',scope:'anime',sourceId:undefined});
+  await act(async()=>state.jobs[1].resolve([hit('甲')]));
+  assert.equal(get('.il-retry'),null);
 });

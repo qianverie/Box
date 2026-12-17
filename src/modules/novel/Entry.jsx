@@ -1,6 +1,7 @@
 import React from 'react';
 import NovelView from '../../components/NovelView.jsx';
 import NovelReader from '../../components/NovelReader.jsx';
+import { useReadingCandidates } from '../../core/useReadingCandidates.js';
 
 export default function NovelEntry({
   navigation: { subPage, detail, closeDetail, runSearchForDomain, renderDownloadsCenter, openDetail },
@@ -8,11 +9,14 @@ export default function NovelEntry({
   player: { pauseGlobalAudio },
   search: { submittedQuery, searchLoading, searchResults },
 }) {
+  const {work, more} = useReadingCandidates(detail?.item, subPage === 'search' ? searchResults : null,
+    subPage === 'search' && searchLoading);
   return (
     detail?.item ? (
       <NovelReader
         key={JSON.stringify([detail.item.sourceId, detail.item.detailUrl])}
-        novelItem={detail?.item}
+        novelItem={work}
+        moreCandidates={more}
         initialContext={detail?.context}
         favorites={favorites}
         settings={settings}

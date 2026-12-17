@@ -219,7 +219,7 @@ test('the reader holds position on missing pages, retries in place and ignores i
   const mod = { exports: {} };
   const stubs = {
     '../core/useWorkspace': { useHandoff: () => null },
-    '../core/locateChapter.mjs': await import('../src/core/locateChapter.mjs'),
+    '../core/readingWorks.mjs': await import('../src/core/readingWorks.mjs'),
     './CrossMediaBar.jsx': () => null,
     './ChapterTickRail.jsx': () => null,
   };

@@ -387,7 +387,13 @@ async function startHost() {
   });
 
   // Keep the aggressive player sanitizer away from ordinary browsing and sign-in.
+  const playing = new Set();
   app.on('web-contents-created', (_, contents) => {
+    contents.on('media-started-playing', () => playing.add(contents));
+    const paused = () => playing.delete(contents);
+    contents.on('media-paused', paused);
+    contents.on('render-process-gone', paused);
+    contents.once('destroyed', paused);
     contents.on('render-process-gone', (_, info) => {
       if (isQuitting || info?.reason === 'clean-exit' || contents.isDestroyed() ||
           (mainWindow && !mainWindow.isDestroyed() && contents === mainWindow.webContents)) return;
@@ -427,6 +433,9 @@ async function startHost() {
     notify:change => windows.broadcast('cache:changed',change),
   });
   unmountIpc = mountIpc(ipcMain, {
+    backgroundMaintenance: !isSmokeTest,
+    canMaintain: () => !playing.size && !audioStatus.playing && !webContents.getAllWebContents()
+      .some(c=>!c.isDestroyed() && c.isCurrentlyAudible?.()),
     cache,
     diagnostics,
     report: () => diagnostics.report({

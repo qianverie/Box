@@ -62,18 +62,22 @@ export function useVideo({
   };
 
   const handleOpenFavorite = (favItem) => {
-    const matchedHist = history.find((h) => h.key === favItem.key);
+    // A fallback saves the actual playable episode without moving the favorite.
+    // History is newest first, including progress from the alternate directory.
+    const matchedHist = history.find(h => h.key === favItem.key || h.trackingKey === favItem.key);
+    const item = row => ({
+      title: row.title, cover: row.cover, sourceId: row.sourceId, sourceName: row.sourceName,
+      category: row.category || 'anime', detailUrl: row.detailUrl,
+    });
+    const favorite = item(favItem);
+    const alternate = matchedHist?.sourceId && matchedHist.detailUrl && matchedHist.key !== favItem.key
+      ? item(matchedHist) : null;
+    const selected = alternate && settings?.autoSelectBestSource !== false ? alternate : favorite;
     openItem('video',
-      {
-        title: favItem.title,
-        cover: favItem.cover,
-        sourceId: favItem.sourceId,
-        sourceName: favItem.sourceName,
-        category: favItem.category || 'anime',
-        detailUrl: favItem.detailUrl,
-      },
+      alternate ? { ...selected, matchedSources: [favorite, alternate] } : selected,
       matchedHist
         ? {
+            trackingKey: favItem.key,
             roadName: matchedHist.roadName,
             episodeName: matchedHist.episodeName,
             episodeIndex: matchedHist.episodeIndex,
@@ -105,7 +109,7 @@ export function useVideo({
     try {
       const res = await window.animeBox.favorites.checkUpdates();
       if (res?.favorites) setFavorites(res.favorites);
-      setUpdateSummary(`成功检查 ${res.checkedCount} 部 · 新集 ${res.newCount} 部 · 备用源 ${res.fallbackCount} 部 · 未确认 ${res.failedCount} 部`);
+      setUpdateSummary(`成功检查 ${res.checkedCount} 部 · 新集 ${res.newCount} 部 · 未确认 ${res.failedCount} 部`);
     } catch {
       setUpdateSummary('检查失败，请稍后重试。已保留上次记录');
     } finally {

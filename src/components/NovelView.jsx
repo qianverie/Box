@@ -6,12 +6,12 @@ import React, { useEffect, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import AnimeCard from './AnimeCard.jsx';
 import { ReadingSearchResults } from './SearchResults.jsx';
+import { readingCredit, preferredReadingWork } from '../core/readingWorks.mjs';
 
 export default function NovelView({
   subPage, // 'discover' | 'search' | 'library' | 'sources'
   settings,
   searchQuery,
-  searchLoading,
   searchResults,
   favorites,
   history,
@@ -29,7 +29,7 @@ export default function NovelView({
   const [legadoMsg, setLegadoMsg] = useState('');
 
   useEffect(() => {
-    window.animeBox?.novel.sourcesList().then((s) => setSources(s || []));
+    window.animeBox?.novel.sourcesList().then((s) => setSources(s || [])).catch(() => setSources([]));
   }, []);
 
   const novelFavs = favorites.filter((f) => f.mediaType === 'novel');
@@ -41,8 +41,9 @@ export default function NovelView({
   }
 
   if (subPage === 'search') {
-    return <ReadingSearchResults kind="小说" query={searchQuery} loading={searchLoading}
-      results={searchResults} sources={sources} open={onOpenNovel}/>;
+    return <ReadingSearchResults query={searchQuery}
+      results={searchResults} sources={sources}
+      open={item => onOpenNovel(preferredReadingWork(item, novelHist, novelFavs))}/>;
   }
 
   if (subPage === 'library') {
@@ -78,9 +79,8 @@ export default function NovelView({
                 key={item.key}
                 viewKey={item.key}
                 title={item.title}
-                subtitle={`${item.sourceName} · ${item.episodeName || ''}`}
+                subtitle={readingCredit(item) || (libTab === 'fav' ? item.latestEpisode : '')}
                 cover={item.cover}
-                badge={item.sourceName}
                 progressText={libTab === 'history' ? item.episodeName : undefined}
                 progressPercent={
                   libTab === 'history' && item.duration > 0
@@ -88,12 +88,16 @@ export default function NovelView({
                     : undefined
                 }
                 onClick={() =>
-                  onOpenNovel(item, libTab === 'history' ? { chapterIndex: item.chapterIndex } : null)
+                  onOpenNovel(item, libTab === 'history' ? {
+                    chapterIndex:item.chapterIndex, episodeName:item.episodeName,
+                    scrollRatio:item.scrollRatio, readingVersion:item.readingVersion,
+                  } : null)
                 }
                 actionSlot={
                   <div className="flex gap-1 items-center">
-                    <button className="bg-black/80 text-white rounded-lg px-2 py-1 text-xs hover:bg-emerald-700 cursor-pointer" onClick={() => onMigrate(item)}>换源</button>
+                    <button className="bg-black/80 text-white rounded-lg px-2 py-1 text-xs hover:bg-emerald-700 cursor-pointer" onClick={() => onMigrate(item)}>切换版本</button>
                     <button
+                      aria-label={(libTab === 'history' ? '删除阅读记录 ' : '取消收藏 ') + item.title}
                       onClick={() => (libTab === 'history' ? onRemoveHistory(item.key) : onRemoveFavorite(item.key))}
                       className="p-1.5 rounded-lg bg-black/70 hover:bg-rose-500/85 text-zinc-200 cursor-pointer"
                     >

@@ -45,7 +45,7 @@ for (const file of fs.readdirSync(runtime)) {
 }
 fs.mkdirSync(target,{recursive:true});
 for(const file of ['dist','electron','build']) cp(path.join(root,file),path.join(target,file));
-for(const file of ['MAINTENANCE.md','RELEASE_NOTES.md','VIDEO_RULES.md','READING_RULES.md']) {
+for(const file of ['MAINTENANCE.md','RELEASE_NOTES.md','VIDEO_RULES.md','READING_RULES.md','SOURCE_SUBSCRIPTIONS.md']) {
   cp(path.join(root,file),path.join(stage,file));
 }
 // The renderer is already bundled. Retain its third-party notices without

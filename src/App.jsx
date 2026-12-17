@@ -55,7 +55,7 @@ function Workspace({ boot }) {
   const musicEnabled = !!registry.get('music');
   const {
     domain, subPage, detail, views, revision, open: handleDomainChange, openDefault, setSubPage,
-    search, runSearchForDomain, resetSearch, setSearchQuery, setSearchScope, clearSearch, retrySource,
+    search, runSearchForDomain, resetSearch, setSearchQuery, setSearchScope, clearSearch,
     detached, detach, busy, recall, notice, notify, handoff,
   } = useWorkspace(boot);
   const home = !popup && domain === 'welcome' && !overview;
@@ -143,6 +143,7 @@ function Workspace({ boot }) {
     if (type === 'stats') setAdblockStats(stats);
     if (type !== 'refresh') return;
     if (section === 'history' || section === 'favorites') data.reload([section]);
+    else if (section === 'catalogues') data.reload(['sources']);
     else if (section === 'progress') data.reload(['history','favorites']);
     else reloadAllState();
   });
@@ -279,7 +280,7 @@ function Workspace({ boot }) {
     needsHome: overview || (domain === 'video' && !detail && ['discover','schedule'].includes(subPage)),
     settings, history, setFavorites, handleToggleFavorite, openItem, handleResumeHistory,
   });
-  const { calendar, feeds, loadFeeds, feedsPage, ruleCount, setRuleCount } = video;
+  const { calendar, feeds, loadFeeds, feedsPage } = video;
 
   const activeDownloadsCount = downloads.filter(
     (d) => d.status === 'downloading' || d.status === 'resolving'
@@ -346,13 +347,6 @@ function Workspace({ boot }) {
       {!!issues.length && !mini && !notice && <div role="status" className={'py-2 text-center text-sm ' + (home ? 'absolute bottom-4 inset-x-4 z-50 bg-zinc-900 text-white' : '')}>
         {issues.join('、')}读取失败 <button className="ml-3 underline cursor-pointer" onClick={data.retry}>重试</button>
       </div>}
-      {!home && !popup && videoEnabled && ruleCount > 0 && settings.checkVideoRules && !isDetailView && subPage !== 'sources' && (
-        <div className="flex gap-4 justify-center items-center bg-emerald-400/10 text-emerald-200 text-xs py-2">
-          发现 {ruleCount} 项影视规则更新
-          <button className="underline cursor-pointer" onClick={() => { handleDomainChange('video', 'sources'); }}>查看变更</button>
-          <button className="text-zinc-400 cursor-pointer" onClick={() => setRuleCount(0)}>稍后</button>
-        </div>
-      )}
       {!home && <main data-section={domain} data-view={detail ? "detail" : subPage} data-compact={mini ? domain : undefined} hidden={mini && domain === 'music'} className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
         <ViewFrame views={views} page={subPage} detail={!!detail && !(domain === 'music' && subPage === 'flow')}
           scope={searchPage ? JSON.stringify([search.query,search.scope]) : ''}
@@ -364,7 +358,7 @@ function Workspace({ boot }) {
             value={search.draft} onChange={setSearchQuery} onClear={resetSearch} filled={!!search.query}
             onSubmit={q => runSearchForDomain(domain, q)}/>}
           {searchPage && <SearchFeedback key={JSON.stringify([domain,search.query,search.scope])} search={search}
-            onRetrySource={retrySource} aggregate={domain !== 'music'}
+            aggregate={domain !== 'music'}
             onRetry={() => runSearchForDomain(domain,search.query,search.scope)}/>}
           {domain === 'welcome' ? (
             <WelcomeView

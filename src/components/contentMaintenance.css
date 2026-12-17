@@ -1,0 +1,14 @@
+.il-content-totals { display:flex; gap:16px; margin:22px 0; }
+.il-content-totals > div { flex:1; display:grid; gap:5px; padding:11px 0; border-top:2px solid currentColor; }
+.il-content-totals span { font-size:13px; color:var(--dim); }
+.il-content-totals strong { font-size:30px; line-height:1; letter-spacing:-.045em; font-variant-numeric:tabular-nums; }
+.il-content-care .il-pref-row > span[aria-live] { white-space:normal; font-size:14px; color:var(--dim); }
+.il-content-care button:disabled { opacity:.5; cursor:default; }
+.il-content-care button { display:inline-flex; align-items:center; gap:6px; }
+.il-content-custom { width:100%; border-bottom:1px solid var(--edge); }
+.il-content-custom summary { cursor:pointer; padding:16px 0; }
+.il-content-custom form { display:grid; gap:13px; padding-bottom:18px; }
+.il-content-custom label { display:grid; gap:6px; min-width:0; }
+.il-content-custom input { font-size:14px; padding:10px; background:var(--wash); color:inherit; min-width:0; }
+.il-content-custom .il-pref-action { margin:0; justify-self:start; }
+.il-content-custom .il-pref-row:last-child { border:0; }

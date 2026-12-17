@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X, ArrowUpRight, Moon, Sun, EyeOff } from 'lucide-react';
 import DataPreferences from './DataPreferences';
+import ContentMaintenance from './ContentMaintenance';
 import CachePreferences from './CachePreferences';
 import ModuleManager from './ModuleManager';
 import BlockRules from './BlockRules';
@@ -24,7 +25,7 @@ export default function SettingsModal({ open, ...props }) {
 function Preferences({ settings, stats, onUpdate, onBackupImported, onLaunch, onOpenSourceManager, onClose, onClearStats, warning }) {
   const { sourceManagers, get } = useModules();
   const pages = ['通用', ...(get('video') ? ['播放'] : []), '模块管理',
-    ...(sourceManagers.length ? ['来源'] : []), '拦截', '缓存', '数据'];
+    ...(sourceManagers.length ? ['内容'] : []), '拦截', '缓存', '数据'];
   const [active, choose] = useState('通用');
   const page = pages.includes(active) ? active : '通用';
   const toggle = (key, label, fallback = true, hint = null) => {
@@ -81,12 +82,15 @@ function Preferences({ settings, stats, onUpdate, onBackupImported, onLaunch, on
         {toggle('useStreamProxy','本地流媒体防盗链代理')}
       </>}
       {page === '模块管理' && <ModuleManager onLaunch={onLaunch} showWelcome={settings.showWelcomeOnStartup !== false}/>}
-      {page === '来源' && <>
-        <h3>来源与规则</h3>
-        {sourceManagers.map(mod => <button className="il-pref-row" key={mod.id}
-          onClick={() => onOpenSourceManager(mod.id)}>
-          <span>{mod.sourceLabel}</span><ArrowUpRight size={18}/>
-        </button>)}
+      {page === '内容' && <>
+        {sourceManagers.some(m=>['video','comic','novel'].includes(m.id)) && <ContentMaintenance/>}
+        <details className="il-content-custom">
+          <summary>本地规则</summary>
+          {sourceManagers.map(mod => <button className="il-pref-row" key={mod.id}
+            onClick={() => onOpenSourceManager(mod.id)}>
+            <span>{mod.name}</span><ArrowUpRight size={18}/>
+          </button>)}
+        </details>
       </>}
       {page === '拦截' && <>
         <h3>广告与弹窗</h3>

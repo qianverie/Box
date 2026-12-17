@@ -1,5 +1,6 @@
 const zlib = require('zlib');
 const { createHash } = require('node:crypto');
+const { checkRequest, managedLoad, publicLink } = require('./subscriptionTransport.cjs');
 const { JSDOM } = require('jsdom');
 const { searchError, fetchSearch, runSourceSearch, failure } = require('./searchFailure.cjs');
 let iconv = null;
@@ -67,6 +68,7 @@ const DEFAULT_NOVEL_SOURCES = [
 
 async function fetchHtml(url, { charset = 'utf-8', headers = {}, timeoutMs = 10000, searchSignal } = {}) {
   const requestHeaders = { 'User-Agent': DEFAULT_UA, 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8', ...headers };
+  if (!searchSignal && checkRequest.getStore()) searchSignal = AbortSignal.timeout(timeoutMs);
   if (searchSignal) return (await fetchSearch(url, {signal:searchSignal, charset, headers:requestHeaders})).text;
   let lastErr = null;
   for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -202,7 +204,8 @@ function evalLegadoList(doc, ruleStr) {
   return Array.from(doc.querySelectorAll(css));
 }
 
-async function searchSingleNovelSource(source, keyword, streamProxy, signal) {
+const searchSingleNovelSource = managedLoad(readSearchResults);
+async function readSearchResults(source, keyword, streamProxy, signal) {
   const kw = String(keyword || '').trim();
   return runSourceSearch(source, signal, 10000, async searchSignal => {
     if (!kw) return {items:[]};
@@ -335,7 +338,8 @@ async function searchSingleNovelSource(source, keyword, streamProxy, signal) {
         const title = evalLegadoRule(row, leg.ruleSearch?.name, fullSearchUrl);
         const bookUrl = evalLegadoRule(row, leg.ruleSearch?.bookUrl, fullSearchUrl);
         const author = evalLegadoRule(row, leg.ruleSearch?.author, fullSearchUrl);
-        const cover = evalLegadoRule(row, leg.ruleSearch?.coverUrl, fullSearchUrl);
+        const rawCover = evalLegadoRule(row, leg.ruleSearch?.coverUrl, fullSearchUrl);
+        const cover = source._subscribed && !publicLink(rawCover) ? '' : rawCover;
         const intro = evalLegadoRule(row, leg.ruleSearch?.intro, fullSearchUrl);
         if (!title || !bookUrl || !isSafeNovel(source.category, title, intro)) continue;
         items.push({
@@ -343,7 +347,7 @@ async function searchSingleNovelSource(source, keyword, streamProxy, signal) {
           author,
           cover: cover && streamProxy ? streamProxy.buildImageProxyUrl(cover, source.baseURL) : cover,
           detailUrl: bookUrl,
-          remarks: author || source.name,
+          remarks: author,
           sourceId: source.id,
           sourceName: source.name,
           category: source.category || 'novel',
@@ -793,8 +797,8 @@ module.exports = {
   DEFAULT_NOVEL_SOURCES,
   searchNovelsAll,
   fetchNovelDiscover,
-  fetchNovelDetails,
-  fetchNovelChapterContent,
+  fetchNovelDetails: managedLoad(fetchNovelDetails),
+  fetchNovelChapterContent: managedLoad(fetchNovelChapterContent),
   parseLegadoBookSources,
   mergeLegadoBookSources,
   buildZipBuffer,

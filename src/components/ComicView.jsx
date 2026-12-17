@@ -6,11 +6,11 @@ import React, { useEffect, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import AnimeCard from './AnimeCard.jsx';
 import { ReadingSearchResults } from './SearchResults.jsx';
+import { readingCredit, preferredReadingWork } from '../core/readingWorks.mjs';
 
 export default function ComicView({
   subPage, // 'discover' | 'search' | 'library' | 'sources'
   searchQuery,
-  searchLoading,
   searchResults,
   favorites,
   history,
@@ -27,7 +27,7 @@ export default function ComicView({
   const [ruleDraft, setRuleDraft] = useState({ name: '', baseURL: '', searchURL: '', searchList: '', chapterSelector: '', imageSelector: '' });
 
   useEffect(() => {
-    window.animeBox?.comic.sourcesList().then((s) => setSources(s || []));
+    window.animeBox?.comic.sourcesList().then((s) => setSources(s || [])).catch(() => setSources([]));
   }, []);
 
   const comicFavs = favorites.filter((f) => f.mediaType === 'comic');
@@ -39,8 +39,9 @@ export default function ComicView({
   }
 
   if (subPage === 'search') {
-    return <ReadingSearchResults kind="漫画" query={searchQuery} loading={searchLoading}
-      results={searchResults} sources={sources} open={onOpenComic}/>;
+    return <ReadingSearchResults query={searchQuery}
+      results={searchResults} sources={sources}
+      open={item => onOpenComic(preferredReadingWork(item, comicHist, comicFavs))}/>;
   }
 
   if (subPage === 'library') {
@@ -76,9 +77,8 @@ export default function ComicView({
                 key={item.key}
                 viewKey={item.key}
                 title={item.title}
-                subtitle={`${item.sourceName} · ${item.episodeName || ''}`}
+                subtitle={readingCredit(item) || (libTab === 'fav' ? item.latestEpisode : '')}
                 cover={item.cover}
-                badge={item.sourceName}
                 progressText={
                   libTab === 'history'
                     ? `${item.episodeName || ''} · 第 ${(item.pageIndex || 0) + 1} 页`
@@ -90,12 +90,16 @@ export default function ComicView({
                     : undefined
                 }
                 onClick={() =>
-                  onOpenComic(item, libTab === 'history' ? { chapterIndex: item.chapterIndex, pageIndex: item.pageIndex } : null)
+                  onOpenComic(item, libTab === 'history' ? {
+                    chapterIndex:item.chapterIndex, episodeName:item.episodeName,
+                    pageIndex:item.pageIndex, readingVersion:item.readingVersion,
+                  } : null)
                 }
                 actionSlot={
                   <div className="flex gap-1 items-center">
-                    <button className="bg-black/80 text-white rounded-lg px-2 py-1 text-xs hover:bg-emerald-700 cursor-pointer" onClick={() => onMigrate(item)}>换源</button>
+                    <button className="bg-black/80 text-white rounded-lg px-2 py-1 text-xs hover:bg-emerald-700 cursor-pointer" onClick={() => onMigrate(item)}>切换版本</button>
                     <button
+                      aria-label={(libTab === 'history' ? '删除阅读记录 ' : '取消收藏 ') + item.title}
                       onClick={() => (libTab === 'history' ? onRemoveHistory(item.key) : onRemoveFavorite(item.key))}
                       className="p-1.5 rounded-lg bg-black/70 hover:bg-rose-500/85 text-zinc-200 cursor-pointer"
                     >

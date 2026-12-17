@@ -117,11 +117,11 @@ export default function DiscoverView({
       if (chosen) {
         setPreviewStream(chosen);
       } else {
-        setPreviewError('该片源暂无法在首页直接试播，请点「立即播放」进影院自动优选');
+        setPreviewError('暂时无法预览');
       }
-    } catch (err) {
+    } catch {
       if (previewReqRef.current === reqId) {
-        setPreviewError(err?.message || '预览加载失败，请点「立即播放」观看');
+        setPreviewError('暂时无法预览');
       }
     } finally {
       if (previewReqRef.current === reqId) {
@@ -182,7 +182,7 @@ export default function DiscoverView({
         hls.on(Hls.Events.ERROR, (_, data) => {
           if (data.fatal) {
             stopHeroPreview();
-            setPreviewError('预览流加载中断，请点击「立即播放」进影院自动换线');
+            setPreviewError('预览已中断');
           }
         });
       } else {
@@ -251,9 +251,8 @@ export default function DiscoverView({
               key={`${item.sourceId}-${item.detailUrl}-${idx}`}
               viewKey={JSON.stringify([item.sourceId,item.detailUrl])}
               title={item.title}
-              subtitle={item.remarks || item.sourceName}
+              subtitle={item.remarks}
               cover={item.cover}
-              badge={item.sourceName}
               onClick={() => onOpenDirectItem(item)}
             />
           ))}
@@ -292,7 +291,7 @@ export default function DiscoverView({
             <div className="il-film-titles">
               <div className="il-byline">
                 <b>{previewStream?.ok ? '正在试播' : activeHero.tag}</b>
-                <span>{[...new Set([activeHero.remarks, activeHero.sourceName].filter(Boolean))].join(' · ')}</span>
+                {activeHero.remarks && <span>{activeHero.remarks}</span>}
               </div>
               <h1 className="text-2xl sm:text-4xl font-black tracking-tight text-white line-clamp-2 drop-shadow-md">
                 {activeHero.title}
@@ -432,9 +431,8 @@ export default function DiscoverView({
                   viewKey={JSON.stringify(['wide',item.sourceId,item.detailUrl])}
                   variant="wide"
                   title={item.title}
-                  subtitle={item.remarks || item.sourceName}
+                  subtitle={item.remarks}
                   cover={item.cover}
-                  badge={item.sourceName}
                   onClick={() => onOpenDirectItem(item)}
                 />
               ))}

@@ -1,16 +1,21 @@
 import React from 'react';
 import ComicView from '../../components/ComicView.jsx';
 import ComicReader from '../../components/ComicReader.jsx';
+import { useReadingCandidates } from '../../core/useReadingCandidates.js';
 
 export default function ComicEntry({
   navigation: { subPage, detail, closeDetail, runSearchForDomain, renderDownloadsCenter, openDetail },
   library: { onMigrate, settings, favorites, history, setFavorites, setHistory, handleToggleFavorite, handleSaveHistory, handleUpdateSettings },
   search: { submittedQuery, searchScope, searchLoading, searchResults, setSearchScope },
 }) {
+  const {work, more} = useReadingCandidates(detail?.item, subPage === 'search' ? searchResults : null,
+    subPage === 'search' && searchLoading);
   return (
     detail?.item ? (
       <ComicReader
-        comicItem={detail?.item}
+        key={JSON.stringify([detail.item.sourceId, detail.item.detailUrl])}
+        comicItem={work}
+        moreCandidates={more}
         initialContext={detail?.context}
         favorites={favorites}
         settings={settings}

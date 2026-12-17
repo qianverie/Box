@@ -26,20 +26,10 @@ const DIRECT_PRIORITY_BONUS = {
   aosikazy: 80,
 };
 
-function normalizeTitleForMatch(title) {
-  return String(title || '')
-    .toLowerCase()
-    .replace(/[Ⅰ]/g, '1')
-    .replace(/[Ⅱ]/g, '2')
-    .replace(/[Ⅲ]/g, '3')
-    .replace(/[\s~～:：\-—·•「」『』【】()（）!！?？、，,。.・/\\'"`]+/g, '');
-}
-
-async function verifyDirectMediaUrl(url, referer = '') {
+async function verifyDirectMediaUrl(url, referer = '', signal) {
   if (!url || !/^https?:\/\//i.test(url)) return { ok: false, latencyMs: 9999 };
   const start = Date.now();
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3500);
+  const timeout = AbortSignal.timeout(2200);
   try {
     const headers = { 'User-Agent': DEFAULT_UA };
     if (referer) headers.Referer = referer;
@@ -50,10 +40,13 @@ async function verifyDirectMediaUrl(url, referer = '') {
       method: 'GET',
       headers,
       redirect: 'follow',
-      signal: controller.signal,
+      signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
     });
     const latencyMs = Date.now() - start;
-    if (!resp.ok) return { ok: false, latencyMs };
+    if (!resp.ok) {
+      resp.body?.cancel().catch(() => {});
+      return { ok: false, latencyMs };
+    }
 
     const ct = (resp.headers.get('content-type') || '').toLowerCase();
     if (isM3u8 || ct.includes('mpegurl') || ct.includes('m3u8')) {
@@ -63,14 +56,13 @@ async function verifyDirectMediaUrl(url, referer = '') {
       return { ok: true, latencyMs, has1080, format: 'hls' };
     }
 
-    if (ct.startsWith('video/') || ct.includes('octet-stream') || resp.status === 206) {
+    resp.body?.cancel().catch(() => {});
+    if (ct.startsWith('video/') || ct.includes('octet-stream') || (!ct && resp.status === 206)) {
       return { ok: true, latencyMs, has1080: false, format: 'mp4' };
     }
     return { ok: false, latencyMs };
   } catch {
     return { ok: false, latencyMs: 9999 };
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -81,128 +73,99 @@ async function pickBestPlayableSource({
   episodeIndex = 0,
   episodeName,
   includeMovies = true,
+  excludeSourceIds = [],
+  discover = false,
 }) {
-  const { findEpisode } = await import('./videoEpisodes.mjs');
-  const sourcesById = new Map(sources.filter(s => s.enabled !== false && s.category !== 'nsfw' &&
-    (includeMovies || s.category !== 'movie')).map((s) => [s.id, s]));
-  const targetTitle = animeItem.title || '';
-  const targetNorm = normalizeTitleForMatch(targetTitle);
+  const [{ findEpisode }, { buildAnimeGroupInfo }] = await Promise.all([
+    import('./videoEpisodes.mjs'), import('./videoGrouping.mjs'),
+  ]);
+  const excluded = new Set(excludeSourceIds);
+  const enabled = sources.filter(s => s.enabled !== false && s.category !== 'nsfw' &&
+    (includeMovies || s.category !== 'movie') && !excluded.has(s.id));
+  const sourcesById = new Map(enabled.map(s => [s.id, s]));
+  const target = buildAnimeGroupInfo(animeItem.title);
+  const matches = item => item?.detailUrl && target.base && buildAnimeGroupInfo(item.title).key === target.key;
+  const candidates = [];
+  const seen = new Set();
+  for (const item of [animeItem, ...matchedSources]) {
+    if (!matches(item) || !sourcesById.has(item.sourceId) || seen.has(item.sourceId)) continue;
+    seen.add(item.sourceId);
+    candidates.push(item);
+  }
 
-  let candidates = matchedSources.filter(c => sourcesById.has(c.sourceId) && normalizeTitleForMatch(c.title) === targetNorm);
-
-  // Search enabled sources if caller didn't already supply a full candidate list
-  if (candidates.length <= 1) {
-    const eligible = sources.filter((s) => {
-      if (s.enabled === false) return false;
-      const cat = s.category || 'anime';
-      if (cat === 'nsfw') return false;
-      if (cat === 'movie' && !includeMovies) return false;
-      return true;
-    });
-
-    const searchRes = await Promise.all(eligible.map((s) => searchSource(s, targetTitle)));
-    const seenIds = new Set(candidates.map((c) => c.sourceId));
-
-    for (const grp of searchRes) {
-      for (const item of grp.items || []) {
-        if (seenIds.has(item.sourceId)) continue;
-        const itemNorm = normalizeTitleForMatch(item.title);
-        if (itemNorm === targetNorm) {
-          seenIds.add(item.sourceId);
-          candidates.push(item);
-        }
-      }
+  const controller = new AbortController();
+  const { signal } = controller;
+  const priority = id => DIRECT_PRIORITY_BONUS[id] || 10;
+  // A successful search already supplied all known choices. Only an exhausted
+  // playback attempt may ask for a few fresh matches in the same category.
+  const tasks = candidates.slice().sort((a, b) => priority(b.sourceId) - priority(a.sourceId))
+    .slice(0, 4).map(item => Promise.resolve(item));
+  if (discover && !tasks.length && target.base) {
+    const category = sources.find(s => s.id === animeItem.sourceId)?.category || animeItem.category || 'anime';
+    const extra = enabled.filter(s => (s.category || 'anime') === category)
+      .sort((a, b) => priority(b.id) - priority(a.id)).slice(0, 3);
+    for (const src of extra) {
+      tasks.push(searchSource(src, animeItem.title, 2200, signal).then(result => {
+        const item = result.items?.find(row => row.sourceId === src.id && matches(row));
+        if (!signal.aborted && item) candidates.push(item);
+        return item;
+      }));
     }
   }
 
-  // Ensure initial clicked item is present
-  if (sourcesById.has(animeItem.sourceId) && !candidates.some((c) => c.sourceId === animeItem.sourceId && c.detailUrl === animeItem.detailUrl)) {
-    candidates.unshift(animeItem);
-  }
-
-  // Prioritize known direct-stream sources first for fast verification
-  candidates.sort((a, b) => {
-    const ba = DIRECT_PRIORITY_BONUS[a.sourceId] || 10;
-    const bb = DIRECT_PRIORITY_BONUS[b.sourceId] || 10;
-    return bb - ba;
-  });
-
-  // Probe top 6 high-priority candidates concurrently for details & playable direct streams
-  const probePool = candidates.slice(0, 6);
-  const evaluations = await Promise.all(
-    probePool.map(async (cand) => {
-      const srcObj = sourcesById.get(cand.sourceId);
-      if (!srcObj) return null;
-      try {
-        const detail = await fetchSourceDetails(srcObj, cand);
-        if (detail.blocked || !detail.roads?.length) return null;
-
-        // Probe the episode we will actually play. A preview or a different
-        // sort order can put that episode at a different index on every road.
-        let fallback = null;
-        for (let rIdx = 0; rIdx < detail.roads.length; rIdx += 1) {
-          const road = detail.roads[rIdx];
-          if (!road.episodes?.length) continue;
-          const targetEpIdx = episodeName == null ? episodeIndex : findEpisode(road.episodes, episodeName);
-          const ep = road.episodes[targetEpIdx];
-          if (!ep) continue;
-
-          if (!ep.directVideoUrl && !fallback) fallback = { roadIndex: rIdx, episodeIndex: targetEpIdx };
-          if (ep.directVideoUrl) {
-            const check = await verifyDirectMediaUrl(ep.directVideoUrl, srcObj.referer || srcObj.baseURL);
-            if (check.ok) {
-              const score =
-                (DIRECT_PRIORITY_BONUS[cand.sourceId] || 50) +
-                (check.has1080 ? 30 : 0) +
-                Math.max(0, 50 - Math.round(check.latencyMs / 80)) +
-                20;
-              return {
-                cand,
-                detail,
-                roadIndex: rIdx,
-                episodeIndex: targetEpIdx,
-                verifiedDirect: true,
-                latencyMs: check.latencyMs,
-                score,
-              };
-            }
-          }
+  // Resolve as soon as one matching episode can play. Failed or slow peers
+  // must not delay it. Inspect at most two direct URLs per provider.
+  const failed = new Set();
+  let initialDetail;
+  const probe = async task => {
+    const item = await task;
+    if (!item || signal.aborted) throw new Error('No match');
+    const src = sourcesById.get(item.sourceId);
+    let detail;
+    try {
+      detail = await fetchSourceDetails(src, item, 3500);
+    } catch (error) {
+      failed.add(src.id);
+      throw error;
+    }
+    if (signal.aborted) throw new Error('Cancelled');
+    if (item.sourceId === animeItem.sourceId) initialDetail = detail;
+    const direct = [];
+    let embedded;
+    if (!detail.blocked) {
+      for (const [roadIndex, road] of (detail.roads || []).entries()) {
+        const index = episodeName == null ? episodeIndex : findEpisode(road.episodes, episodeName);
+        const episode = road.episodes?.[index];
+        if (!episode) continue;
+        const match = { sourceItem: item, detail, roadIndex, episodeIndex: index };
+        if (episode.directVideoUrl && direct.length < 2) {
+          direct.push(verifyDirectMediaUrl(episode.directVideoUrl, src.referer || src.baseURL, signal)
+            .then(check => {
+              if (!check.ok) throw new Error('Unavailable');
+              return { ...match, verifiedDirect: true, latencyMs: check.latencyMs };
+            }));
+        } else if (!episode.directVideoUrl && !embedded) {
+          embedded = { ...match, verifiedDirect: false };
         }
-
-        // If no verified directUrl, still keep as sniffer fallback candidate
-        if (fallback) {
-          return {
-            cand,
-            detail,
-            ...fallback,
-            verifiedDirect: false,
-            latencyMs: 3000,
-            score: 10 + (cand.sourceId === 'huazidm' ? 5 : 0),
-          };
-        }
-        return null;
-      } catch {
-        return null;
       }
-    })
-  );
-
-  const valid = evaluations.filter(Boolean).sort((a, b) => b.score - a.score);
-  const best = valid[0] || null;
-
-  return {
-    best: best
-      ? {
-          sourceItem: best.cand,
-          detail: best.detail,
-          roadIndex: best.roadIndex,
-          episodeIndex: best.episodeIndex,
-          verifiedDirect: best.verifiedDirect,
-          latencyMs: best.latencyMs,
-        }
-      : null,
-    allSources: candidates,
+    }
+    if (!direct.length && !embedded) failed.add(src.id);
+    if (embedded) {
+      // Give direct playback a brief head start over extracting an embedded player.
+      if (tasks.length > 1 || direct.length) direct.push(new Promise(resolve => setTimeout(resolve, 180, embedded)));
+      else return embedded;
+    }
+    return Promise.any(direct);
   };
+  try {
+    const best = await Promise.any(tasks.map(probe)).catch(() => null);
+    return {
+      best, allSources: candidates.slice(), failedSourceIds: [...failed],
+      initialDetail: best ? undefined : initialDetail,
+    };
+  } finally {
+    controller.abort();
+  }
 }
 
 module.exports = { pickBestPlayableSource, verifyDirectMediaUrl };

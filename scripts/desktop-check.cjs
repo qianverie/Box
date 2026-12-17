@@ -73,8 +73,21 @@ if (!process.versions.electron) {
   // Use real coordinator, IPC, preload and UI with deterministic offline providers.
   const {SearchCoordinator} = require(path.join(root,'electron/services/searchCoordinator.cjs'));
   const plans = {};
+  let activeSearches;
+  // Keep desktop runs offline. Exercise the real persistence, bridge and UI.
+  const {SourceMaintenance} = require(path.join(root,'electron/services/sourceMaintenance.cjs'));
+  SourceMaintenance.prototype.start = function () {
+    this.subscriptions = {
+      ...this.subscriptions,
+      fetchKazumiIndex:async()=>[{name:'extra',version:'1.0'}],
+      fetchKazumiRule:async()=>({name:'extra',version:'1.0',id:'sample-alt',category:'anime',
+        baseURL:'https://catalogue.invalid/',title:'测试站名',enabled:true,priority:75}),
+    };
+    this.probe = async()=>true;
+  };
   const register = SearchCoordinator.prototype.register;
   SearchCoordinator.prototype.register = function (id) {
+    activeSearches = this.active;
     register.call(this,id,request => plans[id]?.(request) || []);
   };
   ipcMain.handle=(name,fn)=>bind(name,(e,p)=>Object.hasOwn(fixed,name)?fixed[name]:fn(e,p));
@@ -212,6 +225,21 @@ if (!process.versions.electron) {
     await capture('preferences-light');
     await click('[aria-label="跳过片头减少一秒"]');
     await check(seconds+'.valueAsNumber==='+String(initial));
+    await clickLabel('内容');
+    await check(q('.il-content-totals strong'));
+    const initialCount = Number(await js(q('.il-content-totals strong')+'.innerText'));
+    await click('[aria-label="定期检查与修复"]');
+    await check(q('[aria-label="定期检查与修复"][aria-checked=false]'));
+    await clickLabel('立即检查');
+    await check(q('.il-content-totals strong')+'.innerText==='+JSON.stringify(String(initialCount+1)));
+    assert.equal(await js('document.querySelector(".il-content-care").innerText.includes("测试站名")'),false);
+    await capture('content-maintenance');
+    await clickLabel('撤销上次变更');
+    await clickLabel('确认');
+    await check(q('.il-content-totals strong')+'.innerText==='+JSON.stringify(String(initialCount)));
+    await click('[aria-label="定期检查与修复"]');
+    await check(q('[aria-label="定期检查与修复"][aria-checked=true]'));
+    log('sourceMaintenance',{update:true,undo:true,discreet:true});
     await cacheCheck();
     await clickLabel('通用');
     await clickLabel('深色');
@@ -361,35 +389,35 @@ if (!process.versions.electron) {
     for (const id of ['video','comic','novel']) {
       let release, fastCalls=0, slowCalls=0;
       const slow = new Promise(resolve=>{release=resolve});
-      const first = {...(id==='video'?film:books[0]),sourceId:'fast',title:'快速来源'+id};
+      const first = {...(id==='video'?film:books[0]),sourceId:'fast',sourceName:'甲站保密',title:'目标作品'+id};
       plans[id]=()=>[
-        {sourceId:'slow',sourceName:'等待中',run:async()=>{
-          if (++slowCalls===1) {await slow;return {items:[],issue:'forbidden',error:'403'};}
-          return {items:[{...first,title:'恢复来源'+id,sourceId:'slow',detailUrl:first.detailUrl+'more'}]};
+        {sourceId:'slow',sourceName:'乙站保密',run:async()=>{
+          slowCalls++; await slow; return {items:[],issue:'forbidden',error:'403'};
         }},
-        {sourceId:'fast',sourceName:'本地',run:async()=>{fastCalls++;return {items:[first]};}},
+        {sourceId:'fast',sourceName:'甲站保密',run:async()=>{fastCalls++;return {items:[first]};}},
       ];
       main.webContents.send('windows:event',{type:'navigate',data:{id,query}});
-      await check(q('[data-search-progress]')+' && document.body.innerText.includes("快速来源'+id+'")');
+      await check('document.body.innerText.includes("目标作品'+id+'")');
+      assert.equal(activeSearches.size,1);
       release();
-      await check(q('.il-retry details:not([open])'));
-      await click('.il-retry summary');
-      await check('document.body.innerText.includes("拒绝访问")');
-      assert.equal(await js('document.body.innerText.includes("原站验证")'),false);
+      await wait(()=>activeSearches.size===0,'search did not settle');
+      await delay(60);
+      assert.equal(await js('document.querySelectorAll("[data-view-item]").length'),1);
+      assert.equal(await js('!!document.querySelector(".il-retry,.il-source-filter,[data-retry-source]")'),false);
+      assert.doesNotMatch(await js('document.body.innerText'),/站保密|拒绝访问|原站验证|去重聚合|个片源/);
       if (id==='video') await capture('search-partial');
-      await click('[data-retry-source="slow"]');
-      await check('document.body.innerText.includes("恢复来源'+id+'") && document.body.innerText.includes("快速来源'+id+'")');
-      assert.deepEqual([fastCalls,slowCalls],[1,2]);
+      assert.deepEqual([fastCalls,slowCalls],[1,1]);
       await click('.il-top nav button');
       await check(q(target[id]));
     }
     log('searchProgress',{domains:3,retry:true,partial:true});
     plans.novel=()=>[{sourceId:'sample',sourceName:'本地',run:async()=>({items:[],error:'timeout',issue:'timeout'})}];
     main.webContents.send('windows:event',{type:'navigate',data:{id:'novel',query}});
-    await check(q('.il-retry summary'));
+    await check(q('.il-retry button'));
+    assert.match(await js('document.querySelector(".il-retry").innerText'),/暂时无法搜索/);
     assert.equal(await js('document.body.innerText.includes("没有找到匹配")'),false);
     plans.novel=()=>[{sourceId:'sample',sourceName:'本地',run:async()=>({items:books.concat(books.map((b,i)=>({...b,title:'第二组'+i,detailUrl:b.detailUrl+'more'})))})}];
-    await click('[data-retry-source="sample"]');
+    await click('.il-retry button');
     await check('document.querySelectorAll("[data-view-item]").length===36');
     const position=await js(`(()=>{
       const node=document.querySelectorAll('[data-view-item]')[23];

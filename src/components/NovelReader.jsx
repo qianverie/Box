@@ -1,6 +1,6 @@
 import { fonts, readingLayout } from '../modules/novel/readingLayout.mjs';
 import { useHandoff } from '../core/useWorkspace';
-import { locateChapter } from '../core/locateChapter.mjs';
+import { loadReadingDirectory, locateReadingChapter, readingMetadata, readingVersion } from '../core/readingWorks.mjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
@@ -24,6 +24,7 @@ const READER_THEMES = [
 
 export default function NovelReader({
   novelItem,
+  moreCandidates,
   initialContext,
   favorites,
   settings,
@@ -66,7 +67,8 @@ export default function NovelReader({
       scrollRatio = Math.max(0, Math.min(1, distance / (article.offsetHeight - main.clientHeight)));
     }
     return {
-      context:currentChapter ? { chapterIndex, episodeName:currentChapter.name, scrollRatio } : initialContext,
+      context:currentChapter ? { chapterIndex, episodeName:currentChapter.name, scrollRatio,
+        readingVersion:readingVersion(novelItem, detail) } : initialContext,
       detail, text:loaded?.chapterIndex === chapterIndex ? chapterText : '', theme, fontSize, lineHeight,
       cacheState, layout,
     };
@@ -143,23 +145,28 @@ export default function NovelReader({
     setDetail(null);
 
     setLoaded(null);
+    setAvailable(new Set());
     setTextError('');
     setChapterText('');
     setCacheState('');
     firstLoad.current = true;
     const generation = cacheGeneration.current;
     (!attempt && transferred?.detail ? Promise.resolve(transferred.detail)
-      : window.animeBox.novel.details(novelItem.sourceId, novelItem, !!attempt))
+      : loadReadingDirectory(window.animeBox.novel, novelItem, !!attempt, () => cancelled, moreCandidates))
       .then((res) => {
         if (cancelled) return;
-        if (!res?.chapters?.length) throw Error('书源没有返回有效目录');
+        if (!res?.chapters?.length) throw Error('目录暂不可用');
         setDetail(generation === cacheGeneration.current ? res : {...res,cacheState:''});
-        const index = locateChapter(res.chapters, attempt?.context || initialContext);
+        const index = locateReadingChapter(novelItem, res, attempt?.context || initialContext);
         setChapterIndex(index);
-        if (index < 0) setDetailError('目录已变化，请在目录中重新选择章节或换源');
+        if (index < 0) {
+          firstLoad.current = false;
+          setDetailError('未能确认上次进度，请在目录中选择章节');
+          setTocOpen(true);
+        }
       })
-      .catch((err) => {
-        if (!cancelled) setDetailError(err.message || '书籍目录加载失败');
+      .catch(() => {
+        if (!cancelled) setDetailError('目录暂不可用，请重试');
       })
       .finally(() => {
         if (!cancelled) setLoadingDetail(false);
@@ -172,14 +179,17 @@ export default function NovelReader({
 
   const chapters = detail?.chapters || [];
   const currentChapter = chapters[chapterIndex] || null;
+  const contentSource = detail?.resolvedSourceId || novelItem.sourceId;
+  const contentUrl = detail?.resolvedDetailUrl || novelItem.detailUrl;
+  const metadata = useMemo(() => readingMetadata(novelItem, detail), [novelItem, detail]);
   useEffect(() => {
     if (!tocOpen || !detail) return;
     let active = true;
-    window.animeBox.novel.cachedChapters(novelItem.sourceId, novelItem.detailUrl, detail.chapters)
+    window.animeBox.novel.cachedChapters(contentSource, contentUrl, detail.chapters)
       .then(indexes => { if (active) setAvailable(new Set(indexes)); })
       .catch(() => { if (active) setCacheNote('本机缓存暂不可用'); });
     return () => { active = false; };
-  }, [tocOpen, detail, cacheTick, novelKey]);
+  }, [tocOpen, detail, cacheTick, contentSource, contentUrl]);
 
   const refreshBook = () => {
     stopTts();
@@ -194,7 +204,7 @@ export default function NovelReader({
     prefetchRef.current.clear();
     setConfirmClear(false);
     try {
-      await window.animeBox.novel.clearCache(novelItem.sourceId, novelItem.detailUrl);
+      await window.animeBox.novel.clearCache(contentSource, contentUrl);
       setAvailable(new Set());
       setCacheState('');
       setDetail(prev => prev ? {...prev,cacheState:''} : prev);
@@ -221,17 +231,17 @@ export default function NovelReader({
       setLoadingText(true);
       setTextError('');
       const generation = cacheGeneration.current;
-      const key = `${novelItem.sourceId}::${currentChapter.url}::${currentChapter.name}`;
+      const key = `${contentSource}::${contentUrl}::${currentChapter.url}::${currentChapter.name}`;
       try {
         let res = !attempt && firstLoad.current && transferred?.text && chapterIndex === transferred.context?.chapterIndex
           ? {ok:true, text:transferred.text, cacheState:transferred.cacheState} : prefetchRef.current.get(key);
         if (!res) {
-          res = await window.animeBox.novel.chapterContent(novelItem.sourceId, currentChapter, novelItem.detailUrl);
+          res = await window.animeBox.novel.chapterContent(contentSource, currentChapter, contentUrl);
         }
         if (cancelled) return;
         if (!res?.ok || !res.text) {
           setChapterText('');
-          setTextError('章节正文抓取为空，请切换其他书源重试');
+          setTextError('本章暂不可用，请重试或选择其他章节');
         } else {
           setChapterText(res.text);
           setCacheState(generation === cacheGeneration.current ? res.cacheState : '');
@@ -240,7 +250,8 @@ export default function NovelReader({
             key: novelKey,
             mediaType: 'novel',
             title: detail?.title || novelItem.title,
-            cover: detail?.cover || novelItem.cover,
+            cover: novelItem.cover || detail?.cover,
+            ...metadata,
             sourceId: novelItem.sourceId,
             sourceName: novelItem.sourceName,
             category: novelItem.category || 'novel',
@@ -256,10 +267,10 @@ export default function NovelReader({
           // Prefetch next chapter
           const nextCh = chapters[chapterIndex + 1];
           if (nextCh && prefetchEnabled.current && generation === cacheGeneration.current) {
-            const nextKey = `${novelItem.sourceId}::${nextCh.url}::${nextCh.name}`;
+            const nextKey = `${contentSource}::${contentUrl}::${nextCh.url}::${nextCh.name}`;
             if (!prefetchRef.current.has(nextKey)) {
               window.animeBox.novel
-                .chapterContent(novelItem.sourceId, nextCh, novelItem.detailUrl)
+                .chapterContent(contentSource, nextCh, contentUrl)
                 .then(nres => {
                   if (cancelled || generation !== cacheGeneration.current || !nres?.ok || !nres.text) return;
                   const cache = prefetchRef.current;
@@ -285,7 +296,7 @@ export default function NovelReader({
     return () => {
       cancelled = true;
     };
-  }, [novelKey, currentChapter?.url, currentChapter?.name, chapterIndex]);
+  }, [novelKey, contentSource, contentUrl, currentChapter?.url, currentChapter?.name, chapterIndex]);
 
   useEffect(() => {
     if (!loaded || loaded.key !== novelKey || loaded.chapterIndex !== chapterIndex) return;
@@ -426,7 +437,7 @@ export default function NovelReader({
       novelTitle: detail?.title || novelItem.title,
       author: detail?.author || novelItem.author || '未知',
       chapters,
-      sourceId: novelItem.sourceId,
+      sourceId: contentSource,
       format,
     });
     setExportMsg(`已加入 ${format.toUpperCase()} 打包任务`);
@@ -451,8 +462,8 @@ export default function NovelReader({
           <div className="min-w-0">
             <h1 className="text-sm font-bold text-white truncate">{detail?.title || novelItem.title}</h1>
             <p className="text-[11px] text-zinc-400 truncate">
-              {novelItem.sourceName} · {currentChapter?.name || (loadingDetail ? '加载目录...' : '目录')}
-              {detail?.cacheState === 'fallback' ? ' · 书源不可用，沿用本机目录'
+              {currentChapter?.name || (loadingDetail ? '加载目录...' : '目录')}
+              {detail?.cacheState === 'fallback' ? ' · 沿用本机目录'
                 : detail?.cacheState === 'incomplete' ? ' · 新目录缺章，沿用本机目录'
                 : cacheState === 'local' ? ' · 本机缓存' : ''}
               {(cacheState === 'unsaved' || detail?.cacheState === 'unsaved') && ' · 离线缓存未写入'}
@@ -503,7 +514,8 @@ export default function NovelReader({
                 key: novelKey,
                 mediaType: 'novel',
                 title: detail?.title || novelItem.title,
-                cover: detail?.cover || novelItem.cover,
+                cover: novelItem.cover || detail?.cover,
+                ...metadata,
                 sourceId: novelItem.sourceId,
                 sourceName: novelItem.sourceName,
                 category: novelItem.category || 'novel',
@@ -735,12 +747,12 @@ export default function NovelReader({
       {loadingDetail || loadingText ? (
         <div className="rounded-3xl border border-white/[0.06] bg-[#111218] py-28 flex flex-col items-center gap-3 text-zinc-400">
           <Loader2 className="w-7 h-7 animate-spin text-white" />
-          <span className="text-xs">正在净化排版并加载章节正文...</span>
+          <span role="status" className="text-xs">{loadingDetail ? '正在加载目录' : '正在加载正文'}</span>
         </div>
       ) : detailError || textError ? (
         <div className="rounded-3xl border border-white/[0.06] bg-[#111218] py-20 px-6 flex flex-col items-center gap-3 text-center">
           <AlertTriangle className="w-8 h-8 text-amber-400" />
-          <p className="text-sm text-zinc-200">{detailError || textError}</p>
+          <p role="alert" className="text-sm text-zinc-200">{detailError || textError}</p>
           <button onClick={refreshBook} className="text-sm text-emerald-400 hover:underline cursor-pointer">重新加载</button>
         </div>
       ) : (
@@ -810,7 +822,7 @@ export default function NovelReader({
         }}
       />
 
-      <ChapterTickRail
+      {currentChapter && <ChapterTickRail
         chapters={chapters}
         chapterIndex={chapterIndex}
         unitLabel="章"
@@ -820,7 +832,7 @@ export default function NovelReader({
           setChapterIndex(idx);
           topRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }}
-      />
+      />}
     </div>
   );
 }

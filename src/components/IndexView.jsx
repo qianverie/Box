@@ -251,9 +251,8 @@ export default function IndexView({ settings, onOpenDirectItem }) {
                 key={`${item.sourceId}-${item.detailUrl}-${idx}`}
                 viewKey={JSON.stringify([item.sourceId,item.detailUrl])}
                 title={item.title}
-                subtitle={item.remarks || item.sourceName}
+                subtitle={item.remarks}
                 cover={item.cover}
-                badge={item.sourceName}
                 onClick={() => onOpenDirectItem(item)}
               />
             ))}

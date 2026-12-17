@@ -1,5 +1,7 @@
 // Keep HTTP denials distinct from challenges the reader can actually solve.
 // Never forward response bodies, URLs with tokens or low-level errors to the UI.
+const { checkRequest } = require('./subscriptionTransport.cjs');
+
 const reasons = {
   verify: '需要访问原站完成验证',
   forbidden: '站点拒绝访问',
@@ -59,6 +61,14 @@ async function fetchSearch(url, { signal, headers, method = 'GET', charset } = {
   signal.throwIfAborted();
   const target = new URL(url);
   if (!/^https?:$/.test(target.protocol) || target.username || target.password) throw searchError('parse');
+  const checking = checkRequest.getStore();
+  if (checking) {
+    if (method !== 'GET') throw searchError('parse');
+    const text = await checking(target.href, headers, signal);
+    const issue = responseIssue(200, text);
+    if (issue) throw searchError(issue);
+    return {ok:true, status:200, text, url:target.href};
+  }
   const options = { method, headers, signal, redirect:'follow', cache:'no-store' };
   const session = require('electron').session?.fromPartition('persist:anime-browser');
   try {

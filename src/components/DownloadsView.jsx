@@ -70,11 +70,6 @@ export default function DownloadsView({
                     <span className="text-sm font-semibold text-white truncate">
                       {task.animeTitle} · {task.episodeName}
                     </span>
-                    {task.sourceName && (
-                      <span className="px-2 py-0.5 rounded bg-white/[0.06] border border-white/[0.08] text-[10px] text-zinc-300">
-                        {task.sourceName}
-                      </span>
-                    )}
                     {task.status === 'completed' ? (
                       <span className="inline-flex items-center gap-1 text-xs text-emerald-400">
                         <CheckCircle2 className="w-3.5 h-3.5" />
@@ -83,7 +78,7 @@ export default function DownloadsView({
                     ) : task.status === 'failed' ? (
                       <span className="inline-flex items-center gap-1 text-xs text-rose-400">
                         <AlertTriangle className="w-3.5 h-3.5" />
-                        {task.error || '下载失败'}
+                        下载失败，请重新添加任务
                       </span>
                     ) : task.status === 'cancelled' ? (
                       <span className="text-xs text-zinc-500">已取消</span>
@@ -118,7 +113,6 @@ export default function DownloadsView({
                       {active && task.speedBps > 0 && (
                         <span className="text-zinc-200">{formatBytes(task.speedBps)}/s</span>
                       )}
-                      {task.filePath && <span className="truncate max-w-md text-zinc-500">{task.filePath}</span>}
                     </div>
                   </div>
                 </div>

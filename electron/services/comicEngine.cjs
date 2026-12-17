@@ -1,19 +1,13 @@
 const vm = require('vm');
 const crypto = require('crypto');
+const { checkRequest, managedLoad, publicLink } = require('./subscriptionTransport.cjs');
 const { JSDOM } = require('jsdom');
 const { searchError, fetchSearch, parseSearchJson, runSourceSearch } = require('./searchFailure.cjs');
 const { memoryCache } = require('./memoryCache.cjs');
 
-function normalizeComicTitle(raw = '') {
-  const trad = '蓮國龍劍滅宮飯進級獨電鋸隸與樂隊記時畫話傳邊萬門風雲戀愛學園書聖將開關無為個們來裡說見動實體戰術師義頭顏氣長飛機車點變雙發過這還對題錯總結線網紅藍綠黃歲終';
-  const simp = '莲国龙剑灭宫饭进级独电锯隶与乐队记时画话传边万门风云恋爱学园书圣将开关无为个们来里说见动实体战术师义头颜气长飞机车点变双发过这还对题错总结线网红蓝绿黄岁终';
-  let s = String(raw || '').toLowerCase().replace(/[\s·・:：!！?？~～()（）【】\[\]—\-_「」『』,，.。]+/g, '');
-  let out = '';
-  for (const ch of s) {
-    const idx = trad.indexOf(ch);
-    out += idx >= 0 ? simp[idx] : ch;
-  }
-  return out;
+function cardAuthor(card) {
+  return (card?.querySelector('.author, .mh-item-author, .book-list-info-author, [rel="author"]')?.textContent || '')
+    .trim().replace(/^作者[：:]\s*/, '').trim();
 }
 
 function decryptCopyMangaPayload(enc, key = '0p0zzpvv.nmn.oop') {
@@ -205,6 +199,7 @@ const DEFAULT_COMIC_SOURCES = [
 
 async function fetchText(url, headers = {}, timeoutMs = 10000, searchSignal) {
   const requestHeaders = { 'User-Agent': DEFAULT_UA, 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8', ...headers };
+  if (!searchSignal && checkRequest.getStore()) searchSignal = AbortSignal.timeout(timeoutMs);
   if (searchSignal) return (await fetchSearch(url, {signal:searchSignal, headers:requestHeaders})).text;
   let lastErr = null;
   for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -260,7 +255,7 @@ function extractBgStyleUrl(styleStr, base) {
 }
 
 function wrapCover(url, referer, streamProxy) {
-  if (!url) return '';
+  if (!url || (checkRequest.getStore() && !publicLink(url))) return '';
   return streamProxy ? streamProxy.buildImageProxyUrl(url, referer) : url;
 }
 
@@ -275,7 +270,8 @@ function unpackPackerCode(html) {
   }
 }
 
-async function searchSingleComicSource(source, keyword, streamProxy, signal) {
+const searchSingleComicSource = managedLoad(readSearchResults);
+async function readSearchResults(source, keyword, streamProxy, signal) {
   const kw = String(keyword || '').trim();
   return runSourceSearch(source, signal, 10000, async searchSignal => {
     if (!kw) return {items:[]};
@@ -309,7 +305,8 @@ async function searchSingleComicSource(source, keyword, streamProxy, signal) {
           title,
           cover: wrapCover(resolveAbsUrl(coverRaw, base), `${base}/`, streamProxy),
           detailUrl: a.href,
-          remarks: remarks || 'XManhua 全集',
+          author: cardAuthor(card),
+          remarks,
           sourceId: source.id,
           sourceName: source.name,
           category: 'comic',
@@ -358,7 +355,8 @@ async function searchSingleComicSource(source, keyword, streamProxy, signal) {
           title,
           cover: wrapCover(resolveAbsUrl(coverRaw, base), `${base}/`, streamProxy),
           detailUrl: a.href,
-          remarks: remarks || source.name,
+          author: cardAuthor(el),
+          remarks,
           sourceId: source.id,
           sourceName: source.name,
           category: 'comic',
@@ -380,7 +378,7 @@ async function searchSingleComicSource(source, keyword, streamProxy, signal) {
             title: rawTitle,
             cover: wrapCover(resolveAbsUrl(coverRaw, base), `${base}/`, streamProxy),
             detailUrl: a.href,
-            remarks: source.name,
+            remarks: '',
             sourceId: source.id,
             sourceName: source.name,
             category: 'comic',
@@ -402,7 +400,8 @@ async function searchSingleComicSource(source, keyword, streamProxy, signal) {
           title: row.name,
           cover: wrapCover(row.cover || '', 'https://www.mangacopy.com/', streamProxy),
           detailUrl: row.path_word,
-          remarks: (row.author || []).map((a) => a.name).join(' · ') || '拷贝漫画',
+          author: (row.author || []).map(a => a.name).join(' · '),
+          remarks: '',
           sourceId: source.id,
           sourceName: source.name,
           category: 'comic',
@@ -421,13 +420,14 @@ async function searchSingleComicSource(source, keyword, streamProxy, signal) {
         const urlEl = source.urlSelector ? node.querySelector(source.urlSelector) : node.querySelector('a');
         const coverEl = source.coverSelector ? node.querySelector(source.coverSelector) : node.querySelector('img');
         const title = (titleEl?.textContent || '').trim();
+        const author = source.authorSelector ? node.querySelector(source.authorSelector)?.textContent?.trim() : cardAuthor(node);
         const href = urlEl?.href || '';
         if (!title || !href) continue;
         items.push({
-          title,
+          title, author,
           cover: wrapCover(resolveAbsUrl(coverEl?.getAttribute('data-src') || coverEl?.src || '', source.baseURL), source.baseURL, streamProxy),
           detailUrl: resolveAbsUrl(href, source.baseURL),
-          remarks: source.name,
+          remarks: '',
           sourceId: source.id,
           sourceName: source.name,
           category: source.category || 'comic',
@@ -471,7 +471,7 @@ async function fetchComicDiscover({ streamProxy } = {}) {
             title,
             cover: wrapCover(resolveAbsUrl(coverRaw, 'https://www.xmanhua.com/'), 'https://www.xmanhua.com/', streamProxy),
             detailUrl: href,
-            remarks: rem || 'XManhua 全集',
+            remarks: rem,
             sourceId: 'xmanhua',
             sourceName: 'XManhua (全本热漫)',
             category: 'comic',
@@ -671,42 +671,13 @@ async function fetchComicDetails(source, comicItem, streamProxy) {
       }
     }
 
-    // Auto-fallback to XManhua / Manhuaren ONLY on exact normalized title match
-    if (chapters.length === 0 && comicItem.title) {
-      const targetNorm = normalizeComicTitle(comicItem.title);
-      for (const fallbackId of ['xmanhua', 'manhuaren']) {
-        const fbSrc = DEFAULT_COMIC_SOURCES.find((s) => s.id === fallbackId);
-        if (!fbSrc) continue;
-        try {
-          const sr = await searchSingleComicSource(fbSrc, comicItem.title, streamProxy);
-          const candidate = (sr?.items || []).find((it) => normalizeComicTitle(it.title) === targetNorm);
-          if (candidate) {
-            const fbDetail = await fetchComicDetails(fbSrc, candidate, streamProxy);
-            if (fbDetail?.chapters?.length > 0) {
-              return {
-                ...fbDetail,
-                title: comicItem.title,
-                resolvedSourceId: fbSrc.id,
-                resolvedSourceName: `${fbSrc.name} (自动转源)`,
-                chapters: fbDetail.chapters.map((ch) => ({ ...ch, sourceId: fbSrc.id })),
-              };
-            }
-          }
-        } catch {
-          // continue next fallback
-        }
-      }
-    }
-
+    // Cross-site matches are checked against enabled results by the reader.
     return {
       title: comicItem.title,
       cover: apiCover,
       description: apiDesc,
       chapters,
-      errorReason:
-        chapters.length === 0
-          ? '拷贝漫画当前触发风控限制返回空目录（未在备选源匹配到同名全集），可点击下方「切换其他漫源搜索」尝试原名。'
-          : '',
+      errorReason: chapters.length ? '' : '目录暂不可用',
     };
   }
 
@@ -880,7 +851,7 @@ async function fetchComicPages(source, chapter, streamProxy) {
     const doc = new JSDOM(html, { url: chapter.url }).window.document;
     const urls = Array.from(doc.querySelectorAll(source.imageSelector || 'img'))
       .map((img) => resolveAbsUrl(img.getAttribute('data-src') || img.src || '', chapter.url))
-      .filter(Boolean);
+      .filter(u=>source._subscribed ? publicLink(u) : !!u);
     return {
       ok: urls.length > 0,
       referer: chapter.url,
@@ -901,6 +872,6 @@ module.exports = {
   DEFAULT_COMIC_SOURCES,
   searchComicsAll,
   fetchComicDiscover,
-  fetchComicDetails,
-  fetchComicPages,
+  fetchComicDetails: managedLoad(fetchComicDetails),
+  fetchComicPages: managedLoad(fetchComicPages),
 };

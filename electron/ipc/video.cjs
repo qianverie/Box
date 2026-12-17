@@ -97,7 +97,8 @@ function register(handle, {
   handle('anime:details', async ({ sourceId, animeItem }) => {
     const src = store.getSources().find((s) => s.id === sourceId);
     if (!src) throw new Error('片源不存在');
-    return fetchSourceDetails(src, animeItem);
+    const timeoutMs = store.getSettings().autoSelectBestSource === false ? 12000 : 5000;
+    return fetchSourceDetails(src, animeItem, timeoutMs);
   });
 
   handle('anime:resolveStream', async ({ sourceId, episode }, sender) => {
@@ -129,7 +130,7 @@ function register(handle, {
     return true;
   });
 
-  handle('anime:pickBestSource', async ({ animeItem, matchedSources = [], episodeIndex = 0, episodeName }) => {
+  handle('anime:pickBestSource', async ({ animeItem, matchedSources = [], episodeIndex = 0, episodeName, excludeSourceIds, discover }) => {
     const cfg = store.getSettings();
     return pickBestPlayableSource({
       sources: store.getSources(),
@@ -137,6 +138,8 @@ function register(handle, {
       matchedSources,
       episodeIndex,
       episodeName,
+      excludeSourceIds,
+      discover: discover === true,
       includeMovies: cfg.enableMovieSources !== false,
     });
   });

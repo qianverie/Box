@@ -284,4 +284,4 @@ class RuleUpdates {
   }
 }
 
-module.exports = { RuleUpdates, parsePack, downloadPack, validatePack };
+module.exports = { newer, upgrade, planChanges, RuleUpdates, parsePack, downloadPack, validatePack };

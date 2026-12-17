@@ -5,7 +5,7 @@ const { JSDOM } = require('jsdom');
 const React = require('react');
 const { act } = React;
 
-async function mountReader(t, type, write) {
+async function mountReader(t, type, write, options = {}) {
   const { window } = new JSDOM('<main></main>');
   const { document } = window;
   window.HTMLElement.prototype.scrollIntoView = () => {};
@@ -34,7 +34,7 @@ async function mountReader(t, type, write) {
   const mod = { exports: {} };
   const stubs = {
     '../core/useWorkspace': { useHandoff: () => null },
-    '../core/locateChapter.mjs': await import('../src/core/locateChapter.mjs'),
+    '../core/readingWorks.mjs': await import('../src/core/readingWorks.mjs'),
     '../modules/novel/readingLayout.mjs': await import('../src/modules/novel/readingLayout.mjs'),
     './CrossMediaBar.jsx': () => null,
     './ChapterTickRail.jsx': () => null,
@@ -44,7 +44,7 @@ async function mountReader(t, type, write) {
   const details = async () => ({ chapters });
   window.animeBox = {
     tts: { voices: async () => [] }, appEvents: { onBossHide: () => () => {} },
-    novel: { details, chapterContent: async (_, chapter) => ({ ok: true, text: '正文 ' + chapter.name }) },
+    novel: { details, cachedChapters:async () => [], chapterContent: async (_, chapter) => ({ ok: true, text: '正文 ' + chapter.name }) },
     comic: {
       details, pages: async (_, chapter) => ({
         ok: true,
@@ -54,10 +54,12 @@ async function mountReader(t, type, write) {
       }),
     },
   };
+  Object.assign(window.animeBox[type], options.api);
   const calls = [];
   root = require('react-dom/client').createRoot(main);
   await act(async () => root.render(React.createElement(mod.exports.default, {
-    [type + 'Item']: { sourceId: 'sample', title: '作品', detailUrl: 'https://fixture.invalid/' },
+    [type + 'Item']: options.item || { sourceId: 'sample', title: '作品', detailUrl: 'https://fixture.invalid/' },
+    initialContext:options.context,
     settings: { comicReadMode: 'page' }, favorites: [],
     onSaveHistory: row => { calls.push(row); return write(calls.length, row); },
   })));
@@ -77,6 +79,83 @@ async function mountReader(t, type, write) {
       [...main.querySelectorAll('button')].find(b => b.textContent.trim() === name).click();
     }),
   };
+}
+
+const backup = {sourceId:'second', sourceName:'隐私站乙', title:'作品', author:'作者', detailUrl:'https://second.invalid/book'};
+const original = {sourceId:'first', sourceName:'隐私站甲', title:'作品', author:'作者', detailUrl:'https://first.invalid/book', readingAlternates:[backup]};
+const resume = {episodeName:'第二章', chapterIndex:1, pageIndex:1, scrollRatio:0.45};
+const directory = [{name:'第二章', url:'two'}, {name:'第三章', url:'three'}];
+const sourcesList = async () => [{id:'first'}, {id:'second'}];
+
+for (const media of ['novel','comic']) {
+  test(media + ' loads and prefetches from a matching backup edition while keeping the original progress key', async t => {
+    const calls = [], content = [], caches = [];
+    const api = {
+      sourcesList,
+      async details(id, item) {
+        calls.push([id,item.detailUrl]);
+        if (id === 'first') throw Error('隐私站甲: https://first.invalid/ unavailable');
+        return {chapters:directory};
+      },
+      async chapterContent(id, chapter, book) {
+        content.push([id,chapter.url,book]);
+        return {ok:true,text:'正文'};
+      },
+      async cachedChapters(id, book) { caches.push([id,book]); return [0]; },
+      async pages(id, chapter) {
+        content.push([id,chapter.url]);
+        return {ok:true, pages:[{index:0,url:'https://fixture.invalid/1'},{index:1,url:'https://fixture.invalid/2'}]};
+      },
+    };
+    const reader = await mountReader(t,media,()=>true,{api,item:original,context:resume});
+    assert.deepEqual(calls,[['first',original.detailUrl],['second',backup.detailUrl]]);
+    assert.deepEqual(content, directory.map(chapter => media === 'comic' ? ['second',chapter.url] : ['second',chapter.url,backup.detailUrl]));
+    assert.doesNotMatch(reader.main.textContent,/隐私站|first.invalid|second.invalid|换源|书源|漫源/);
+    const [row] = reader.calls;
+    assert.equal(row.key,media+'::first::'+original.detailUrl);
+    assert.equal(row.chapterIndex,0);
+    assert.equal(row.episodeName,'第二章');
+    assert.equal(row.readingVersion,JSON.stringify(['second',backup.detailUrl]));
+    assert.deepEqual(row.readingAlternates.map(x=>x.sourceId),['second']);
+    if (media === 'novel') {
+      assert.equal(row.scrollRatio,0.45);
+      await reader.click('目录 (2)');
+      assert.deepEqual(caches,[['second',backup.detailUrl]]);
+    } else assert.equal(row.pageIndex,1);
+  });
+
+  test(media + ' ambiguous backup chapter names cannot open a random chapter or overwrite the previous position', async t => {
+    const api = {
+      sourcesList,
+      details: async id => ({chapters:id === 'first' ? [] : [directory[0],{name:'第二章',url:'other'},directory[1]]}),
+    };
+    const reader = await mountReader(t,media,()=>true,{api,item:original,context:resume});
+    assert.match(reader.main.querySelector('[role=alert]').textContent,/确认上次进度/);
+    assert.deepEqual(reader.calls,[]);
+    await reader.click('第三章');
+    assert.equal(reader.calls.length,1);
+    assert.equal(reader.calls[0].episodeName,'第三章');
+    assert.equal(media === 'novel' ? reader.calls[0].scrollRatio : reader.calls[0].pageIndex,0);
+  });
+
+  test(media + ' retries failed directories in place and never displays site exceptions', async t => {
+    let opened = false;
+    const api = {
+      sourcesList,
+      details: async () => {
+        if (!opened) throw Error('隐私站甲 http://internal.invalid diagnostic');
+        return {chapters:directory};
+      },
+    };
+    const reader = await mountReader(t,media,()=>true,{api,item:original});
+    assert.doesNotMatch(reader.main.textContent,/隐私站|internal.invalid|diagnostic/);
+    assert.match(reader.main.querySelector('[role=alert]').textContent,/目录暂不可用/);
+    assert.deepEqual(reader.calls,[]);
+    opened = true;
+    await reader.click('重新加载');
+    assert.equal(reader.calls[0].episodeName,'第二章');
+    assert.equal(reader.main.querySelector('[role=alert]'),null);
+  });
 }
 
 test('a failed debounced scroll save retries the same ratio on exit, including a rejected retry', async t => {

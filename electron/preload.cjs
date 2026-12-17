@@ -51,6 +51,17 @@ contextBridge.exposeInMainWorld('animeBox', {
     update: command => ipcRenderer.invoke('modules:update', command),
     install: () => ipcRenderer.invoke('modules:install'),
   },
+  maintenance: {
+    status: () => ipcRenderer.invoke('maintenance:status'),
+    command: options => ipcRenderer.invoke('maintenance:command',options),
+    run: () => ipcRenderer.invoke('maintenance:run'),
+    undo: () => ipcRenderer.invoke('maintenance:undo'),
+    onChanged: callback => {
+      const handler = () => callback();
+      ipcRenderer.on('maintenance:changed',handler);
+      return () => ipcRenderer.removeListener('maintenance:changed',handler);
+    },
+  },
   cache: {
     enabled: id => ipcRenderer.invoke('cache:enabled',id),
     status: () => ipcRenderer.invoke('cache:status'),

@@ -353,7 +353,7 @@ export default function WelcomeView({
                       <div className="absolute bottom-2.5 left-2.5 right-2.5">
                         <div className="text-xs font-bold text-white truncate">{it.title}</div>
                         <div className="text-[10px] text-zinc-300 truncate mt-0.5">
-                          {isHist ? progressText(it) : it.remarks || it.sourceName}
+                          {isHist ? progressText(it) : (it.remarks && !it.remarks.includes(it.sourceName) ? it.remarks : it.author || '')}
                         </div>
                       </div>
                     </button>

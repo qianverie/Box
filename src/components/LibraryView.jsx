@@ -144,15 +144,14 @@ export default function LibraryView({
                   key={item.key}
                   viewKey={item.key}
                   title={item.title}
-                  subtitle={`${item.sourceName} · ${item.roadName || '默认线路'}`}
+                  subtitle={item.episodeName}
                   cover={item.cover}
-                  badge={item.sourceName}
-                  progressText={`${item.episodeName} · ${formatTime(item.currentTime)}`}
+                  progressText={formatTime(item.currentTime)}
                   progressPercent={pct}
                   onClick={() => onResumeHistory(item)}
                   actionSlot={
                     <div className="flex gap-1 items-center">
-                      <button className="bg-black/80 text-white rounded-lg px-2 py-1 text-xs hover:bg-emerald-700 cursor-pointer" onClick={() => onMigrate(item)}>换源</button>
+                      <button className="bg-black/80 text-white rounded-lg px-2 py-1 text-xs hover:bg-emerald-700 cursor-pointer" onClick={() => onMigrate(item)}>切换版本</button>
                       <button
                         onClick={() => onRemoveHistory(item.key)}
                         className="p-1.5 rounded-lg bg-black/70 hover:bg-rose-500/85 text-zinc-200 hover:text-white transition-colors cursor-pointer"
@@ -179,9 +178,9 @@ export default function LibraryView({
               viewKey={item.key}
               title={item.title}
               subtitle={
-                item.checkError ? <span className="text-amber-300" title={item.checkError}>{item.checkError}</span> : item.latestEpisode
-                  ? `${item.updateVia ? '备用 · ' + item.updateVia : item.sourceName} · 更新至 ${item.latestEpisode}`
-                  : `${item.sourceName} · ${STATUS_LABEL[item.status] || '在看'}`
+                item.checkError ? <span className="text-amber-300">更新待确认</span> : item.latestEpisode
+                  ? `更新至 ${item.latestEpisode}`
+                  : STATUS_LABEL[item.status] || '在看'
               }
               cover={item.cover}
               badge={
@@ -190,14 +189,12 @@ export default function LibraryView({
                     <Sparkles className="w-3 h-3 text-rose-400" />
                     有新集
                   </span>
-                ) : (
-                  item.sourceName
-                )
+                ) : null
               }
               onClick={() => onOpenFavorite(item)}
               actionSlot={
                 <div className="flex gap-1 items-center">
-                  <button className="bg-black/80 text-white rounded-lg px-2 py-1 text-xs hover:bg-emerald-700 cursor-pointer" onClick={() => onMigrate(item)}>换源</button>
+                  <button className="bg-black/80 text-white rounded-lg px-2 py-1 text-xs hover:bg-emerald-700 cursor-pointer" onClick={() => onMigrate(item)}>切换版本</button>
                   <button
                     onClick={() => onRemoveFavorite(item.key)}
                     className="p-1.5 rounded-lg bg-black/70 hover:bg-rose-500/85 text-zinc-200 hover:text-white transition-colors cursor-pointer"
