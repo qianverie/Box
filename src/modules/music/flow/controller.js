@@ -18,7 +18,10 @@ import { dialRadius, findPositions, shelfGrid, savePosition, findPosition } from
 // The shell is static. All track metadata is inserted as text or escaped.
 export function mountFlow(host, initial, place = {}) {
   let props = initial,
-    destroyed = false;
+    destroyed = false,
+    suspended = false,
+    resuming = false,
+    coverPending = false;
   const surface = host.shadowRoot || host.attachShadow({ mode: 'open' });
   const lifetime = new AbortController();
   const listen = (target, name, fn, options) =>
@@ -145,6 +148,7 @@ export function mountFlow(host, initial, place = {}) {
     g.setTransform(s, 0, 0, s, 0, 0);
   }
   function resize() {
+    if (suspended) return;
     const width = host.clientWidth,
       height = host.clientHeight;
     const dpi = Math.min(1.75, devicePixelRatio || 1);
@@ -695,6 +699,7 @@ export function mountFlow(host, initial, place = {}) {
       img.onload = () => {
         if (destroyed) return;
         waiting.delete(id);
+        if (suspended) return;
         if (urgent || targets().some((t) => t.id === id)) {
           if (!surfaces.has(id)) putPlate(printArtwork(img, id));
           project();
@@ -714,7 +719,7 @@ export function mountFlow(host, initial, place = {}) {
   }
   function warm(id, img) {
     const doIt = () => {
-      if (destroyed || mobile || !isAcross() || surfaces.has(id) || !content.some((t) => t.art === id))
+      if (destroyed || suspended || mobile || !isAcross() || surfaces.has(id) || !content.some((t) => t.art === id))
         return;
       putPlate(printArtwork(img, id));
     };
@@ -754,7 +759,7 @@ export function mountFlow(host, initial, place = {}) {
     const shiftLayer = lastLayout !== state || !isAcross() || immersed;
     const nextKey = ready.map((t) => t.id).join('|');
     if (lastKey !== nextKey || ready.some((t) => !t.f.plate.isConnected)) {
-      const animate = !reduce.matches && shiftLayer;
+      const animate = !resuming && !reduce.matches && shiftLayer;
       for (const t of layers) {
         const a = t.f.plate;
         if (ready.some((s) => s.f.plate === a)) continue;
@@ -1103,7 +1108,7 @@ export function mountFlow(host, initial, place = {}) {
   }
   async function depart(j) {
     const row = keyRows.get(j);
-    if (!row || reduce.matches) return;
+    if (!row || suspended || reduce.matches) return;
     const a = row.querySelector('.thumb').getBoundingClientRect();
     const origin = a.left + a.width / 2;
     const positions = [...keyRows.values()].map((el) => [el, el.getBoundingClientRect()]);
@@ -1393,7 +1398,7 @@ export function mountFlow(host, initial, place = {}) {
     ripple(0.61);
   }
   function cueLine() {
-    if (reduce.matches || !reading || lyrics.classList.contains('dragging')) return;
+    if (resuming || reduce.matches || !reading || lyrics.classList.contains('dragging')) return;
     flare.getAnimations().forEach((a) => a.cancel());
     flare.animate([{ opacity: 0.77 }, { opacity: 0.36 }], { duration: 340, easing: easeOut });
   }
@@ -1582,7 +1587,7 @@ export function mountFlow(host, initial, place = {}) {
     return { mode, tab, collection, queueMode, aim, mark };
   }
   function savePlace() {
-    if (destroyed || pendingPlace || props.loading) return;
+    if (!started || destroyed || pendingPlace || props.loading) return;
     rememberView();
     // Return from a private find operation to its origin without saving the query.
     const visible = searchOrigin || viewState();
@@ -1594,7 +1599,7 @@ export function mountFlow(host, initial, place = {}) {
   }
   function restorePlace() {
     const point = pendingPlace;
-    if (!point || props.loading || props.queueReady === false || destroyed) return;
+    if (!point || props.loading || props.queueReady === false || destroyed || suspended) return;
     const source = point.active.list || point.back?.list;
     const list = source && lists.find(p => p.id === source);
     if (list?.cloud && !list.tracks.length && restoringList !== list) {
@@ -1759,7 +1764,7 @@ export function mountFlow(host, initial, place = {}) {
     rows.replaceChildren();
     keyRows.clear();
     refreshLayout();
-    if (anim && !reduce.matches) unfold();
+    if (anim && !suspended && !reduce.matches) unfold();
   }
   const circular = () => mode === 'tracks' && content.length >= 7;
   function fallbackLayout() {
@@ -2001,6 +2006,11 @@ export function mountFlow(host, initial, place = {}) {
   }
 
   function updateCover() {
+    if (suspended) {
+      coverPending = true;
+      return;
+    }
+    coverPending = false;
     const t = song();
     const text = t.artist.split(/\s+\/\s+/);
     $('#song strong').textContent = t.title;
@@ -2017,6 +2027,10 @@ export function mountFlow(host, initial, place = {}) {
     $('#like').setAttribute('aria-pressed', String(chosen.has(trackKey(t))));
     const arrive = () => {
       if (destroyed || song() !== t || !cover.naturalWidth) return;
+      if (suspended) {
+        coverPending = true;
+        return;
+      }
       $('#sleeve').style.setProperty(
         '--native',
         Math.floor(cover.naturalWidth / Math.max(devicePixelRatio || 1, 1)) + 'px',
@@ -2453,6 +2467,7 @@ export function mountFlow(host, initial, place = {}) {
     };
   });
   listen(window, 'pointermove', (e) => {
+    if (suspended) return;
     if (immersed) fadeTimer();
     if (!drag || e.pointerId !== drag.id) return;
     const t = performance.now(),
@@ -2488,6 +2503,7 @@ export function mountFlow(host, initial, place = {}) {
   listen(window, 'pointerup', finishDrag);
   listen(window, 'pointercancel', finishDrag);
   listen(window, 'keydown', (e) => {
+    if (suspended || !host.clientHeight) return;
     const target = e.composedPath()[0];
     if (immersed && !props.modal && !e.defaultPrevented && e.key === 'Escape' &&
         (surface.contains(target) || target === document.body || target === document.documentElement)) {
@@ -2497,7 +2513,6 @@ export function mountFlow(host, initial, place = {}) {
       return;
     }
     if (
-      !host.clientHeight ||
       props.modal ||
       e.defaultPrevented ||
       target === input ||
@@ -2602,7 +2617,7 @@ export function mountFlow(host, initial, place = {}) {
       index = props.index || 0;
       const t = entries[index],
         fromTap = t && requested?.key === trackKey(t);
-      if (!first && t && (fromTap || trackKey(t) !== trackKey(old))) swapSong(fromTap ? requested.t : t);
+      if (!first && !resuming && t && (fromTap || trackKey(t) !== trackKey(old))) swapSong(fromTap ? requested.t : t);
       if (fromTap) queue.id = requested.id;
       else if (!entries.length || !queue.tracks.length) queue.id = 'queue';
       requested = null;
@@ -2628,7 +2643,7 @@ export function mountFlow(host, initial, place = {}) {
         : '登录网易云音乐';
       account.setAttribute('aria-label', account.title);
     }
-    if (changedQueue || resolved || changedLists) {
+    if (changedQueue || resolved || changedLists || coverPending) {
       if (queue.tracks.length && props.resolved?.cover)
         song().art = artwork(props.resolved.cover) || song().art;
       const failure = $('#failure');
@@ -2652,10 +2667,11 @@ export function mountFlow(host, initial, place = {}) {
       const target = queueMode
         ? index
         : collection.tracks.findIndex((t) => trackKey(t) === trackKey(song()));
-      if ((queueMode || queue.id === collection.id) && target >= 0) turnTo(target);
+      if (resuming && queueMode) moveTo(index, true);
+      else if (!resuming && (queueMode || queue.id === collection.id) && target >= 0) turnTo(target);
       paintRows();
     }
-    if (first && props.startFocused) focusMode(true);
+    if (props.startFocused && (first || resuming || !prev.startFocused)) focusMode(true);
     restorePlace();
   }
   const deck = createDeck(app, reduce);
@@ -2670,23 +2686,66 @@ export function mountFlow(host, initial, place = {}) {
     } else seekTo(seconds);
   });
   const meter = createMeter($('#spectrum'), props.transport, reduce, awaken);
+  let started = false, unsubscribe;
+  // Keep this window's dial and decoded artwork. The audio owner continues
+  // playing independently, so no timeline or spectrum work is needed offstage.
+  function sync(next) {
+    if (destroyed) return;
+    if (next.active === false) {
+      if (suspended) return;
+      suspended = true;
+      unsubscribe?.();
+      unsubscribe = null;
+      meter.setActive(false);
+      score.setActive(false);
+      cancelAnimationFrame(waveId);
+      waveId = drive = W = H = 0;
+      stopDial();
+      stopFlight();
+      finishFold();
+      clearHover();
+      scroll = aim = Math.round(aim);
+      drag = scrub = lift = oldEntry = returnCard = null;
+      rotor.style.cursor = '';
+      app.classList.remove('pulling');
+      clearTimeout(autoHidden);
+      clearTimeout(toastTimer);
+      $('#message').hidden = true;
+      for (const animation of app.getAnimations({subtree:true})) {
+        if (Number.isFinite(animation.effect?.getComputedTiming().endTime)) animation.finish();
+      }
+      return;
+    }
+    resuming = suspended;
+    suspended = false;
+    if (!started || resuming) resize();
+    if (!started) displayPlay();
+    update(next, !started);
+    started = true;
+    // subscribe() delivers the owner's latest snapshot synchronously. Only
+    // measure the lyric strip once it knows which line should be visible.
+    unsubscribe ??= next.transport.subscribe(receive);
+    if (resuming) {
+      score.setActive(true);
+      meter.setActive(true);
+      fadeTimer();
+      resuming = false;
+    }
+  }
   prepare();
-  resize();
-  displayPlay();
-  update(initial, true);
-  const unsubscribe = props.transport.subscribe(receive);
+  sync(initial);
   const measure = new ResizeObserver(resize);
   measure.observe(host);
   const theme = new MutationObserver(syncTheme);
   theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   return {
-    update,
+    update:sync,
     savePlace,
     destroy() {
       savePlace();
       destroyed = true;
       cancelLoading();
-      unsubscribe();
+      unsubscribe?.();
       score.destroy();
       meter.destroy();
       lifetime.abort();

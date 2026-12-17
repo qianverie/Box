@@ -4,12 +4,14 @@ import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import React, { act, createElement as el } from 'react';
 import { createRoot } from 'react-dom/client';
+import { Simulate } from 'react-dom/test-utils';
 import { load } from './music-renderer.mjs';
 import * as library from '../src/modules/music/flow/library.mjs';
 import * as browse from '../src/modules/music/flow/browse.mjs';
 import * as lyrics from '../src/modules/music/lyrics.mjs';
 import * as discovery from '../src/modules/music/discovery.mjs';
 import * as firstScreen from '../src/modules/music/firstScreen.mjs';
+import * as spectrum from '../src/modules/music/spectrum.mjs';
 import { createTransport } from '../src/modules/music/transport.mjs';
 
 const frame = load('core/ViewFrame.jsx');
@@ -19,7 +21,7 @@ const controller = load('modules/music/flow/controller.js', {
   './controls.css?raw':'', './verses.css?raw':'', './view.css?raw':'',
   './view.html?raw':readFileSync(new URL('../src/modules/music/flow/view.html', import.meta.url),'utf8'),
   './controls.js':{createDeck:() => ({volume(){},reset(){}})},
-  './meter.js':{createMeter:() => ({destroy(){}})},
+  './meter.js':load('modules/music/flow/meter.js', {'../spectrum.mjs':spectrum}),
   './verses.js':load('modules/music/flow/verses.js'),
   '../discovery.mjs':discovery, '../lyrics.mjs':lyrics, './library.mjs':library, './browse.mjs':browse,
 });
@@ -40,10 +42,11 @@ function mount(t, {strict = false, observe} = {}) {
   const {window} = new JSDOM('<main><div id="root"></div></main>',{url:'https://fixture.invalid'});
   const {document} = window;
   const observers = new Set();
+  const motion = Object.assign(new window.EventTarget(), { matches:true });
   const stubs = {
     window, document, MutationObserver:window.MutationObserver, AbortController:window.AbortController,
     devicePixelRatio:1, requestAnimationFrame:() => 1, cancelAnimationFrame(){},
-    IS_REACT_ACT_ENVIRONMENT:true, matchMedia:()=>({matches:true}),
+    IS_REACT_ACT_ENVIRONMENT:true, matchMedia:()=>motion,
     ResizeObserver:class {
       constructor(cb){this.cb = cb;}
       observe(){observers.add(this.cb);}
@@ -91,7 +94,7 @@ function mount(t, {strict = false, observe} = {}) {
   };
   props.transport.publish({id:'0',time:7,playing:false});
   return {
-    requests, tracks, props, music, document, main:document.querySelector('main'),
+    requests, tracks, props, music, document, motion, main:document.querySelector('main'),
     notify, cache, cacheChanged:change => [...changes].forEach(fn => fn(change)),
     resetAccount:() => notify('refresh-audio-access'),
     get views(){return views;},
@@ -245,7 +248,126 @@ test('discover preloads only for the requested page and refresh remains explicit
   assert.deepEqual(flags,[false,true]);
 });
 
-test('returning from another module restores lyrics, queue, selection and parent shelf', async t => {
+test('a retained dial keeps selection and follows background playback without hidden subscriptions', async t => {
+  const ui = mount(t, {strict:true});
+  const {$,props} = ui;
+  Object.defineProperty(ui.document,'hidden',{value:false});
+  function subscriptions(port,method) {
+    let count = 0;
+    const subscribe = port[method];
+    port[method] = fn => {
+      const remove = subscribe(fn);
+      count++;
+      return () => { count--; remove(); };
+    };
+    return () => count;
+  }
+  const timers = subscriptions(props.transport,'subscribe');
+  const meters = subscriptions(props.transport.spectrum,'watch');
+  await ui.show('flow');
+  await act(async () => $('.item[data-id="1"]').click());
+  $('#trackFind').click();
+  $('#query').value = '#8';
+  $('#query').dispatchEvent(new window.Event('input'));
+  $('#query').dispatchEvent(new window.KeyboardEvent('keydown',{key:'Enter'}));
+  const app = $('#app'), row = $('.item[data-lit]');
+  assert.ok(row);
+  ui.motion.matches = false;
+  ui.motion.dispatchEvent(new window.Event('change'));
+  assert.deepEqual([timers(),meters()],[1,1]);
+  props.active = false;
+  await ui.show('flow');
+  assert.deepEqual([timers(),meters()],[0,0]);
+  const event = new window.KeyboardEvent('keydown',{key:'ArrowDown',cancelable:true});
+  window.dispatchEvent(event);
+  assert.equal(event.defaultPrevented,false);
+  props.transport.publish({id:'0',time:26,duration:90,playing:true});
+  assert.equal($('#elapsed').textContent,'0:07');
+  props.active = true;
+  await ui.show('flow');
+  assert.equal($('#app'),app);
+  assert.equal($('.item[data-lit]'),row);
+  assert.equal($('#elapsed').textContent,'0:26');
+  assert.equal($('#toggle').getAttribute('aria-label'),'暂停');
+  assert.equal($('#trackFind').textContent,'8 / 10');
+  assert.deepEqual([timers(),meters()],[1,1]);
+  props.active = false;
+  await ui.show('flow');
+  props.audioIndex = 1;
+  await ui.show('flow');
+  props.transport.publish({id:'1',time:13,playing:false});
+  assert.equal($('#song strong').textContent,'测试曲目0');
+  props.active = true;
+  props.startFocused = true;
+  await ui.show('flow');
+  assert.equal($('#song strong').textContent,'测试曲目1');
+  assert.equal($('#elapsed').textContent,'0:13');
+  assert.equal($('#listenBack').hidden,false);
+  $('#listenBack').click();
+  assert.equal($('#trackFind').textContent,'8 / 10');
+  assert.deepEqual(ui.requests,['1002']);
+  await ui.show(null);
+  assert.deepEqual([timers(),meters()],[0,0]);
+});
+
+test('a parked lyric page leaves Escape to the reader and resumes at the latest cue', async t => {
+  const ui = mount(t);
+  const {$,props} = ui;
+  await ui.show('flow');
+  $('#lyricButton').click();
+  const line = $('#lyricStrip [data-line="0"]');
+  assert.ok(line);
+  props.active = false;
+  await ui.show('flow');
+  const event = new window.KeyboardEvent('keydown',{key:'Escape',cancelable:true});
+  window.dispatchEvent(event);
+  assert.equal(event.defaultPrevented,false);
+  props.transport.publish({id:'0',time:3,duration:90,playing:true});
+  props.active = true;
+  await ui.show('flow');
+  assert.equal($('#lyricButton').getAttribute('aria-pressed'),'true');
+  assert.equal($('#lyricStrip [data-line="0"]'),line);
+  assert.equal($('#lyricNeedle').style.getPropertyValue('--read'),'0.5');
+});
+
+test('hiding flow closes its login portal and stops the QR session', async t => {
+  const ui = mount(t);
+  const cancelled = [];
+  ui.music.neteaseStatus = async () => ({loggedIn:false});
+  ui.music.neteaseQrCreate = async () => ({unikey:'test'});
+  ui.music.neteaseQrCancel = async key => cancelled.push(key);
+  await ui.show('flow');
+  act(() => ui.$('#account').click());
+  await act(async () => [...ui.document.querySelectorAll('.anim-modal button')].find(b => b.textContent.includes('内置扫码')).click());
+  ui.props.active = false;
+  await ui.show('flow');
+  assert.deepEqual(cancelled,['test']);
+  assert.equal(ui.document.querySelector('.anim-modal'),null);
+  ui.props.active = true;
+  await ui.show('flow');
+  assert.equal(ui.document.querySelector('.anim-modal'),null);
+});
+
+test('a cancelled login draft does not survive in a retained music page', async t => {
+  const ui = mount(t);
+  ui.music.neteaseStatus = async () => ({loggedIn:false});
+  await ui.show('flow');
+  const open = () => act(() => ui.$('#account').click());
+  open();
+  act(() => [...ui.document.querySelectorAll('.anim-modal button')].find(b => b.textContent.includes('Cookie')).click());
+  const box = () => ui.document.querySelector('.anim-modal textarea');
+  act(() => Simulate.change(box(),{target:{value:'fixture-only'}}));
+  assert.equal(box().value,'fixture-only');
+  act(() => ui.document.querySelector('.anim-backdrop').click());
+  ui.props.active = false;
+  await ui.show('flow');
+  ui.props.active = true;
+  await ui.show('flow');
+  open();
+  assert.equal(box().value,'');
+});
+
+test('transferring a window restores lyrics, queue, selection and parent shelf by ID', async t => {
   const ui = mount(t);
   const {$} = ui;
   await ui.show('flow');

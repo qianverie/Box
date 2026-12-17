@@ -63,6 +63,11 @@ if (!process.versions.electron) {
   const counters={manifest:0,segment:0};
   const fixed = {
     'music:discover':{}, 'music:resolveTrack':{ok:true,playUrl,lyric:'[00:00.00]本地静音验证'},
+    'music:neteaseStatus':{loggedIn:true,profile:{userId:'fixture'}},
+    'music:neteaseUserPlaylists':[{id:'1001',name:'列表一'},{id:'1002',name:'列表二'}],
+    'music:neteasePlaylistDetail':{ok:true,tracks:Array.from({length:10},(_,i)=>({
+      id:String(i+1),title:'测试曲目'+(i+1),sourceId:'netease-web'
+    }))},
     'novel:discover':{items:books}, 'comic:discover':{items:books},
     'novel:cachedChapters':[], 'novel:details':{chapters},'novel:chapterContent':{ok:true,text:'本地阅读验证。\n'.repeat(170)},
     'comic:details':{chapters},'comic:pages':{ok:true,pages:[0,1].map(index=>({
@@ -93,9 +98,12 @@ if (!process.versions.electron) {
     register.call(this,id,request => plans[id]?.(request) || []);
   };
   const atHome = new Set();
+  const reads = {};
   let recording = true;
   ipcMain.handle=(name,fn)=>bind(name,(e,p)=>{
     if (recording) atHome.add(name);
+    if (/^(?:music:(?:netease|playlistsList)|(?:comic|novel):(?:details|discover|pages|chapterContent))/.test(name))
+      reads[name]=(reads[name] || 0)+1;
     return Object.hasOwn(fixed,name)?fixed[name]:fn(e,p);
   });
   app.whenReady().then(()=>{
@@ -325,7 +333,7 @@ if (!process.versions.electron) {
     assert.equal((await browser.cookies.get({url,name:'fixture'}))[0]?.value,'intact');
     log('cache',{modules:5,shared:true,settings:true,cancel:true,manual:true,cookies:true});
   }
-  const target={video:'main[data-section=video] .il-empty, main[data-section=video] .il-film-art',comic:'.il-comic .il-lead',novel:'.il-novel .il-lead',music:'[data-music-flow]',platforms:'.il-web-area webview'};
+  const target={video:'main[data-section=video] .il-empty, main[data-section=video] .il-film-art',comic:'.il-comic .il-lead',novel:'.il-novel .il-lead',music:'main[data-section=music] [data-music-flow]',platforms:'.il-web-area webview'};
   async function open(id) {
     await click('[data-entry="'+id+'"]');
     await check(q(target[id]));
@@ -579,6 +587,63 @@ if (!process.versions.electron) {
     assert.equal((await pos())[0],0,'switching chapter should reach its beginning');
     log('readerPanel',{domain,offset:start[0],fixed:true,chapterKeys:true});
   }
+  async function selectEighthTrack() {
+    const flow=q(target.music)+'.shadowRoot';
+    await check(flow+'.querySelector(\'.item[data-id="1"]\')');
+    await js(flow+'.querySelector(\'.item[data-id="1"]\').click()');
+    await check(flow+'.querySelector("#path span").textContent==="列表二"');
+    await js(`(()=>{
+      const root=${flow};
+      root.querySelector('#trackFind').click();
+      const input=root.querySelector('#query');
+      input.value='#8';
+      input.dispatchEvent(new Event('input'));
+      input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter'}));
+      window.__dial=root.querySelector('#app');
+      window.__sound=document.querySelector('[data-queue-player]');
+    })()`);
+    await check('window.__dial.querySelector("#trackFind").textContent==="8 / 10"');
+  }
+  async function readingRoundTrip(id) {
+    const rail=q('[data-chapter-rail] [role=slider]');
+    const body=id==='novel'?'document.body.innerText.includes("本地阅读验证")':
+      'document.querySelector("main img[alt=P2]")?.naturalHeight>0';
+    await js(rail+'.dispatchEvent(new KeyboardEvent("keydown",{key:"End",bubbles:true,cancelable:true}))');
+    await check(rail+'?.getAttribute("aria-valuenow")==="452" && '+body);
+    await js('document.querySelector("main").scrollTop=854');
+    await delay(90);
+    const top=await js('document.querySelector("main").scrollTop');
+    assert.ok(top>400);
+    const counts={...reads};
+    const time=await js('window.__sound.currentTime');
+    await open('music');
+    assert.ok(await js(q(target.music)+'.shadowRoot.querySelector("#app")===window.__dial'),'rebuilt music flow');
+    assert.equal(await js('window.__dial.dataset.mode'),'tracks');
+    assert.equal(await js('window.__dial.querySelector("#trackFind").textContent'),'8 / 10');
+    await check('window.__sound.currentTime>'+String(time+.32));
+    await js(`(()=>{
+      const main=document.querySelector('main');
+      window.__firstReadingTop=null;
+      const observer=new MutationObserver(()=>{
+        if (main.dataset.view!=='detail') return;
+        window.__firstReadingTop=main.scrollTop;
+        observer.disconnect();
+      });
+      observer.observe(main,{attributes:true,attributeFilter:['data-view']});
+    })()`);
+    await click('[data-entry='+id+']');
+    await check(q('main[data-section='+id+'][data-view=detail]')+' && '+body);
+    const first=await js('window.__firstReadingTop');
+    assert.ok(Math.abs(first-top)<2,'first layout shifted '+id+': '+first+' vs '+top);
+    await check('Math.abs(document.querySelector("main").scrollTop-'+top+')<2');
+    assert.equal(await js(rail+'.getAttribute("aria-valuenow")'),'452');
+    assert.ok(await js('window.__dial.isConnected && !window.__dial.getClientRects().length'));
+    assert.ok(await js('window.__sound===document.querySelector("[data-queue-player]") && !window.__sound.paused'));
+    assert.deepEqual(reads,counts,'unexpected content request on return to '+id);
+    await js('window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",cancelable:true}))');
+    await check(q(target[id]));
+    log('readingReturn',{id,chapter:452,top,dial:8,playing:true,refetch:false});
+  }
   async function test() {
     await check(q('[data-entry="platforms"]'));
     log(cold?'cold':'warm',{ms:Date.now()-start,version:process.versions.electron});
@@ -629,16 +694,20 @@ if (!process.versions.electron) {
     await recall(music);
     const sound=q('audio[data-queue-player]');
     await check(sound+'?.currentTime>0');
+    await selectEighthTrack();
     await open('novel');
     await check(q('.il-novel output')+'?.textContent.startsWith("2")');
     const before=await js(sound+'.currentTime');
     await click('.il-novel .il-lead');
     await check('document.body.innerText.includes("本地阅读验证")');
     await check(sound+'.currentTime>'+String(before+0.4));
+    await readingRoundTrip('novel');
+    await check(q('.il-novel output')+'?.textContent.startsWith("2")');
     await open('comic');
     await click('.il-comic .il-lead');
     await check(q('main[data-section=comic][data-view=detail] img'));
     await readerPanels('comic');
+    await readingRoundTrip('comic');
     await check(sound+'.currentTime>'+String(before+0.85));
     await js(sound+'.pause()');
     await open('platforms');

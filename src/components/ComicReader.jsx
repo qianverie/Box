@@ -1,6 +1,6 @@
 import { useHandoff } from '../core/useWorkspace';
 import { loadReadingDirectory, locateReadingChapter, readingMetadata, readingVersion } from '../core/readingWorks.mjs';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BookOpen,
@@ -16,7 +16,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import CrossMediaBar from './CrossMediaBar.jsx';
-import { ChapterPanel, ReaderPanel, useReadingAnchor } from './ReaderPanel.jsx';
+import { ChapterPanel, ReaderPanel, matchesReaderSnapshot, useReadingAnchor } from './ReaderPanel.jsx';
 import ChapterTickRail from './ChapterTickRail.jsx';
 
 function pageErrorMessage(result) {
@@ -27,6 +27,23 @@ function pageErrorMessage(result) {
 function hasCompletePages(result) {
   return result?.ok && result.pages?.length > 0 &&
     (result.expectedPages == null || result.pages.length === result.expectedPages);
+}
+
+// Read the actual line on departure. The last scroll may still be waiting for its frame.
+function stripPosition(strip, previousRatios) {
+  const main = strip?.closest('main');
+  if (!main) return null;
+  const line = main.getBoundingClientRect().top + main.clientHeight * .3;
+  const images = [...strip.children];
+  const visible = images.findIndex(img => img.getBoundingClientRect().bottom > line);
+  const index = visible < 0 ? images.length - 1 : visible;
+  const rect = images[index]?.getBoundingClientRect();
+  if (!rect?.height) return null;
+  // Reuse the decoded sizes on the very first layout. Otherwise the generic
+  // 2:3 placeholders move the reading line until Chromium decodes the images.
+  const ratios = images.map((img,i) => img.naturalWidth && img.naturalHeight
+    ? img.naturalWidth / img.naturalHeight : previousRatios?.[i] ?? null);
+  return { index, part:(line - rect.top) / rect.height, top:main.scrollTop, ratios };
 }
 
 export default function ComicReader({
@@ -56,12 +73,22 @@ export default function ComicReader({
   const togglePanel = kind => setPanel(prev => prev === kind ? null : kind);
   const [dlToast, setDlToast] = useState('');
 
-  const transferred = useHandoff(() => ({
-    context:currentChapter ? { chapterIndex, pageIndex, episodeName:currentChapter.name,
-      readingVersion:readingVersion(comicItem, detail) } : initialContext,
-    detail, pages:loadedChapter.current?.url === currentChapter?.url && loadedChapter.current?.pages === pages ? pages : null,
-    readMode, doublePage, rtlFlip, widthPx,
-  }));
+  const comicKey = `comic::${comicItem.sourceId}::${comicItem.detailUrl}`;
+  const handoff = useHandoff(() => {
+    const ready = loadedChapter.current?.chapter === currentChapter && loadedChapter.current?.pages === pages;
+    const position = ready && readMode === 'strip' ? stripPosition(stripRef.current, ratios) : null;
+    return {
+      key:comicKey, chapterUrl:currentChapter?.url,
+      context:currentChapter ? { chapterIndex, pageIndex:position?.index ?? pageIndex, episodeName:currentChapter.name,
+        readingVersion:readingVersion(comicItem, detail) } : initialContext,
+      detail, pages:ready ? pages : null, position,
+      readMode, doublePage, rtlFlip, widthPx,
+    };
+  });
+  const transferred = handoff?.key === comicKey ? handoff : null;
+  const [resume] = useState(() => transferred?.pages?.length &&
+    matchesReaderSnapshot(transferred, initialContext, readingVersion(comicItem, transferred.detail)) ? transferred : null);
+  const ratios = resume?.pages === pages ? resume.position?.ratios : null;
   const [readMode, setReadMode] = useState(transferred?.readMode || settings?.comicReadMode || 'strip'); // strip | page
   const [doublePage, setDoublePage] = useState(transferred?.doublePage ?? Boolean(settings?.comicDoublePage));
   const [rtlFlip, setRtlFlip] = useState(transferred?.rtlFlip ?? true);
@@ -81,6 +108,7 @@ export default function ComicReader({
     return () => { initial = false; off(); };
   }, []);
   const stripRef = useRef(null);
+  const pendingPosition = useRef(null);
   const rememberPage = useReadingAnchor(stripRef, 'img');
   const loadedChapter = useRef(null);
   const readerTopRef = useRef(null);
@@ -88,10 +116,20 @@ export default function ComicReader({
   const historyWriter = useRef(onSaveHistory);
   useEffect(() => { historyWriter.current = onSaveHistory; }, [onSaveHistory]);
 
-  const comicKey = `comic::${comicItem.sourceId}::${comicItem.detailUrl}`;
   const isFav = favorites.some((f) => f.key === comicKey);
 
+  useLayoutEffect(() => {
+    if (!resume) return;
+    loadedChapter.current = {chapter:resume.detail.chapters[chapterIndex], pages:resume.pages};
+    pendingPosition.current = resume.position;
+    setDetail(resume.detail);
+    setLoadingDetail(false);
+    setPages(resume.pages);
+    setPageIndex(Math.min(resume.context.pageIndex, resume.pages.length - 1));
+  }, []);
+
   useEffect(() => {
+    if (!detailAttempt && resume) return;
     let cancelled = false;
     setLoadingDetail(true);
     setDetailError('');
@@ -138,7 +176,7 @@ export default function ComicReader({
   };
 
   useEffect(() => {
-    if (!currentChapter) return undefined;
+    if (!currentChapter || (loadedChapter.current?.chapter === currentChapter && loadedChapter.current.pages === pages)) return;
     let cancelled = false;
 
     const load = async () => {
@@ -150,8 +188,7 @@ export default function ComicReader({
       const cacheKey = `${pageSourceId}::${currentChapter.url}`;
       const prefetch = prefetchCacheRef.current;
       try {
-        let res = !pageAttempt && transferred?.pages && chapterIndex === transferred.context?.chapterIndex
-          ? {ok:true, pages:transferred.pages} : prefetchCacheRef.current.get(cacheKey);
+        let res = prefetchCacheRef.current.get(cacheKey);
         if (!res) {
           res = await window.animeBox.comic.pages(pageSourceId, currentChapter);
         }
@@ -161,7 +198,7 @@ export default function ComicReader({
           setPages([]);
           setPageError(pageErrorMessage(res));
         } else {
-          loadedChapter.current = { url: currentChapter.url, pages: res.pages };
+          loadedChapter.current = { chapter:currentChapter, pages:res.pages };
           setPages(res.pages);
           setPageIndex(prev => Math.min(prev, res.pages.length - 1));
           // Silently prefetch next chapter pages
@@ -198,7 +235,7 @@ export default function ComicReader({
     return () => {
       cancelled = true;
     };
-  }, [comicItem.sourceId, detail?.resolvedSourceId, currentChapter?.sourceId, currentChapter?.url, pageAttempt]);
+  }, [comicItem.sourceId, detail?.resolvedSourceId, currentChapter, pageAttempt]);
 
   const savePosition = async record => {
     // Older page requests can settle after the latest one. Retry only the latest failure.
@@ -224,7 +261,7 @@ export default function ComicReader({
 
   // Preload next 5 images around current pageIndex
   useEffect(() => {
-    if (!pages.length || loadedChapter.current?.url !== currentChapter?.url || loadedChapter.current?.pages !== pages) return;
+    if (!pages.length || loadedChapter.current?.chapter !== currentChapter || loadedChapter.current?.pages !== pages) return;
     pages.slice(pageIndex + 1, pageIndex + 6).forEach((p) => {
       const img = new Image();
       img.src = p.url;
@@ -250,12 +287,37 @@ export default function ComicReader({
     }
   }, [pageIndex, pages, chapterIndex]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const strip = stripRef.current;
     const main = strip?.closest('main');
     if (!main || !pages.length || readMode !== 'strip') return;
     const images = [...strip.children];
-    if (pageIndex > 0) images[pageIndex]?.scrollIntoView({block: 'start'});
+    const saved = pendingPosition.current;
+    pendingPosition.current = null;
+    let cancel;
+    if (saved && images[saved.index]) {
+      const place = () => {
+        const rect = images[saved.index].getBoundingClientRect();
+        const line = main.getBoundingClientRect().top + main.clientHeight * .3;
+        const target = saved.top && rect.height
+          ? main.scrollTop + rect.top + rect.height * saved.part - line : saved.top;
+        if (Math.abs(main.scrollTop - target) > .5) main.scrollTop = Math.abs(target - saved.top) < .5 ? saved.top : target;
+      };
+      place();
+      // Correct lazy image placeholders until the reader takes over.
+      if (saved.top && window.ResizeObserver && images.slice(0,saved.index+1).some(img => !img.complete)) {
+        const observer = new window.ResizeObserver(place);
+        observer.observe(strip);
+        const inputs = ['wheel','pointerdown','keydown'];
+        const timer = setTimeout(() => cancel(), 4000);
+        cancel = () => {
+          observer.disconnect();
+          clearTimeout(timer);
+          for (const event of inputs) main.removeEventListener(event, cancel);
+        };
+        for (const event of inputs) main.addEventListener(event, cancel, {passive:true});
+      }
+    } else if (pageIndex > 0) images[pageIndex]?.scrollIntoView({block: 'start'});
     let frame;
     const track = () => {
       cancelAnimationFrame(frame);
@@ -266,7 +328,11 @@ export default function ComicReader({
       });
     };
     main.addEventListener('scroll', track);
-    return () => { main.removeEventListener('scroll', track); cancelAnimationFrame(frame); };
+    return () => {
+      cancel?.();
+      main.removeEventListener('scroll', track);
+      if (frame != null) cancelAnimationFrame(frame);
+    };
   }, [pages, readMode]);
 
   const stepPage = (delta) => {
@@ -503,12 +569,12 @@ export default function ComicReader({
       ) : readMode === 'strip' ? (
         <div className="flex flex-col items-center space-y-0">
           <div ref={stripRef} style={{ maxWidth: `${widthPx}px` }} className="w-full rounded-2xl overflow-hidden bg-black shadow-2xl">
-            {pages.map((pg) => (
+            {pages.map((pg,i) => (
               <img
                 key={pg.index}
                 src={pg.url}
                 alt={`P${pg.index + 1}`}
-                loading="lazy" style={{ aspectRatio: 'auto 2 / 3' }}
+                loading="lazy" style={{ aspectRatio: 'auto ' + (ratios?.[i] ?? '2 / 3') }}
                 className="w-full h-auto block select-none"
               />
             ))}

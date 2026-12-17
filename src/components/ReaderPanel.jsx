@@ -1,6 +1,15 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpDown, X } from 'lucide-react';
 
+// A chapter number alone is ambiguous across books and alternative editions.
+export function matchesReaderSnapshot(snapshot, context, version) {
+  const saved = snapshot?.context;
+  if (!saved || saved.readingVersion !== version || saved.chapterIndex !== context?.chapterIndex ||
+      saved.episodeName !== context?.episodeName || saved.readingVersion !== context?.readingVersion) return false;
+  const chapter = snapshot.detail?.chapters?.[saved.chapterIndex];
+  return !!chapter && chapter.url === snapshot.chapterUrl && chapter.name === saved.episodeName;
+}
+
 // A nonmodal top-layer panel stays in the viewport while the reader scrolls.
 // Keep the element inside the reader in the DOM for inherited themes and focus.
 export function ReaderPanel({ title, close, children, kind }) {

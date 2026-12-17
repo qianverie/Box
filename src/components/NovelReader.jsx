@@ -1,7 +1,7 @@
 import { fonts, readingLayout } from '../modules/novel/readingLayout.mjs';
 import { useHandoff } from '../core/useWorkspace';
 import { loadReadingDirectory, locateReadingChapter, readingMetadata, readingVersion } from '../core/readingWorks.mjs';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bookmark,
@@ -14,7 +14,7 @@ import {
   Type,
 } from 'lucide-react';
 import CrossMediaBar from './CrossMediaBar.jsx';
-import { ChapterPanel, ReaderPanel, useReadingAnchor } from './ReaderPanel.jsx';
+import { ChapterPanel, ReaderPanel, matchesReaderSnapshot, useReadingAnchor } from './ReaderPanel.jsx';
 import ChapterTickRail from './ChapterTickRail.jsx';
 
 const READER_THEMES = [
@@ -61,21 +61,30 @@ export default function NovelReader({
   const cacheGeneration = useRef(0);
 
   const snapshot = () => {
+    const ready = loaded?.key === novelKey && loaded.chapterIndex === chapterIndex && !!currentChapter;
+    const pending = attempt?.context || initialContext;
     const article = articleRef.current;
     const main = article?.closest('main');
-    let scrollRatio = loaded?.scrollRatio || 0;
-    if (article && main && article.offsetHeight > main.clientHeight) {
+    let scrollRatio = ready ? loaded.scrollRatio : firstLoad.current ? pending?.scrollRatio || 0 : 0;
+    if (ready && main && article.offsetHeight > main.clientHeight) {
       const distance = main.getBoundingClientRect().top - article.getBoundingClientRect().top;
       scrollRatio = Math.max(0, Math.min(1, distance / (article.offsetHeight - main.clientHeight)));
     }
     return {
-      context:currentChapter ? { chapterIndex, episodeName:currentChapter.name, scrollRatio,
-        readingVersion:readingVersion(novelItem, detail) } : initialContext,
-      detail, text:loaded?.chapterIndex === chapterIndex ? chapterText : '', theme, fontSize, lineHeight,
+      key:novelKey, chapterUrl:currentChapter?.url,
+      context:ready ? { ...loaded, scrollRatio } : currentChapter
+        ? { chapterIndex, episodeName:currentChapter.name, scrollRatio, readingVersion:readingVersion(novelItem, detail) }
+        : pending,
+      position:ready && main ? { top:main.scrollTop, width:article.offsetWidth, height:article.offsetHeight } : null,
+      detail, text:ready ? chapterText : '', theme, fontSize, lineHeight,
       cacheState, layout,
     };
   };
-  const transferred = useHandoff(snapshot);
+  const novelKey = `novel::${novelItem.sourceId}::${novelItem.detailUrl}`;
+  const handoff = useHandoff(snapshot);
+  const transferred = handoff?.key === novelKey ? handoff : null;
+  const [resume] = useState(() => transferred?.text &&
+    matchesReaderSnapshot(transferred, initialContext, readingVersion(novelItem, transferred.detail)) ? transferred : null);
   const [theme, setTheme] = useState(transferred?.theme || settings?.readerTheme || 'obsidian');
   const [fontSize, setFontSize] = useState(transferred?.fontSize || settings?.readerFontSize || 18);
   const [lineHeight, setLineHeight] = useState(transferred?.lineHeight || settings?.readerLineHeight || 1.85);
@@ -129,7 +138,6 @@ export default function NovelReader({
   const firstLoad = useRef(true);
   const topRef = useRef(null);
 
-  const novelKey = `novel::${novelItem.sourceId}::${novelItem.detailUrl}`;
   const isFav = favorites.some((f) => f.key === novelKey);
   const activeTheme = READER_THEMES.find((t) => t.id === theme) || READER_THEMES[0];
 
@@ -142,7 +150,20 @@ export default function NovelReader({
     };
   }, []);
 
+  // Commit a transferred chapter before paint. ViewFrame resets its scroll
+  // during the first layout pass, so apply the position on the next commit.
+  useLayoutEffect(() => {
+    if (!resume) return;
+    setDetail(resume.detail);
+    setLoadingDetail(false);
+    setChapterText(resume.text);
+    setCacheState(resume.cacheState);
+    setLoaded(resume.context);
+    firstLoad.current = false;
+  }, []);
+
   useEffect(() => {
+    if (!attempt && resume) return;
     let cancelled = false;
     setLoadingDetail(true);
     setDetailError('');
@@ -227,7 +248,7 @@ export default function NovelReader({
   );
 
   useEffect(() => {
-    if (!currentChapter) return undefined;
+    if (!currentChapter || (loaded?.key === novelKey && loaded.chapterIndex === chapterIndex)) return;
     let cancelled = false;
 
     const loadChapter = async () => {
@@ -237,8 +258,7 @@ export default function NovelReader({
       const generation = cacheGeneration.current;
       const key = `${contentSource}::${contentUrl}::${currentChapter.url}::${currentChapter.name}`;
       try {
-        let res = !attempt && firstLoad.current && transferred?.text && chapterIndex === transferred.context?.chapterIndex
-          ? {ok:true, text:transferred.text, cacheState:transferred.cacheState} : prefetchRef.current.get(key);
+        let res = prefetchRef.current.get(key);
         if (!res) {
           res = await window.animeBox.novel.chapterContent(contentSource, currentChapter, contentUrl);
         }
@@ -302,13 +322,16 @@ export default function NovelReader({
     };
   }, [novelKey, contentSource, contentUrl, currentChapter?.url, currentChapter?.name, chapterIndex]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!loaded || loaded.key !== novelKey || loaded.chapterIndex !== chapterIndex) return;
     const article = articleRef.current;
     const main = article?.closest('main');
     const top = () => main.scrollTop + article.getBoundingClientRect().top - main.getBoundingClientRect().top;
     const span = () => Math.max(1, article.offsetHeight - main.clientHeight);
-    if (main && loaded.scrollRatio > 0) main.scrollTop = top() + loaded.scrollRatio * span();
+    const saved = loaded === resume?.context && resume.position;
+    if (main && saved && saved.width === article.offsetWidth && saved.height === article.offsetHeight) {
+      main.scrollTop = saved.top;
+    } else if (main && loaded.scrollRatio > 0) main.scrollTop = top() + loaded.scrollRatio * span();
     let timer, position = loaded.scrollRatio, latest;
     const flush = async () => {
       clearTimeout(timer);
@@ -455,6 +478,7 @@ export default function NovelReader({
     if (!document.activeElement?.closest('[data-chapter-rail]')) topRef.current?.focus({preventScroll:true});
     if (ttsSpeaking) setActiveParaIdx(-1);
     setDetailError('');
+    firstLoad.current = false;
     setChapterIndex(idx);
     const main = topRef.current?.closest('main');
     if (main) main.scrollTop = 0;

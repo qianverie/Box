@@ -11,6 +11,7 @@ async function mountReader(t, type, write, options = {}) {
   window.HTMLElement.prototype.scrollIntoView = () => {};
   const main = document.querySelector('main');
   Object.defineProperty(main, 'clientHeight', { value: 400 });
+  options.measure?.(window, main);
   const globals = { window, document, Image: window.Image, IS_REACT_ACT_ENVIRONMENT: true };
   const before = Object.getOwnPropertyDescriptors(global);
   Object.assign(global, globals);
@@ -32,8 +33,9 @@ async function mountReader(t, type, write, options = {}) {
   const source = fs.readFileSync(require.resolve(path), 'utf8');
   const { code } = require('esbuild').transformSync(source, { loader: 'jsx', format: 'cjs' });
   const mod = { exports: {} };
+  let capture, handoff;
   const stubs = {
-    '../core/useWorkspace': { useHandoff: () => null },
+    '../core/useWorkspace': { useHandoff: read => { capture = read; return handoff; } },
     '../core/readingWorks.mjs': await import('../src/core/readingWorks.mjs'),
     '../modules/novel/readingLayout.mjs': await import('../src/modules/novel/readingLayout.mjs'),
     './CrossMediaBar.jsx': () => null,
@@ -63,19 +65,30 @@ async function mountReader(t, type, write, options = {}) {
   Object.assign(window.animeBox[type], options.api);
   const calls = [];
   root = require('react-dom/client').createRoot(main);
-  await act(async () => root.render(React.createElement(mod.exports.default, {
-    [type + 'Item']: options.item || { sourceId: 'sample', title: '作品', detailUrl: 'https://fixture.invalid/' },
-    initialContext:options.context,
-    settings: { comicReadMode: 'page' }, favorites: [],
-    onSaveHistory: row => { calls.push(row); return write(calls.length, row); },
-  })));
+  function Frame({context}) {
+    // The actual ViewFrame resets the shared <main> after its child mounts.
+    React.useLayoutEffect(() => { main.scrollTop = 0; }, []);
+    return React.createElement(mod.exports.default, {
+      [type + 'Item']: options.item || { sourceId: 'sample', title: '作品', detailUrl: 'https://fixture.invalid/' },
+      initialContext:context,
+      settings: { comicReadMode: 'page', ...options.settings }, favorites: [],
+      onSaveHistory: row => { calls.push(row); return write(calls.length, row); },
+    });
+  }
+  const mount = context => act(async () => root.render(React.createElement(Frame,{context})));
+  await mount(options.context);
   const article = main.querySelector('article');
-  if (article) {
+  if (article && !options.measure) {
     Object.defineProperty(article, 'offsetHeight', { value: 1400 });
     article.getBoundingClientRect = () => ({ top: -main.scrollTop });
   }
   return {
-    calls, close, main,
+    calls, close, main, capture:() => capture(),
+    reopen:async (saved=capture(), context=saved.context) => {
+      await act(async () => root.render(null));
+      handoff = structuredClone(saved);
+      await mount(context);
+    },
     scroll: ratio => {
       main.scrollTop = ratio * 1000;
       main.dispatchEvent(new window.Event('scroll'));
@@ -86,6 +99,90 @@ async function mountReader(t, type, write, options = {}) {
     }),
   };
 }
+
+test('returning to a novel restores the exact scroll before and inside the article without loading again', async t => {
+  let requests = 0;
+  const reader = await mountReader(t,'novel',()=>true,{
+    context:{chapterIndex:1},
+    api:{chapterContent:async () => ({ok:true,text:'原文 ' + (++requests)})},
+    measure(win,main) {
+      Object.defineProperty(win.HTMLElement.prototype,'offsetHeight',{get(){return this.tagName==='ARTICLE' ? 1400 : 0;}});
+      win.HTMLElement.prototype.getBoundingClientRect = function() {
+        return {top:this.tagName==='ARTICLE' ? 130 - main.scrollTop : 0};
+      };
+    },
+  });
+  for (const top of [28,475,940]) {
+    reader.main.scrollTop = top;
+    await reader.reopen();
+    assert.equal(reader.main.scrollTop, top);
+    assert.equal(reader.main.querySelector('article h2').textContent,'第二章');
+    assert.match(reader.main.textContent,/原文 1/);
+    assert.equal(requests,1);
+  }
+  await reader.click('上一章');
+  assert.match(reader.main.textContent,/原文 2/);
+  assert.equal(reader.main.scrollTop,0);
+});
+
+test('a strip returns to the same point inside an image, including the first, before scroll events fire', async t => {
+  const reader = await mountReader(t,'comic',()=>true,{
+    settings:{comicReadMode:'strip'},
+    measure(win,main) {
+      win.HTMLImageElement.prototype.getBoundingClientRect = function() {
+        const top = 110 + (Number(this.alt.slice(1))-1)*500 - main.scrollTop;
+        return {top,height:500,bottom:top+500};
+      };
+    },
+  });
+  for (const [top,page] of [[170,0],[870,1],[1270,2]]) {
+    reader.main.scrollTop = top;
+    await reader.reopen();
+    assert.equal(reader.main.scrollTop,top);
+    assert.equal(reader.calls.at(-1).pageIndex,page);
+  }
+});
+
+test('leaving while a selected chapter is loading keeps the choice without reusing any previous text', async t => {
+  let offline = true;
+  const reader = await mountReader(t,'novel',()=>true,{
+    context:{chapterIndex:0,scrollRatio:.6},
+    api:{chapterContent:async (_,chapter) => offline ? new Promise(()=>{}) : {ok:true,text:chapter.url}},
+  });
+  await reader.click('目录 (2)');
+  await reader.click('第二章');
+  const saved = reader.capture();
+  assert.equal(saved.text,'');
+  assert.equal(saved.context.chapterIndex,1);
+  assert.equal(saved.context.scrollRatio,0);
+  offline = false;
+  await reader.reopen(saved);
+  assert.equal(reader.main.querySelector('article p').textContent,'two');
+});
+
+test('comic page mode preserves the spread and direction and drops the old pages on chapter change', async t => {
+  const reader = await mountReader(t,'comic',()=>true);
+  await reader.click('阅读设置');
+  await reader.click('单页');
+  await reader.click('右→左 (日漫)');
+  await reader.click('下一页');
+  await reader.reopen();
+  assert.deepEqual([...reader.main.querySelectorAll('img')].map(img=>img.alt),['P3','P4']);
+  await reader.click('下一话');
+  assert.match(reader.main.querySelector('img').src,/two\/0$/);
+  assert.equal(reader.calls.at(-1).pageIndex,0);
+});
+
+for (const media of ['novel','comic']) test(media+' refuses a different chapter at the same saved index', async t => {
+  const reader = await mountReader(t,media,()=>true);
+  const saved = reader.capture();
+  saved.detail.chapters[0].url = 'changed';
+  saved.text = 'stale';
+  saved.pages = [{index:0,url:'https://fixture.invalid/stale'}];
+  await reader.reopen(saved);
+  if (media === 'novel') assert.match(reader.main.querySelector('article').textContent,/正文 第一章/);
+  else assert.match(reader.main.querySelector('img').src,/changed\/0$/);
+});
 
 const backup = {sourceId:'second', sourceName:'隐私站乙', title:'作品', author:'作者', detailUrl:'https://second.invalid/book'};
 const original = {sourceId:'first', sourceName:'隐私站甲', title:'作品', author:'作者', detailUrl:'https://first.invalid/book', readingAlternates:[backup]};

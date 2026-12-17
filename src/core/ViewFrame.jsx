@@ -18,7 +18,7 @@ export function usePageState(field, initial) {
   return [value, setValue];
 }
 
-export default function ViewFrame({ views, page, scope, detail, children, ...props }) {
+export default function ViewFrame({ views, page, scope, detail, children, hidden, ...props }) {
   const ref = useRef(null);
   const state = useMemo(() => {
     if (!page || detail) return null;
@@ -27,6 +27,7 @@ export default function ViewFrame({ views, page, scope, detail, children, ...pro
   }, [views, page, detail, scope]);
 
   useLayoutEffect(() => {
+    if (hidden) return;
     const box = ref.current;
     const main = box.closest('main');
     if (!main) return;
@@ -88,7 +89,7 @@ export default function ViewFrame({ views, page, scope, detail, children, ...pro
       main.removeEventListener('scroll', save);
       box.removeEventListener('click', select, true);
     };
-  }, [page, state, views]);
+  }, [page, state, views, hidden]);
 
-  return <div {...props} ref={ref}><Page.Provider value={state}>{children}</Page.Provider></div>;
+  return <div {...props} hidden={hidden} ref={ref}><Page.Provider value={state}>{children}</Page.Provider></div>;
 }

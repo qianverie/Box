@@ -114,6 +114,82 @@ for(const popup of [true,false]) test('background search preserves reader, draft
   assert.equal(state.search.loading,false);
 });
 
+function switching(t) {
+  let workspace, event, cacheChange, registry;
+  const {useWorkspace}=load('core/useWorkspace.js',{'./navigation.mjs':navigation,'../modules':{useModules:()=>registry}});
+  const mount=render(t,()=>{workspace=useWorkspace(null);return null;});
+  window.animeBox={
+    windows:{onEvent:fn=>{event=fn;return ()=>{};},command:async()=>true},
+    cache:{onChanged:fn=>{cacheChange=fn;return ()=>{};}},
+  };
+  function configure(disabled) {
+    const all=['novel','comic','music'].map(id=>({id, enabled:id!==disabled,
+      landing:id==='music'?'flow':'discover',accepts:page=>!!page}));
+    registry={all, get:id=>all.find(mod=>mod.id===id&&mod.enabled),searchTarget:()=>null};
+    mount();
+  }
+  configure();
+  return {
+    get state(){return workspace;}, configure,
+    open(...args){act(()=>workspace.open(...args));workspace.handoff.capture.current=null;},
+    capture(value){workspace.handoff.capture.current=()=>value;},
+    event(data){act(()=>event(data));workspace.handoff.capture.current=null;},
+    clear(id){act(()=>cacheChange({cleared:[id]}));},
+  };
+}
+
+test('plain switches resume independent readers, explicit Back and a new destination end them',t=>{
+  const ui=switching(t);
+  ui.open('novel','search',{item:{title:'甲'}});
+  ui.capture({text:'段落',context:{chapterIndex:21,scrollRatio:.53}});
+  ui.open('music');
+  const flow=ui.state.views;
+  ui.open('comic','library',{item:{title:'乙'}});
+  ui.capture({pages:[{url:'test'}],context:{chapterIndex:12,pageIndex:7}});
+  assert.equal(ui.state.parkedFlow,flow);
+  ui.open('welcome');
+  ui.open('novel');
+  assert.equal(ui.state.subPage,'search');
+  assert.equal(ui.state.detail.item.title,'甲');
+  assert.equal(ui.state.detail.context.scrollRatio,.53);
+  assert.equal(ui.state.handoff.state.text,'段落');
+  assert.deepEqual(ui.state.views,{});
+  ui.open('novel'); // Explicit closeDetail from the mounted reader.
+  assert.equal(ui.state.detail,null);
+  ui.open('comic');
+  assert.equal(ui.state.subPage,'library');
+  assert.equal(ui.state.detail.context.pageIndex,7);
+  ui.open('novel');
+  assert.equal(ui.state.detail,null);
+  ui.open('comic','search');
+  assert.equal(ui.state.detail,null);
+  assert.equal(ui.state.handoff.state,undefined);
+  ui.open('music');
+  assert.equal(ui.state.views,flow);
+  assert.equal(ui.state.parkedFlow,null);
+});
+
+test('reader return after a popup recall, cache clear, account switch or module disable',t=>{
+  const ui=switching(t);
+  ui.open('novel','discover',{item:{title:'甲'}});
+  ui.capture({text:'段落',context:{chapterIndex:8}});
+  ui.event({type:'closed',id:'music',snapshot:{page:'flow',views:{flow:{}}}});
+  assert.equal(ui.state.hasReader('novel'),true);
+  ui.clear('novel');
+  ui.open('novel');
+  assert.equal(ui.state.detail.context.chapterIndex,8);
+  assert.equal(ui.state.handoff.state,undefined);
+  assert.ok(ui.state.parkedFlow);
+  ui.event({type:'refresh-audio-access'});
+  assert.equal(ui.state.parkedFlow,null);
+  ui.open('music');
+  ui.configure('novel');
+  assert.equal(ui.state.hasReader('novel'),false);
+  ui.configure();
+  ui.open('novel');
+  assert.equal(ui.state.detail,null);
+});
+
 test('a disabled module forgets both submitted and draft queries and rejects late results',()=>{
   const {searchReducer} = navigation;
   const token=Symbol();

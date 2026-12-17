@@ -7,7 +7,7 @@ export function prepare({page}) {
 }
 
 export default function MusicEntry({
-  navigation: { subPage, setSubPage, detail, closeDetail, runSearchForDomain, renderDownloadsCenter },
+  navigation: { active = true, subPage, setSubPage, detail, closeDetail, runSearchForDomain, renderDownloadsCenter },
   library: { favorites, handleToggleFavorite },
   player: { transport, audioQueue, audioIndex, resolvedTrack, audioCurrentTime, playMusicTrack, playing, enqueueNext },
   search: { submittedQuery, searchLoading, searchResults },
@@ -17,6 +17,7 @@ export default function MusicEntry({
       renderDownloadsCenter()
     ) : (
       <MusicView
+        active={active}
         subPage={detail && subPage !== 'flow' ? 'stage' : subPage}
         startFocused={!!detail?.stage}
         searchQuery={submittedQuery}

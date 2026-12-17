@@ -63,12 +63,23 @@ export function useWorkspace(boot) {
   const memories = useRef(new Map(boot?.views ? [[popup,boot.views]] : []));
   const [, refreshViews] = useReducer(n => n + 1, 0);
   const sites = useRef(null);
+  // The open book is a one-window reading session, separate from the list
+  // underneath it. Never persist its chapter text or page URLs in views.
+  const readers = useRef(new Map());
+  const [parkedFlow, parkFlow] = useState(null);
   const unavailable = route.domain !== 'welcome' && !registry.get(route.domain);
   const { domain, pages, detail } = unavailable ? initialRoute : route;
   if (!memories.current.has(domain)) memories.current.set(domain, {});
   const views = memories.current.get(domain);
-  function saveTabs() {
+  function leaveFor(id) {
+    if (id === 'music') parkFlow(null);
+    if (id === domain) return;
+    if (domain === 'music' && pages.music === 'flow') parkFlow(views);
     if (domain === 'platforms') sites.current = capture.current?.() ?? state ?? sites.current;
+    if ((domain === 'novel' || domain === 'comic') && detail?.item) {
+      const saved = snapshot();
+      readers.current.set(domain, {page:saved.page, detail:saved.detail, state:saved.state});
+    }
   }
   const current = useRef(null);
   const ready = useRef(false);
@@ -78,10 +89,22 @@ export function useWorkspace(boot) {
       if (id !== 'welcome' && !registry.get(id)) memories.current.delete(id);
     }
     if (!registry.get('platforms')) sites.current = null;
+    if (!registry.get('music')) parkFlow(null);
+    for (const id of readers.current.keys()) {
+      if (!registry.get(id)) readers.current.delete(id);
+    }
     for (const m of registry.all) {
       if (!m.enabled) clearSearch(m.id, 'forget');
     }
   }, [registry, unavailable]);
+  useEffect(() => window.animeBox.cache?.onChanged?.(({cleared, updated, enabled}) => {
+    const discard = id => cleared?.includes(id) || (updated === id && !enabled);
+    if (discard('music')) parkFlow(null);
+    for (const [id, book] of readers.current) {
+      // Keep the route and reading progress, release the cached payload.
+      if (discard(id)) book.state = undefined;
+    }
+  }), []);
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(''), 4800);
@@ -103,9 +126,13 @@ export function useWorkspace(boot) {
   function open(id, page, nextDetail) {
     if (forward(id, page || nextDetail ? { page, detail:nextDetail } : null)) return;
     if (!registry.get(id) && id !== 'welcome') return;
-    saveTabs();
-    setState(id === 'platforms' ? sites.current : undefined);
-    setRoute(prev => navigate(registry, prev, id, page, nextDetail));
+    leaveFor(id);
+    // Only a plain switch resumes a reader. A specific destination (new
+    // book, search, tab or Back) always wins and consumes any saved session.
+    const book = page == null && nextDetail == null && readers.current.get(id);
+    readers.current.delete(id);
+    setState(id === 'platforms' ? sites.current : book?.state);
+    setRoute(prev => navigate(registry, prev, id, book?.page ?? page, book?.detail ?? nextDetail));
   }
   const openDefault = () => setRoute(prev => prev.domain === 'welcome' && registry.preferred
     ? navigate(registry, prev, registry.preferred.id) : prev);
@@ -197,8 +224,12 @@ export function useWorkspace(boot) {
       command('cancel', null, domain).catch(() => {});
       if (data) {
         setDetached(ids => ids.filter(id => id !== domain));
-        setRoute(prev => prev.domain === 'welcome' ? route : prev);
-        setState(data.state);
+        if (current.current.route.domain === 'welcome') {
+          setRoute(navigate(registry, route, domain, data.page, data.detail));
+          setState(data.state);
+        } else if ((domain === 'novel' || domain === 'comic') && data.detail?.item) {
+          readers.current.set(domain, {page:data.page, detail:data.detail, state:data.state});
+        }
       }
       setNotice('独立窗口打开失败，请稍后重试');
     } finally { setBusy(false); }
@@ -213,6 +244,7 @@ export function useWorkspace(boot) {
       for (const field of changed) {
         const affected = fields[field];
         if (!affected) continue;
+        readers.current.delete(affected);
         if (affected === 'platforms') sites.current = null;
         else clearSearch(affected);
         memories.current.delete(affected);
@@ -224,6 +256,7 @@ export function useWorkspace(boot) {
       }
     }
     if (type === 'refresh-audio-access') {
+      parkFlow(null);
       memories.current.delete('music');
       if (domain === 'music') refreshViews();
     }
@@ -236,7 +269,8 @@ export function useWorkspace(boot) {
     setDetached(ids => ids.filter(k => k !== id));
     if (failed) setNotice(back ? '独立窗口启动失败，已恢复原页面' : '独立窗口意外关闭，可重新打开模块继续');
     if (!back || !registry.get(id)) return;
-    saveTabs();
+    leaveFor(id);
+    readers.current.delete(id);
     if (back.views) memories.current.set(id, back.views);
     if (id === 'platforms') sites.current = back.state;
     setState(back.state);
@@ -255,6 +289,7 @@ export function useWorkspace(boot) {
   }, []);
   return {
     domain, pages, subPage: pages[domain], detail, views, revision, open, openDefault, runSearchForDomain,
+    parkedFlow, hasReader:id => readers.current.has(id),
     setSubPage: page => open(domain, page),
     search, setSearchQuery: value => dispatch({ type: 'draft', id: target?.id, value }),
     setSearchScope: value => dispatch({ type: 'scope', id: target?.id, value }),

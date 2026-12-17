@@ -8,6 +8,7 @@ export function createMeter(canvas, transport, reduce, wake) {
   const levels = new Float32Array(BAND_COUNT);
   let width = 0,
     height = 0,
+    active = true,
     unsubscribe,
     lit = false,
     stamp = 0,
@@ -32,7 +33,7 @@ export function createMeter(canvas, transport, reduce, wake) {
     wake();
   }
   function sync() {
-    const on = width > 0 && height > 0 && !reduce.matches && !document.hidden;
+    const on = active && width > 0 && height > 0 && !reduce.matches && !document.hidden;
     if (on && !unsubscribe) unsubscribe = transport.spectrum.watch(receive);
     if (!on && unsubscribe) {
       unsubscribe();
@@ -90,6 +91,10 @@ export function createMeter(canvas, transport, reduce, wake) {
   }
   return {
     draw,
+    setActive(value) {
+      active = value;
+      sync();
+    },
     get bass() {
       return bass;
     },

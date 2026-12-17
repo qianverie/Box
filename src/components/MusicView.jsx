@@ -39,7 +39,7 @@ function formatCount(n) {
 }
 
 export default function MusicView({
-  transport, audioQueue, audioIndex, onChangePage, startFocused,
+  active = true, transport, audioQueue, audioIndex, onChangePage, startFocused,
   subPage, // 'discover' | 'search' | 'library' | 'sources' | 'stage'
   searchQuery,
   searchLoading,
@@ -315,13 +315,18 @@ export default function MusicView({
   };
 
   useEffect(() => {
-    if (loginModalOpen && loginTab === 'qr') {
+    if (!active || !loginModalOpen) {
+      if (loginModalOpen) setLoginModalOpen(false);
+      setCookieInput('');
+      setCookieError('');
+    }
+    if (active && loginModalOpen && loginTab === 'qr') {
       startQrFlow();
     } else {
       stopQrPolling();
     }
     return () => stopQrPolling();
-  }, [loginModalOpen, loginTab]);
+  }, [active, loginModalOpen, loginTab]);
 
   const handleOpenWebLogin = async () => {
     setWebLoginPending(true);
@@ -425,7 +430,7 @@ export default function MusicView({
   };
 
   useEffect(() => {
-    if (subPage !== 'library' && !playlistPlace) return;
+    if (!active || (subPage !== 'library' && !playlistPlace)) return;
     const back = event => {
       if (event.defaultPrevented || event.isComposing || event.repeat ||
         (event.key !== 'Escape' && event.key !== 'BrowserBack' && !(event.altKey && event.key === 'ArrowLeft')) ||
@@ -438,7 +443,7 @@ export default function MusicView({
     };
     window.addEventListener('keydown', back);
     return () => window.removeEventListener('keydown', back);
-  }, [subPage, loginModalOpen, playlistPlace, loadingPlaylist, onChangePage, removeId]);
+  }, [active, subPage, loginModalOpen, playlistPlace, loadingPlaylist, onChangePage, removeId]);
 
   const editList = async (action, id) => {
     if (editingList) return;
@@ -528,7 +533,7 @@ export default function MusicView({
   };
 
   const renderLoginModal = () => {
-    if (!loginModalOpen) return null;
+    if (!active || !loginModalOpen) return null;
     // Keep the login dialog above the player and the workspace chrome.
     return createPortal(
       <div
@@ -873,7 +878,7 @@ export default function MusicView({
   if (subPage === 'flow') {
     return <>
       <FlowPlayer key={neteaseStatus.profile?.userId || 'guest'}
-        place={flowPlace}
+        active={active} place={flowPlace}
         transport={transport} queue={audioQueue} index={audioIndex} resolved={resolvedTrack}
         onPlay={onPlayTrack} onNext={onQueueNext} onFavorite={onToggleFavorite}
         account={neteaseStatus} online={userNeteasePlaylists} local={playlists} favorites={favorites}

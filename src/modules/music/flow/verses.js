@@ -5,6 +5,7 @@ export function createVerses(panel, syncButton, reduce, onCue, onSeek) {
   const needle = panel.querySelector('#lyricNeedle');
   let lines = [],
     centers = [],
+    active = true,
     playing = -1,
     selected = -1,
     preview = false,
@@ -88,7 +89,7 @@ export function createVerses(panel, syncButton, reduce, onCue, onSeek) {
     frame = requestAnimationFrame(move);
   }
   function measure() {
-    if (!lines.length || !panel.clientHeight) return;
+    if (!active || !lines.length || !panel.clientHeight) return;
     const items = Array.from(strip.children);
     lead = panel.clientHeight * 0.5;
     step = panel.clientHeight * 0.154;
@@ -120,12 +121,15 @@ export function createVerses(panel, syncButton, reduce, onCue, onSeek) {
     go(last);
     restore = setTimeout(sync, 4200);
   }
-  function clear() {
+  function suspend() {
     stop();
     exitPreview();
     if (drag && panel.hasPointerCapture(drag.id)) panel.releasePointerCapture(drag.id);
     drag = null;
     panel.classList.remove('dragging');
+  }
+  function clear() {
+    suspend();
     playing = selected = -1;
     visible = [];
     centers = [];
@@ -154,7 +158,7 @@ export function createVerses(panel, syncButton, reduce, onCue, onSeek) {
     }
     strip.append(fragment);
     measure();
-    if (!reduce.matches)
+    if (active && !reduce.matches)
       panel.animate(
         [
           { opacity: 0.12, translate: '18px 0' },
@@ -167,7 +171,7 @@ export function createVerses(panel, syncButton, reduce, onCue, onSeek) {
     if (!lines.length) return;
     if (index !== playing) {
       playing = index;
-      if (!preview) go(playing);
+      if (active && !preview) go(playing);
     }
     const a = lines[index]?.time || 0,
       b = lines[index + 1]?.time ?? duration;
@@ -229,6 +233,11 @@ export function createVerses(panel, syncButton, reduce, onCue, onSeek) {
   });
   return {
     load,
+    setActive(value) {
+      active = value;
+      if (active) measure();
+      else suspend();
+    },
     follow,
     shift,
     clear,

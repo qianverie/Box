@@ -55,7 +55,8 @@ function Workspace({ boot }) {
   const videoEnabled = !!registry.get('video');
   const musicEnabled = !!registry.get('music');
   const {
-    domain, pages, subPage, detail, views, revision, open: handleDomainChange, openDefault, setSubPage,
+    domain, pages, subPage, detail, views, revision, parkedFlow, hasReader,
+    open: handleDomainChange, openDefault, setSubPage,
     search, runSearchForDomain, resetSearch, setSearchQuery, setSearchScope, clearSearch,
     detached, detach, busy, recall, notice, notify, handoff,
   } = useWorkspace(boot);
@@ -68,7 +69,9 @@ function Workspace({ boot }) {
     handleDomainChange('welcome');
   };
   useEffect(() => { if (domain !== 'welcome') setOverview(false); }, [domain]);
-  const musicFlow = domain === 'music' && subPage === 'flow' && !mini;
+  const onFlow = domain === 'music' && subPage === 'flow';
+  const musicFlow = onFlow && !mini;
+  const flowViews = onFlow ? views : musicEnabled && !detached.includes('music') && parkedFlow;
   const compactable = domain === 'music' || (!!detail?.item && ['comic','novel','video'].includes(domain));
   const toggleMini = () => {
     command('compact', !mini);
@@ -290,6 +293,7 @@ function Workspace({ boot }) {
   function prepareModule(id, selected) {
     const mod = registry.get(id);
     if (!mod || mod.hidden || mod.kind === 'web' || detached.includes(id) || id === domain) return;
+    if (hasReader(id) || (id === 'music' && parkedFlow)) return;
     const page = mod.accepts(pages[id]) ? pages[id] : mod.landing;
     prepareEntry(mod, selected ? {page} : null);
     if (!selected) return;
@@ -335,10 +339,43 @@ function Workspace({ boot }) {
     />
   );
 
+  function renderModule(id, page, current, active = true) {
+    return <Handoff.Provider value={active ? handoff : null}>
+      <ModuleHost
+        module={registry.get(id)}
+        onHome={goHome}
+        services={{
+          navigation: {
+            active, subPage:page, setSubPage, detail:current, runSearchForDomain, renderDownloadsCenter,
+            openDetail: (item, context) => openItem(id, item, context),
+            closeDetail: () => handleDomainChange(id),
+          },
+          library: {
+            settings, favorites, history, setFavorites, setHistory, onMigrate: setMigration,
+            handleToggleFavorite, handleSaveHistory, handleUpdateSettings,
+          },
+          video: { ...video, sources, setSources },
+          player: {
+            audioQueue, audioIndex, resolvedTrack, audioCurrentTime,
+            transport:player.transport, playMusicTrack, playing:player.playing, enqueueNext:player.enqueueNext, pauseGlobalAudio, openStage,
+          },
+          search: {
+            submittedQuery: search.query,
+            searchScope: search.scope, searchLoading: search.loading,
+            searchResults: search.results, setSearchScope, clearSearch,
+          },
+        }}
+      />
+    </Handoff.Provider>;
+  }
+
   return (
     <div className="h-screen w-screen flex flex-col bg-[#07080c] text-zinc-100 overflow-hidden select-none">
       <Frame home={home} domain={domain} detached={detached} onPrepare={prepareModule}
-        onOpen={id => id === 'welcome' ? goHome() : handleDomainChange(id)}>
+        onOpen={id => {
+          if (id === 'welcome') goHome();
+          else if (id !== domain || (id !== 'novel' && id !== 'comic')) handleDomainChange(id);
+        }}>
       <Bar
         audioDockRef={setAudioDock}
         {...{detached,detach,busy,recall,mini,toggleMini,compactable}}
@@ -362,12 +399,11 @@ function Workspace({ boot }) {
       {!!issues.length && !mini && !notice && <div role="status" className={'py-2 text-center text-sm ' + (home ? 'absolute bottom-4 inset-x-4 z-50 bg-zinc-900 text-white' : '')}>
         {issues.join('、')}读取失败 <button className="ml-3 underline cursor-pointer" onClick={data.retry}>重试</button>
       </div>}
-      {!home && <main data-section={domain} data-view={detail ? "detail" : subPage} data-compact={mini ? domain : undefined} hidden={mini && domain === 'music'} className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
-        <ViewFrame views={views} page={subPage} detail={!!detail && !(domain === 'music' && subPage === 'flow')}
+      {(!home || flowViews) && <main data-section={domain} data-view={detail ? "detail" : subPage} data-compact={mini ? domain : undefined} hidden={home || (mini && domain === 'music')} className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
+        {!home && !onFlow && <ViewFrame views={views} page={subPage} detail={!!detail}
           scope={searchPage ? JSON.stringify([search.query,search.scope]) : ''}
           key={JSON.stringify([domain, subPage, detail?.item?.detailUrl, detail?.stage, revision])}
-          className={domain === 'music' && subPage === 'flow' ? undefined : 'anim-page'}
-          style={musicFlow ? {height:'100%', overflow:'hidden'} : undefined}
+          className="anim-page"
         >
           {searchPage && <SearchField target={registry.get(domain)}
             value={search.draft} onChange={setSearchQuery} onClear={resetSearch} filled={!!search.query}
@@ -395,36 +431,15 @@ function Workspace({ boot }) {
               onOpenMusicStage={openStage}
               onUsageMetaChange={(next) => setUsageStats(next)}
             />
-          ) : (
-            <Handoff.Provider value={handoff}>
-            <ModuleHost
-              module={registry.get(domain)}
-              onHome={goHome}
-              services={{
-                navigation: {
-                  subPage, setSubPage, detail, runSearchForDomain, renderDownloadsCenter,
-                  openDetail: (item, context) => openItem(domain, item, context),
-                  closeDetail: () => handleDomainChange(domain),
-                },
-                library: {
-                  settings, favorites, history, setFavorites, setHistory, onMigrate: setMigration,
-                  handleToggleFavorite, handleSaveHistory, handleUpdateSettings,
-                },
-                video: { ...video, sources, setSources },
-                player: {
-                  audioQueue, audioIndex, resolvedTrack, audioCurrentTime,
-                  transport:player.transport, playMusicTrack, playing:player.playing, enqueueNext:player.enqueueNext, pauseGlobalAudio, openStage,
-                },
-                search: {
-                  submittedQuery: search.query,
-                  searchScope: search.scope, searchLoading: search.loading,
-                  searchResults: search.results, setSearchScope, clearSearch,
-                },
-              }}
-            />
-            </Handoff.Provider>
-          )}
-        </ViewFrame>
+          ) : renderModule(domain, subPage, detail)}
+        </ViewFrame>}
+        {/* Keep just the dial's DOM across module switches. Hidden pages own
+            neither the shared scroll position nor the active window handoff. */}
+        {flowViews && <ViewFrame key="music-flow" views={flowViews} page="flow" scope=""
+          hidden={!onFlow} inert={onFlow ? undefined : ''}
+          style={{height:'100%', overflow:'hidden'}}>
+          {renderModule('music', 'flow', onFlow ? detail : null, onFlow)}
+        </ViewFrame>}
       </main>}
       {/* The full transport shares the content column, never the rail's height. */}
       {!popup && musicEnabled && <GlobalAudioBar
