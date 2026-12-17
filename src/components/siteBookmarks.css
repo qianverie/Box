@@ -49,7 +49,7 @@
 .site-editor label { display:grid; align-items:center; grid-template-columns:5em minmax(0,1fr); }
 .site-editor :is(input,select) {
   width:100%; min-width:0; height:38px; padding:0 8px; color:var(--ink);
-  border-bottom:1px solid var(--edge); background:var(--sheet); border-radius:0;
+  border-bottom:1px solid var(--edge); background-color:var(--sheet); border-radius:0;
 }
 .site-editor footer { justify-content:flex-end; gap:8px; margin-top:8px; }
 .site-editor footer button { min-width:74px; height:37px; padding-inline:18px; }

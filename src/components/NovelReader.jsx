@@ -527,6 +527,9 @@ export default function NovelReader({
               <span className="text-zinc-400">字号 {fontSize}px</span>
               <input
                 type="range"
+                aria-label="字号"
+                aria-valuetext={`${fontSize} 像素`}
+                style={{ '--il-position': (fontSize - 14) / (28 - 14) }}
                 min={14}
                 max={28}
                 value={fontSize}
@@ -535,13 +538,16 @@ export default function NovelReader({
                   setFontSize(v);
                   onUpdateSettings?.({ readerFontSize: v });
                 }}
-                className="flex-1 accent-white"
+                className="il-slider flex-1"
               />
             </div>
             <div className="flex items-center gap-3">
               <span className="text-zinc-400">行距 {lineHeight}</span>
               <input
                 type="range"
+                aria-label="行距"
+                aria-valuetext={`${lineHeight} 倍`}
+                style={{ '--il-position': (lineHeight - 1.4) / (2.4 - 1.4) }}
                 min={1.4}
                 max={2.4}
                 step={0.05}
@@ -551,7 +557,7 @@ export default function NovelReader({
                   setLineHeight(v);
                   onUpdateSettings?.({ readerLineHeight: v });
                 }}
-                className="flex-1 accent-white"
+                className="il-slider flex-1"
               />
             </div>
             <div className="grid grid-cols-3 gap-2">
@@ -576,6 +582,7 @@ export default function NovelReader({
             <div className="text-zinc-400 font-semibold">听书音色与语速</div>
             <div className="flex flex-wrap gap-2">
               <select
+                aria-label="听书音色"
                 value={ttsVoice}
                 onChange={(e) => {
                   setTtsVoice(e.target.value);
@@ -588,6 +595,7 @@ export default function NovelReader({
                 ))}
               </select>
               <select
+                aria-label="听书语速"
                 value={ttsRate}
                 onChange={(e) => {
                   setTtsRate(e.target.value);

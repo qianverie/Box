@@ -3,6 +3,9 @@ import ReactDOM from 'react-dom/client';
 import App from './App.jsx';
 import './index.css';
 import './components/modules.css';
+import '../electron/scrollbars.css';
+import './components/controls.css';
+import './components/sliders.css';
 import { command } from './core/useWorkspace';
 
 async function start() {

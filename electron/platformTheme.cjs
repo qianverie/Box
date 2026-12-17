@@ -196,6 +196,7 @@ function followTheme() {
   const apply = () => {
     const root = document.documentElement;
     if (!root) return;
+    root.toggleAttribute('data-interlude-scrollbars', mode !== 'original');
     if (bili) ensureGallery();
     if (!managed()) return;
     const dark = mode === 'auto' ? appDark : mode === 'dark';
@@ -242,7 +243,8 @@ function followTheme() {
   const html = new MutationObserver(attach);
   const watch = () => {
     html.disconnect();
-    if (bili || managed()) html.observe(document, { childList:true });
+    // Auto sites also need the scroll surface once the parser creates <html>.
+    if (bili || mode !== 'original') html.observe(document, { childList:true });
     attach();
   };
   watch();

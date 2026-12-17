@@ -81,6 +81,24 @@ function openPage(t, url, { dark = true, empty = false, mode, markup } = {}) {
   };
 }
 
+test('scrollbars follow each bookmark and opt out on original pages, including early navigations', async t => {
+  for (const host of ['www.bilibili.com','www.douyin.com','site.invalid']) {
+    const {document, appearance, change} = openPage(t, 'https://' + host, {empty:true});
+    const root = document.createElement('html');
+    document.append(root);
+    await Promise.resolve();
+    const enabled = () => root.hasAttribute('data-interlude-scrollbars');
+    assert.ok(enabled());
+    appearance('original');
+    change(false);
+    assert.equal(enabled(),false);
+    for (const mode of ['light','dark','auto']) {
+      appearance(mode);
+      assert.ok(enabled());
+    }
+  }
+});
+
 test('auto uses native media queries on other sites and lookalike hostnames', t => {
   for (const host of ['www.example.org', 'notdouyin.com', 'bilibili.com.example.org']) {
     const {document, change} = openPage(t, 'https://' + host);

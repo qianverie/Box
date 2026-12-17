@@ -59,7 +59,7 @@ export default function RuleUpdates({ sources, onChanged, autoCheck, onAutoCheck
         </div>
       </div>
       <label className="flex items-center gap-2 text-zinc-300 cursor-pointer w-fit">
-        <input type="checkbox" className="accent-emerald-400" checked={autoCheck} onChange={e => onAutoCheck(e.target.checked)}/>
+        <input type="checkbox" checked={autoCheck} onChange={e => onAutoCheck(e.target.checked)}/>
         每天自动检查 GitHub，确认后再应用
       </label>
       {confirmRollback && <div className="flex gap-3 items-center text-amber-200">

@@ -488,6 +488,9 @@ export default function GlobalAudioBar({
               <span className="w-9 text-right">{formatSec(currentTime)}</span>
               <input
                 type="range"
+                aria-label="音乐播放进度"
+                aria-valuetext={`${formatSec(currentTime)} / ${formatSec(duration)}`}
+                style={{ '--il-position': duration > 0 ? currentTime / duration : 0 }}
                 min={0}
                 max={duration || 1}
                 disabled={!playUrl}
@@ -498,7 +501,7 @@ export default function GlobalAudioBar({
                   if (audioRef.current) audioRef.current.currentTime = val;
                   setCurrentTime(val);
                 }}
-                className="flex-1 accent-white h-1 cursor-pointer"
+                className="il-slider flex-1"
               />
               <span className="w-9">{formatSec(duration)}</span>
             </div>
@@ -519,6 +522,9 @@ export default function GlobalAudioBar({
               </button>
               <input
                 type="range"
+                aria-label="音乐音量"
+                aria-valuetext={`${muted ? 0 : Math.round(volume * 100)}%`}
+                style={{ '--il-position': muted ? 0 : volume }}
                 min={0}
                 max={1}
                 step={0.02}
@@ -532,7 +538,7 @@ export default function GlobalAudioBar({
                     audioRef.current.muted = v === 0;
                   }
                 }}
-                className="w-16 accent-white h-1 cursor-pointer"
+                className="il-slider w-16"
               />
             </div>
 

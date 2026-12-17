@@ -93,7 +93,6 @@
 .il-pref-close:hover { background:var(--wash); }
 .il-pref-main {
   min-height:0; overflow:auto; padding:44px clamp(30px,4vw,62px) 35px; scrollbar-gutter:stable;
-  scrollbar-color:var(--edge) transparent;
 }
 .il-pref-main h3, .il-pref-main fieldset > div:first-child strong {
   display:flex; align-items:center; justify-content:space-between;
@@ -107,8 +106,7 @@
 .il-pref-row > span + span, .il-pref-row kbd { color:var(--dim);font-size:13px;font-family:inherit; }
 .il-pref-row > svg { flex:none; }
 button.il-pref-row:hover { background:var(--wash); }
-.il-pref-row input[type=number],.il-pref-main select { background:var(--wash);max-width:180px;padding:5px 10px; border-radius:0; }
-.il-pref-row input[type=number] { width:84px;text-align:right; }
+.il-pref-main select { background-color:var(--wash);max-width:180px;padding:5px 10px; border-radius:0; }
 .il-pref-row option { color:var(--ink);background:var(--sheet); }
 .il-pref-row input:not([type=number]) { padding:8px; }
 .il-pref-row button:not([role=switch]),.il-pref-main h3 button {

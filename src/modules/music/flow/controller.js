@@ -1,4 +1,5 @@
 import shellStyles from './interlude.css?raw';
+import scrollbars from '../../../../electron/scrollbars.css?raw';
 import washUrl from './wash.webp';
 import apertureUrl from './aperture.png';
 import deckStyles from './controls.css?raw';
@@ -22,7 +23,7 @@ export function mountFlow(host, initial, place = {}) {
   const lifetime = new AbortController();
   const listen = (target, name, fn, options) =>
     target.addEventListener(name, fn, { ...options, signal: lifetime.signal });
-  surface.innerHTML = '<style>' + styles + deckStyles + verseStyles + shellStyles + '</style>' + template;
+  surface.innerHTML = '<style>' + styles + deckStyles + verseStyles + shellStyles + scrollbars + '</style>' + template;
   const $ = (s) => surface.querySelector(s),
     all = (s) => [...surface.querySelectorAll(s)];
   const art = (id) => id || placeholder;

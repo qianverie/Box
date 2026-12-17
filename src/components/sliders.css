@@ -1,0 +1,40 @@
+.il-slider {
+  min-width: 0;
+  height: 24px;
+  cursor: pointer;
+}
+
+.il-slider:disabled { cursor: default; }
+.il-slider:focus-visible { outline: 2px solid currentColor; outline-offset: -1px; }
+
+/* Leave native range rendering intact in Windows contrast themes. */
+@media (forced-colors: none) {
+  .il-slider {
+    appearance: none;
+    background: transparent;
+    color: light-dark(#0b0b0c, #f3f2ed);
+  }
+
+  .il-slider-video { color: #fff; }
+  .il-slider:disabled { opacity: .45; }
+
+  .il-slider::-webkit-slider-runnable-track {
+    /* The thumb centre travels from 5px to width - 5px. */
+    --stop: calc(5px + (100% - 10px) * clamp(0, var(--il-position, 0), 1));
+    height: 2px;
+    background: linear-gradient(to right, currentColor var(--stop),
+      color-mix(in srgb, currentColor 32%, transparent) var(--stop));
+  }
+
+  .il-slider::-webkit-slider-thumb {
+    appearance: none;
+    width: 10px;
+    height: 14px;
+    margin-top: -6px;
+    background: currentColor;
+    clip-path: polygon(45% 0, 100% 0, 55% 100%, 0 100%);
+  }
+
+  .il-slider:enabled:is(:hover, :focus-visible)::-webkit-slider-thumb { transform: scaleY(1.25); }
+  .il-slider:enabled:active::-webkit-slider-thumb { transform: scale(1.2, 1.4); }
+}

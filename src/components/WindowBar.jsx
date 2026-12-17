@@ -44,7 +44,8 @@ export default function WindowBar({
         <div popover="auto" className="il-window-options app-no-drag">
         <Tool label="切换主题" text={theme === 'dark' ? '浅色' : '深色'} icon={theme === 'dark' ? Sun : Moon} onClick={onThemeChange}/>
         <span className="text-zinc-400 ml-2 mr-1">透明度</span>
-        <input title="窗口透明度" aria-label="窗口透明度" className="app-no-drag w-16 mr-2 accent-emerald-400" type="range"
+        <input title="窗口透明度" aria-label="窗口透明度" className="il-slider app-no-drag w-16 mr-2" type="range"
+          aria-valuetext={`${opacity}%`} style={{ '--il-position': (opacity - 50) / (100 - 50) }}
           min="50" max="100" step="5" value={opacity} onChange={e => {
             const next = Number(e.target.value);
             setOpacity(next);

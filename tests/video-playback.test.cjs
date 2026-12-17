@@ -40,6 +40,7 @@ let PlayerDetailView;
 test.before(async () => {
   const VideoPlayer = compileModule('components/VideoPlayer.jsx', { 'hls.js': { isSupported: () => false } });
   PlayerDetailView = compileModule('components/PlayerDetailView.jsx', {
+    './SecondsField': compileModule('components/SecondsField.jsx'),
     '../core/useWorkspace': { useHandoff: () => null },
     '../utils/animeGrouping.js': compileModule('utils/animeGrouping.js'),
     '../../electron/services/videoEpisodes.mjs': await import('../electron/services/videoEpisodes.mjs'),
@@ -139,6 +140,23 @@ async function mount(t, options = {}) {
   }
   return { store, calls, probes, saves, click, video, event };
 }
+
+test('the seconds control keeps long per-title skips and Space does not toggle playback', async t => {
+  const p = await mount(t, { intro: 360 });
+  window.animeBox.animePrefs.set = async (_id, patch) => patch;
+  await p.click('片头/片尾');
+  const minus = document.querySelector('[aria-label="跳过片头减少一秒"]');
+  const space = () => new window.KeyboardEvent('keydown', {code:'Space',key:' ',bubbles:true,cancelable:true});
+  minus.focus();
+  const wasPaused = p.video().paused;
+  assert.equal(minus.dispatchEvent(space()), true);
+  assert.equal(p.video().paused, wasPaused);
+  await act(async () => minus.click());
+  assert.equal(document.querySelector('.il-seconds input').valueAsNumber, 359);
+  minus.blur();
+  assert.equal(document.body.dispatchEvent(space()), false);
+  assert.equal(p.video().paused, !wasPaused);
+});
 
 test('manual switches match a shifted episode, pause on ambiguity and retain the requested position', async t => {
   const p = await mount(t, { A: detail(first, ambiguous, shifted, renamed), B: detail(shifted) });

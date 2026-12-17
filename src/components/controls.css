@@ -1,0 +1,131 @@
+/* Keep Chromium's keyboard/IME and form semantics. These styles are only
+   loaded in Interlude documents, never on pages opened in a webview. */
+:root {
+  --il-control-ink: light-dark(#101011, #f3f2ed);
+  --il-control-sheet: light-dark(#f3f2ed, #101011);
+}
+:where(button, a[href], input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+:root :is(textarea, input:not([type]), input[type=text], input[type=url], select, summary):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+:root :is(textarea, input:not([type]), input[type=text], input[type=url], input[type=number], select) {
+  border-radius: 0;
+  min-width: 0;
+}
+:root select:not(:disabled), input[type=checkbox]:not(:disabled), summary {
+  cursor: pointer;
+}
+:root :is(input,select,textarea):disabled {
+  cursor: default;
+  opacity: .5;
+}
+
+/* A single seconds control for playback preferences and per-show overrides. */
+:root .il-seconds {
+  display: inline-flex;
+  align-items: stretch;
+  flex: none;
+  background: var(--wash, #8080801c);
+  color: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.il-seconds input {
+  width: 42px;
+  height: 32px;
+  text-align: center;
+  font-size: 14px;
+}
+.il-seconds input::-webkit-inner-spin-button { appearance: none; }
+:root .il-seconds button {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  width: 32px;
+  cursor: pointer;
+}
+:root .il-seconds button:disabled { opacity: .35; cursor: default; }
+:root .il-seconds button:not(:disabled):hover {
+  background: var(--il-control-ink);
+  color: var(--il-control-sheet);
+}
+
+/* Menus above the video stay on the dark playback surface in both themes. */
+.il-player-menu {
+  color-scheme: dark;
+  color: #f3f2ed;
+  background: #151516;
+  border: 1px solid #ffffff30;
+  box-shadow: 0 8px 24px #0004;
+  max-height: min(56vh, 420px);
+  overflow: auto;
+}
+.il-player-menu button { cursor: pointer; }
+.il-player-menu button:hover { background: #ffffff18; }
+.il-player-menu button[aria-pressed=true] {
+  background: #f3f2ed;
+  color: #101011;
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - 5px), calc(100% - 5px) 100%, 0 100%);
+}
+
+@media (forced-colors: none) {
+  :root select:not([multiple]) {
+    appearance: none;
+    padding-inline-end: 29px;
+    text-overflow: ellipsis;
+    background-image: linear-gradient(45deg, transparent 40%, currentColor 41% 60%, transparent 61%),
+      linear-gradient(-45deg, transparent 40%, currentColor 41% 60%, transparent 61%);
+    background-size: 6px 6px;
+    background-position: right 14px center, right 9px center;
+    background-repeat: no-repeat;
+  }
+  select option {
+    color: var(--il-control-ink);
+    background-color: var(--il-control-sheet);
+  }
+  select option:disabled { color: GrayText; }
+  :root :is(select,textarea):not(:disabled):hover {
+    border-color: color-mix(in srgb, currentColor 48%, transparent);
+  }
+  :root input[type=checkbox] {
+    appearance: none;
+    display: inline-grid;
+    place-content: center;
+    width: 17px;
+    height: 17px;
+    flex: none;
+    vertical-align: middle;
+    border: 1px solid color-mix(in srgb, currentColor 60%, transparent);
+    border-radius: 0;
+    color: var(--il-control-ink);
+  }
+  :root input[type=checkbox]:is(:hover,:checked) { border-color: currentColor; }
+  :root input[type=checkbox]:checked { background-color: currentColor; }
+  input[type=checkbox]:checked::after {
+    content: "";
+    width: 12px;
+    height: 10px;
+    background: var(--il-control-sheet);
+    clip-path: polygon(0 45%, 13% 29%, 39% 57%, 85% 0, 100% 13%, 40% 92%);
+  }
+  :root input[type=checkbox]:focus-visible { outline-offset: 3px; }
+  summary { list-style: none; }
+  summary::before {
+    content: "";
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    margin: 0 12px 2px 3px;
+    border-right: 2px solid;
+    border-bottom: 2px solid;
+    transform: rotate(-45deg);
+  }
+  details[open] > summary::before { transform: translateY(-2px) rotate(45deg); }
+  textarea::-webkit-resizer {
+    background: linear-gradient(135deg, transparent 52%, currentColor 53% 60%,
+       transparent 61% 73%, currentColor 74% 81%, transparent 82%) center / 11px 11px no-repeat;
+  }
+}

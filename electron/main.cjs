@@ -350,6 +350,11 @@ async function startHost() {
   const animeSession = session.fromPartition('persist:anime-browser');
   attachAdBlocker(animeSession, adBlockEnabled);
   const platformSession = session.fromPartition('persist:media-platforms');
+  const scrollbars = fs.readFileSync(path.join(__dirname, 'scrollbars.css'), 'utf8');
+  // @scope drops scrollbar state selectors (:horizontal, :hover) in Chromium
+  // 130. Keep specificity low so a site can still hide individual scrollbars.
+  const platformScrollbars = scrollbars.replaceAll('::-webkit-scrollbar',
+    ':is(html:where([data-interlude-scrollbars]), html:where([data-interlude-scrollbars]) *)::-webkit-scrollbar');
   const platformFilter = createPlatformFilter(platformSession, store);
   // Only platform tabs and their sign-in windows share these sandboxed preloads.
   platformSession.setPreloads([
@@ -385,6 +390,13 @@ async function startHost() {
       diagnostics.lost(contents.getType() === 'webview' ? 'guest' : 'popup');
     });
     if (contents.getType() === 'webview') {
+      // Apply at main-frame commit. Keep forms, page overflow and iframe content
+      // site-owned. The preload can turn the rules off without reloading a tab.
+      const rails = contents.session === platformSession ? platformScrollbars : scrollbars;
+      contents.on('did-navigate', (_, url) => {
+        if (!/^https?:/.test(url)) return;
+        contents.insertCSS(rails).catch(() => {});
+      });
       contents.on('dom-ready', () => windows.silence(contents));
       if (modules.state.local.some(m => modules.enabled(m.id) &&
           contents.session === session.fromPartition('persist:interlude-' + m.id))) {

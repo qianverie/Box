@@ -14,6 +14,7 @@ import { createTransport } from '../src/modules/music/transport.mjs';
 const frame = load('core/ViewFrame.jsx');
 const controller = load('modules/music/flow/controller.js', {
   './interlude.css?raw':'', './wash.webp':'', './aperture.png':'', './icons':{},
+  '../../../../electron/scrollbars.css?raw':'',
   './controls.css?raw':'', './verses.css?raw':'', './view.css?raw':'',
   './view.html?raw':readFileSync(new URL('../src/modules/music/flow/view.html', import.meta.url),'utf8'),
   './controls.js':{createDeck:() => ({volume(){},reset(){}})},

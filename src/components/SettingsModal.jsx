@@ -4,6 +4,7 @@ import DataPreferences from './DataPreferences';
 import ModuleManager from './ModuleManager';
 import BlockRules from './BlockRules';
 import Overlay from './Overlay';
+import SecondsField from './SecondsField';
 import { useModules } from '../modules';
 
 function Choice({ label, value, options, select }) {
@@ -69,11 +70,10 @@ function Preferences({ settings, stats, onUpdate, onBackupImported, onLaunch, on
             {[.75,1,1.25,1.5,2].map(v => <option key={v} value={v}>{v}×</option>)}
           </select>
         </label>
-        {['skipIntroSec','skipOutroSec'].map((key,i) => <label key={key} className="il-pref-row">
-          <span>{i ? '跳过片尾' : '跳过片头'}</span>
-          <input type="number" min={0} max={300} value={settings[key] ?? 0}
-            onChange={e => onUpdate({[key]:Math.min(300, Math.max(0, Number(e.target.value) || 0))})}/>秒
-        </label>)}
+        {[['skipIntroSec','跳过片头'],['skipOutroSec','跳过片尾']].map(([key,label]) => <div key={key} className="il-pref-row">
+          <span>{label}</span>
+          <SecondsField label={label} max={300} value={settings[key] ?? 0} onChange={value => onUpdate({[key]:value})}/>秒
+        </div>)}
         <h3>视频源</h3>
         {toggle('autoSelectBestSource','自动优选与切换视频源')}
         {toggle('enableMovieSources','启用电影、电视剧与综艺')}

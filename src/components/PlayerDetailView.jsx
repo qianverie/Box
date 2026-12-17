@@ -1,4 +1,5 @@
 import { useHandoff } from '../core/useWorkspace';
+import SecondsField from './SecondsField';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
@@ -598,6 +599,7 @@ export default function PlayerDetailView({
 
           {favEntry && (
             <select
+              aria-label="追番状态"
               value={favEntry.status || 'watching'}
               onChange={(e) =>
                 onToggleFavorite({ ...favEntry, status: e.target.value }, true)
@@ -622,32 +624,13 @@ export default function PlayerDetailView({
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-3">
-              <label className="flex items-center gap-1.5">
-                <span className="text-zinc-300">跳过片头(秒)</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={300}
-                  value={animePref?.skipIntroSec ?? settings?.skipIntroSec ?? 0}
-                  onChange={(e) =>
-                    handleSaveAnimePref({ skipIntroSec: Math.max(0, Number(e.target.value) || 0) })
-                  }
-                  className="w-16 h-8 px-2 rounded-lg bg-black border border-white/15 text-white"
-                />
-              </label>
-              <label className="flex items-center gap-1.5">
-                <span className="text-zinc-300">跳过片尾(秒)</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={300}
-                  value={animePref?.skipOutroSec ?? settings?.skipOutroSec ?? 0}
-                  onChange={(e) =>
-                    handleSaveAnimePref({ skipOutroSec: Math.max(0, Number(e.target.value) || 0) })
-                  }
-                  className="w-16 h-8 px-2 rounded-lg bg-black border border-white/15 text-white"
-                />
-              </label>
+              {[['skipIntroSec','跳过片头'],['skipOutroSec','跳过片尾']].map(([key,label]) => (
+                <div key={key} className="flex items-center gap-1.5">
+                  <span className="text-zinc-300">{label}（秒）</span>
+                  <SecondsField label={label} value={animePref?.[key] ?? settings?.[key] ?? 0}
+                    onChange={value => handleSaveAnimePref({ [key]:value })}/>
+                </div>
+              ))}
               <label className="flex items-center gap-1.5">
                 <span className="text-zinc-300">默认倍速</span>
                 <select

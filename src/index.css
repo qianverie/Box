@@ -6,29 +6,6 @@
     --ease-native: cubic-bezier(0.22, 1, 0.36, 1);
     --ease-snappy: cubic-bezier(0.2, 0.8, 0.2, 1);
   }
-
-  * {
-    scrollbar-width: thin;
-    scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
-  }
-
-  ::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
-  }
-
-  ::-webkit-scrollbar-track {
-    background: transparent;
-  }
-
-  ::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.16);
-    border-radius: 9999px;
-  }
-
-  ::-webkit-scrollbar-thumb:hover {
-    background: rgba(255, 255, 255, 0.3);
-  }
 }
 
 .app-drag {
@@ -275,7 +252,6 @@
   --color-zinc-900: #f4f5f8;
   --color-zinc-950: #fafbfc;
 }
-:root[data-theme="light"] * { scrollbar-color: #20243144 transparent; }
 :root[data-theme="light"] :is([class*="bg-[#0"], [class*="bg-[#1"]) { background-color: #fff; }
 :root[data-theme="light"] :is(.h-screen, [class*="bg-[#07080c]"], [class*="bg-[#0a0b10]"]) { background-color: #f2f4f8; }
 :root[data-theme="light"] header[class*="bg-[#"] { background-color: #ffffffed; }

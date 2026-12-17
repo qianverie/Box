@@ -253,6 +253,9 @@ export default function VideoPlayer({
       if (!video || webMode) return;
 
       if (e.code === 'Space') {
+        // Leave keyboard activation to the focused control, including the
+        // skip-time stepper and the playback menus.
+        if (e.target?.closest?.('button, a, [role=button], summary')) return;
         e.preventDefault();
         if (video.paused) video.play().catch(() => {});
         else video.pause();
@@ -707,6 +710,8 @@ export default function VideoPlayer({
                 </div>
                 <input
                   type="range"
+                  aria-label="视频播放进度"
+                  aria-valuetext={`${formatTime(currentTime)} / ${formatTime(duration)}`}
                   min={0}
                   max={duration || 100}
                   step={0.5}
@@ -748,6 +753,9 @@ export default function VideoPlayer({
                     </button>
                     <input
                       type="range"
+                      aria-label="视频音量"
+                      aria-valuetext={`${muted ? 0 : Math.round(volume * 100)}%`}
+                      style={{ '--il-position': muted ? 0 : volume }}
                       min={0}
                       max={1}
                       step={0.05}
@@ -761,7 +769,7 @@ export default function VideoPlayer({
                           videoRef.current.muted = v === 0;
                         }
                       }}
-                      className="w-16 accent-white cursor-pointer"
+                      className="il-slider il-slider-video w-16"
                     />
                   </div>
 
@@ -793,18 +801,15 @@ export default function VideoPlayer({
                           : hlsLevels[currentLevel]?.label || '最高画质'}
                       </button>
                       {showQualityMenu && hlsLevels.length > 1 && (
-                        <div className="absolute bottom-9 right-0 rounded-xl bg-[#141828] border border-white/15 p-1 shadow-xl flex flex-col min-w-[92px]">
+                        <div className="il-player-menu absolute bottom-9 right-0 p-1 flex flex-col min-w-[92px]">
                           <button
                             onClick={() => {
                               if (hlsRef.current) hlsRef.current.currentLevel = -1;
                               setCurrentLevel(-1);
                               setShowQualityMenu(false);
                             }}
-                            className={`px-2.5 py-1 rounded-lg text-xs text-left cursor-pointer ${
-                              currentLevel === -1
-                                ? 'bg-violet-600 text-white'
-                                : 'text-slate-300 hover:bg-white/10'
-                            }`}
+                            aria-pressed={currentLevel === -1}
+                            className="px-2.5 py-1.5 text-xs text-left"
                           >
                             自动
                           </button>
@@ -818,11 +823,8 @@ export default function VideoPlayer({
                                   setCurrentLevel(lv.index);
                                   setShowQualityMenu(false);
                                 }}
-                                className={`px-2.5 py-1 rounded-lg text-xs text-left cursor-pointer ${
-                                  currentLevel === lv.index
-                                    ? 'bg-violet-600 text-white'
-                                    : 'text-slate-300 hover:bg-white/10'
-                                }`}
+                                aria-pressed={currentLevel === lv.index}
+                                className="px-2.5 py-1.5 text-xs text-left"
                               >
                                 {lv.width && lv.height ? `${lv.height}P` : lv.label}
                               </button>
@@ -846,12 +848,13 @@ export default function VideoPlayer({
                           : 'bg-white/10 hover:bg-white/20 text-zinc-200'
                       }`}
                       title="画面比例与锐化调色"
+                      aria-expanded={showVisualMenu}
                     >
                       <Sliders className="w-3 h-3" />
                       <span>画面</span>
                     </button>
                     {showVisualMenu && (
-                      <div className="absolute bottom-9 right-0 w-64 rounded-2xl bg-[#141828] border border-white/15 p-3 shadow-2xl space-y-3 text-xs z-30">
+                      <div className="il-player-menu il-picture-controls absolute bottom-9 right-0 w-64 p-3 space-y-3 text-xs z-30">
                         <div className="space-y-1.5">
                           <div className="text-[11px] text-slate-400">画面比例</div>
                           <div className="flex flex-wrap gap-1">
@@ -859,11 +862,8 @@ export default function VideoPlayer({
                               <button
                                 key={m.id}
                                 onClick={() => setAspectMode(m.id)}
-                                className={`px-2 py-1 rounded-lg cursor-pointer ${
-                                  aspectMode === m.id
-                                    ? 'bg-violet-600 text-white'
-                                    : 'bg-white/6 text-slate-300 hover:bg-white/12'
-                                }`}
+                                className="px-2 py-1"
+                                aria-pressed={aspectMode === m.id}
                               >
                                 {m.label}
                               </button>
@@ -875,9 +875,9 @@ export default function VideoPlayer({
                           <span className="text-slate-200">轻度锐化增强</span>
                           <button
                             onClick={() => setSharpen((v) => !v)}
-                            className={`px-2.5 py-0.5 rounded-lg cursor-pointer ${
-                              sharpen ? 'bg-emerald-600 text-white' : 'bg-white/10 text-slate-300'
-                            }`}
+                            aria-pressed={sharpen}
+                            aria-label="轻度锐化增强"
+                            className="px-2.5 py-1"
                           >
                             {sharpen ? '已开启' : '关闭'}
                           </button>
@@ -888,11 +888,14 @@ export default function VideoPlayer({
                             <span className="text-slate-400 w-10">亮度</span>
                             <input
                               type="range"
+                              aria-label="视频亮度"
+                              aria-valuetext={`${brightness}%`}
+                              style={{ '--il-position': (brightness - 80) / (130 - 80) }}
                               min={80}
                               max={130}
                               value={brightness}
                               onChange={(e) => setBrightness(Number(e.target.value))}
-                              className="flex-1 accent-violet-500"
+                              className="il-slider il-slider-video flex-1"
                             />
                             <span className="w-9 text-right font-mono text-slate-300">{brightness}%</span>
                           </label>
@@ -900,11 +903,14 @@ export default function VideoPlayer({
                             <span className="text-slate-400 w-10">对比</span>
                             <input
                               type="range"
+                              aria-label="视频对比度"
+                              aria-valuetext={`${contrast}%`}
+                              style={{ '--il-position': (contrast - 85) / (130 - 85) }}
                               min={85}
                               max={130}
                               value={contrast}
                               onChange={(e) => setContrast(Number(e.target.value))}
-                              className="flex-1 accent-violet-500"
+                              className="il-slider il-slider-video flex-1"
                             />
                             <span className="w-9 text-right font-mono text-slate-300">{contrast}%</span>
                           </label>
@@ -912,11 +918,14 @@ export default function VideoPlayer({
                             <span className="text-slate-400 w-10">饱和</span>
                             <input
                               type="range"
+                              aria-label="视频饱和度"
+                              aria-valuetext={`${saturate}%`}
+                              style={{ '--il-position': (saturate - 80) / (140 - 80) }}
                               min={80}
                               max={140}
                               value={saturate}
                               onChange={(e) => setSaturate(Number(e.target.value))}
-                              className="flex-1 accent-violet-500"
+                              className="il-slider il-slider-video flex-1"
                             />
                             <span className="w-9 text-right font-mono text-slate-300">{saturate}%</span>
                           </label>
@@ -931,7 +940,7 @@ export default function VideoPlayer({
                               setContrast(100);
                               setSaturate(100);
                             }}
-                            className="text-[11px] text-violet-300 hover:text-violet-200 cursor-pointer"
+                            className="px-1 py-1"
                           >
                             恢复默认画面
                           </button>
@@ -948,12 +957,14 @@ export default function VideoPlayer({
                         setShowVisualMenu(false);
                         setShowSpeedMenu((v) => !v);
                       }}
+                      aria-label="播放倍速"
+                      aria-expanded={showSpeedMenu}
                       className="px-2 py-1 rounded-md bg-white/10 hover:bg-white/20 text-xs font-medium text-white cursor-pointer"
                     >
                       {speed}x
                     </button>
                     {showSpeedMenu && (
-                      <div className="absolute bottom-9 right-0 rounded-xl bg-[#141828] border border-white/15 p-1 shadow-xl flex flex-col min-w-[72px]">
+                      <div className="il-player-menu absolute bottom-9 right-0 p-1 flex flex-col min-w-[72px]">
                         {SPEEDS.map((s) => (
                           <button
                             key={s}
@@ -961,11 +972,8 @@ export default function VideoPlayer({
                               setSpeed(s);
                               setShowSpeedMenu(false);
                             }}
-                            className={`px-2.5 py-1 rounded-lg text-xs text-left cursor-pointer ${
-                              speed === s
-                                ? 'bg-violet-600 text-white'
-                                : 'text-slate-300 hover:bg-white/10'
-                            }`}
+                            aria-pressed={speed === s}
+                            className="px-2.5 py-1.5 text-xs text-left"
                           >
                             {s}x
                           </button>

@@ -63,7 +63,7 @@ if (!process.versions.electron) {
     'music:discover':{}, 'music:resolveTrack':{ok:true,playUrl,lyric:'[00:00.00]本地静音验证'},
     'novel:discover':{items:books}, 'comic:discover':{items:books},
     'novel:details':{chapters:[chapter]},'novel:chapterContent':{ok:true,text:'本地阅读验证。\n'.repeat(170)},
-    'tts:voices':[], 'comic:details':{chapters:[chapter]},'comic:pages':{ok:true,pages:[0,1].map(index=>({
+    'comic:details':{chapters:[chapter]},'comic:pages':{ok:true,pages:[0,1].map(index=>({
       index,url:'data:image/svg+xml,'+encodeURIComponent('<svg width="640" height="900" xmlns="http://www.w3.org/2000/svg"></svg>')}))},
     'discover:feeds':{anime:[film],movies:[]},'bangumi:calendar':[], 'platforms:list':[{id:'mock',url:'https://site.invalid/',name:'本地测试'}],
     'anime:details':{...film,roads:[{name:'本地',episodes:[{name:'第1集',url:stream}]}]},
@@ -117,6 +117,46 @@ if (!process.versions.electron) {
   }
   const check=(query,win=main)=>wait(()=>js('Boolean('+query+')',win),query);
   const click=async(sel,win=main)=>{await check(q(sel),win); await js(q(sel)+'.click()',win)};
+  async function capture(name, contents=main.webContents) {
+    if (!process.env.INTERLUDE_CONTROL_SHOTS) return;
+    // A hidden window can still hold the previous compositor frame.
+    await contents.capturePage();
+    contents.invalidate();
+    await delay(450);
+    await contents.capturePage();
+    await delay(100);
+    const shot=await contents.capturePage();
+    fs.writeFileSync(path.join(process.env.INTERLUDE_CONTROL_SHOTS,name+'.png'),shot.toPNG());
+  }
+  async function scrollCheck() {
+    await wait(()=>guests().some(g=>g.getURL()==='https://site.invalid/'&&!g.isLoading()),'scroll fixture missing');
+    const guest=guests().find(g=>g.getURL()==='https://site.invalid/');
+    const run=script=>guest.executeJavaScript(script);
+    // Verify the actual reserved gutter, including nested and intentionally
+    // hidden rails. Pseudo-element styles alone do not guarantee a painted UI.
+    await run(`document.body.innerHTML='<style>::-webkit-scrollbar{width:20px;height:20px}body {background:Canvas;color:CanvasText} section{margin:40px;width:360px;height:240px;overflow:scroll}article{width:900px;height:820px}#silent{scrollbar-width:none}</style>'+
+      '<section id="pane"><article><input type="checkbox"></article></section><section id="silent"><article></article></section>';
+      window.fixtureMarker=true;`);
+    const standard=await run('matchMedia("(forced-colors: none)").matches');
+    for(const mode of ['light','original','dark','auto']) {
+      guest.send('platforms:appearance',mode);
+      await wait(()=>run('document.documentElement.hasAttribute("data-interlude-scrollbars")==='+String(mode!=='original')+
+        (['light','dark'].includes(mode)?' && document.documentElement.style.colorScheme==="'+mode+'"':'')),'appearance '+mode);
+      const metrics=await run(`[innerWidth-document.documentElement.clientWidth,
+        pane.offsetWidth-pane.clientWidth,pane.offsetHeight-pane.clientHeight,silent.offsetWidth-silent.clientWidth,
+        getComputedStyle(pane.querySelector('input')).appearance,window.fixtureMarker]`);
+      if (mode==='light'||mode==='dark') await capture('web-'+mode,guest);
+      if (standard) {
+        const width=mode==='original'?20:12;
+        // Windows fractional DPI may round a reserved gutter by a pixel.
+        assert.ok(metrics.slice(0,3).every(n=>Math.abs(n-width)<=1),mode+': '+JSON.stringify(metrics));
+        assert.deepEqual(metrics.slice(3),[0,'auto',true]);
+      }
+    }
+    const offsets=await run('pane.scrollTo(143,201);window.scrollTo(0,632);[pane.scrollLeft,pane.scrollTop,scrollY]');
+    assert.ok(offsets.every((value,i)=>Math.abs(value-[143,201,632][i])<=1),JSON.stringify(offsets));
+    log('scrollbars',{nested:true,original:true,forcedColors:!standard});
+  }
   async function clickLabel(text) {
     const button='[...document.querySelectorAll("dialog[open] button")].find(b=>!b.disabled && b.textContent.trim().startsWith('+JSON.stringify(text)+'))';
     await check(button);
@@ -131,8 +171,26 @@ if (!process.versions.electron) {
     await click('[aria-label="Interlude 设置"]');
     await clickLabel('浅色');
     await check('document.documentElement.dataset.theme==="light"');
+    await clickLabel('播放');
+    await check(q('.il-pref-main select'));
+    if (await js('matchMedia("(forced-colors: none)").matches')) {
+      await check('getComputedStyle('+q('.il-pref-main select')+').backgroundImage.includes("linear-gradient")');
+      await check('getComputedStyle('+q('.il-pref-main')+', "::-webkit-scrollbar").width==="12px"');
+    }
+    const seconds=q('.il-seconds input');
+    const initial=Number(await js(seconds+'.value'));
+    await click('[aria-label="跳过片头增加一秒"]');
+    await check(seconds+'.valueAsNumber==='+String(initial+1));
+    await capture('preferences-light');
+    await click('[aria-label="跳过片头减少一秒"]');
+    await check(seconds+'.valueAsNumber==='+String(initial));
+    await clickLabel('通用');
     await clickLabel('深色');
     await check('document.documentElement.dataset.theme==="dark"');
+    await clickLabel('模块管理');
+    await click('[aria-label="影视选项"]');
+    await check(q('.il-module-options select'));
+    await capture('modules-dark');
     await clickLabel('数据');
     const toggle='[aria-label="每日自动备份"]';
     await check(q(toggle)+'?.disabled===false');
@@ -244,6 +302,16 @@ if (!process.versions.electron) {
     await check(q('main[data-view=detail] video')+'?.currentTime>0.15');
     assert.ok(counters.manifest>=2 && counters.segment>=2);
     log('HLS',counters);
+    await click('[title="画面比例与锐化调色"]');
+    await check('document.querySelectorAll(".il-picture-controls .il-slider-video").length===3');
+    await js('document.documentElement.dataset.theme="light"');
+    if(await js('matchMedia("(forced-colors: none)").matches')){
+      assert.equal(await js('getComputedStyle('+q('.il-picture-controls input')+').color'),'rgb(255, 255, 255)');
+      assert.equal(await js('getComputedStyle('+q('.il-picture-controls')+').colorScheme'),'dark');
+    }
+    await capture('video-light');
+    await js('document.documentElement.dataset.theme="dark"');
+    await click('[title="画面比例与锐化调色"]');
     await js('window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",cancelable:true}))');
     await check(q('.il-film-art'));
   }
@@ -259,10 +327,27 @@ if (!process.versions.electron) {
     await check(q('.il-novel output')+'.textContent.startsWith("2")');
     await click('.il-novel .il-lead');
     await check('document.body.innerText.includes("本地阅读验证")');
+    const settings='[...document.querySelectorAll("main button")].find(b=>b.innerText.trim()==="阅读设置")';
+    await js(settings+'.click()');
+    await check('document.querySelectorAll("main .il-slider").length>=2');
+    await check(q('select[aria-label="听书音色"]')+'?.selectedOptions[0]?.textContent');
+    const font=q('input[aria-label="字号"]');
+    const old=await js(font+'.valueAsNumber');
+    await js(font+'.focus()');
+    for (const [keyCode,value] of [['Right',old+1],['Left',old]]) {
+      for (const type of ['keyDown','keyUp']) main.webContents.sendInputEvent({type,keyCode});
+      await check(font+'.valueAsNumber==='+value);
+    }
+    log('readerControls',{voiceSelected:true,sliderKeys:true});
+    await capture('reader-dark');
+    await js(settings+'.click()');
     await js('window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",cancelable:true}))');
     await check(q('.il-novel output')+'?.textContent.startsWith("2")');
     await open('music');
     const music=await detach('music');
+    await click('[aria-label="窗口选项"]',music);
+    await check(q('.il-window-options .il-slider')+'.closest(":popover-open")',music);
+    await click('[aria-label="窗口选项"]',music);
     await js('window.animeBox.windows.command({action:"play",data:[{id:"demo",title:"测试音乐",artist:"本地"}]})',music);
     await click('[title="精简模式"]',music);
     await check(q('.record-header'),music);
@@ -282,6 +367,11 @@ if (!process.versions.electron) {
     await js(sound+'.pause()');
     await open('platforms');
     await wait(()=>guests().some(g=>/site.invalid/.test(g.getURL())),'site not loaded');
+    await scrollCheck();
+    await click('[aria-label="添加站点"]');
+    await check('document.querySelectorAll(".site-editor select").length===2');
+    await capture('site-dialog-dark');
+    await click('.site-editor [aria-label="关闭"]');
     const n=stress?20:5;
     for(let i=1;i<n;i++){
       const previous=i===1?'/':'/tab'+(i-1);
