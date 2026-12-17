@@ -1,5 +1,10 @@
 import React from 'react';
 import MusicView from '../../components/MusicView.jsx';
+import { prepareMusicPage } from './firstScreen.mjs';
+
+export function prepare({page}) {
+  prepareMusicPage({page});
+}
 
 export default function MusicEntry({
   navigation: { subPage, setSubPage, detail, closeDetail, runSearchForDomain, renderDownloadsCenter },

@@ -9,6 +9,7 @@ import * as library from '../src/modules/music/flow/library.mjs';
 import * as browse from '../src/modules/music/flow/browse.mjs';
 import * as lyrics from '../src/modules/music/lyrics.mjs';
 import * as discovery from '../src/modules/music/discovery.mjs';
+import * as firstScreen from '../src/modules/music/firstScreen.mjs';
 import { createTransport } from '../src/modules/music/transport.mjs';
 
 const frame = load('core/ViewFrame.jsx');
@@ -27,11 +28,15 @@ const Flow = load('modules/music/flow/FlowPlayer.jsx', {
 });
 const Music = load('components/MusicView.jsx', {
   '../core/ViewFrame.jsx':frame, '../modules/music/flow/FlowPlayer.jsx':Flow,
+  '../modules/music/firstScreen.mjs':firstScreen,
   '../modules/music/discovery.mjs':discovery, '../modules/music/lyrics.mjs':lyrics,
   '../modules/music/MusicCover.jsx':() => null, './CrossMediaBar.jsx':() => null,
 }).default;
+const {prepare} = load('modules/music/Entry.jsx', {
+  '../../components/MusicView.jsx':Music, './firstScreen.mjs':firstScreen,
+});
 
-function mount(t) {
+function mount(t, {strict = false, observe} = {}) {
   const {window} = new JSDOM('<main><div id="root"></div></main>',{url:'https://fixture.invalid'});
   const {document} = window;
   const observers = new Set();
@@ -73,8 +78,11 @@ function mount(t) {
       return {ok:true,playlist:lists.find(list => list.id === id),tracks};
     },
   };
-  let notify;
-  window.animeBox = {music,windows:{onEvent:fn => {notify=fn; return () => {};}}};
+  const events = new Set(), changes = new Set();
+  const subscribe = listeners => fn => { listeners.add(fn); return () => listeners.delete(fn); };
+  const notify = type => [...events].forEach(fn => fn({type}));
+  const cache = {enabled:async () => true, onChanged:subscribe(changes)};
+  window.animeBox = {music,windows:{onEvent:subscribe(events)},cache};
   let views = {};
   const props = {
     transport:createTransport(), favorites:[], audioQueue:tracks.slice(0,3), audioIndex:0,
@@ -84,16 +92,158 @@ function mount(t) {
   props.transport.publish({id:'0',time:7,playing:false});
   return {
     requests, tracks, props, music, document, main:document.querySelector('main'),
-    resetAccount:() => notify({type:'refresh-audio-access'}),
+    notify, cache, cacheChanged:change => [...changes].forEach(fn => fn(change)),
+    resetAccount:() => notify('refresh-audio-access'),
     get views(){return views;},
     async show(page) {
-      await act(async () => root.render(page ? el(frame.default,{views,page,key:page},el(Music,{...props,subPage:page})) : null));
+      let tree = el(frame.default,{views,page,key:page},el(Music,{...props,subPage:page}));
+      if (observe) tree = el(React.Profiler,{id:'music',onRender:() => observe(document)},tree);
+      if (strict) tree = el(React.StrictMode,null,tree);
+      await act(async () => root.render(page ? tree : null));
       for (const resize of [...observers]) resize();
       if (!page) views = structuredClone(views);
     },
     $:s => document.querySelector('[data-music-flow]').shadowRoot.querySelector(s),
   };
 }
+
+const tick = () => new Promise(resolve => setImmediate(resolve));
+function callsTo(music) {
+  const calls = {};
+  for (const [key, read] of Object.entries(music)) {
+    music[key] = (...args) => {
+      calls[key] = (calls[key] || 0) + 1;
+      return read(...args);
+    };
+  }
+  return calls;
+}
+
+test('prepared playlists render on the first commit without duplicate requests in StrictMode', async t => {
+  let first;
+  const ui = mount(t,{strict:true,observe:document => first ??= document.body.textContent});
+  ui.music.playlistsList = async () => [{id:'L', name:'离线歌单', tracks:[]}];
+  ui.music.resolveTrack = () => { throw Error('unexpected audio'); };
+  const calls = callsTo(ui.music);
+  prepare({page:'library'});
+  prepare({page:'library'});
+  await tick();
+  assert.deepEqual(calls,{playlistsList:1,neteaseStatus:1,neteaseUserPlaylists:1});
+  await ui.show('library');
+  assert.match(first,/离线歌单/);
+  assert.match(first,/第二张/);
+  assert.deepEqual(calls,{playlistsList:1,neteaseStatus:1,neteaseUserPlaylists:1});
+  assert.equal(firstScreen.peekMusicPage('library'),undefined);
+  const refresh = [...ui.document.querySelectorAll('button')].find(el => el.textContent.includes('刷新同步'));
+  await act(async () => refresh.click());
+  assert.equal(calls.neteaseStatus,2);
+  assert.equal(calls.neteaseUserPlaylists,2);
+  await ui.show(null);
+  assert.doesNotMatch(JSON.stringify(ui.views), /private-user|离线歌单|第二张/);
+  await ui.show('library');
+  assert.equal(calls.playlistsList,2);
+  assert.equal(calls.neteaseStatus,3);
+});
+
+test('entering flow shares in-flight status and ignores the old user after a cross-window change', async t => {
+  const ui = mount(t);
+  let user = '甲', release;
+  ui.music.neteaseStatus = async () => ({loggedIn:true, profile:{userId:user,nickname:user}});
+  ui.music.neteaseUserPlaylists = () => user === '甲'
+    ? new Promise(resolve => { release = resolve; }) : Promise.resolve([{id:'2',name:'乙的歌单'}]);
+  const calls = callsTo(ui.music);
+  prepare({page:'flow'});
+  await tick();
+  assert.equal(ui.requests.length,0);
+  await ui.show('flow');
+  assert.equal(calls.neteaseUserPlaylists,1);
+  user = '乙';
+  await act(async () => { ui.notify('netease-changed'); ui.resetAccount(); });
+  await act(async () => release([{id:'1',name:'甲的歌单'}]));
+  assert.equal(calls.neteaseStatus,2);
+  assert.equal(calls.neteaseUserPlaylists,2);
+  assert.match(ui.$('#account').title,/乙/);
+  assert.match(ui.$('#rows').textContent,/乙的歌单/);
+  assert.doesNotMatch(ui.$('#rows').textContent,/甲的歌单/);
+});
+
+test('a prepared empty queue cues its first playlist once, only after mounting flow', async t => {
+  const ui = mount(t,{strict:true});
+  Object.assign(ui.props,{audioQueue:[],activeTrack:null,resolvedTrack:null});
+  const calls = callsTo(ui.music);
+  prepare({page:'flow'});
+  await tick();
+  assert.deepEqual(ui.requests,[]);
+  await ui.show('flow');
+  assert.deepEqual(ui.requests,['1001']);
+  assert.equal(calls.playlistsList,1);
+  assert.equal(calls.neteaseStatus,1);
+  assert.equal(calls.neteaseUserPlaylists,1);
+});
+
+test('abandoned status cannot request playlists after logout or music cache invalidation', async t => {
+  const ui = mount(t);
+  for (const invalidate of [
+    ui.resetAccount, () => ui.notify('netease-changed'), () => ui.notify('playlists-changed'),
+    () => ui.cacheChanged({cleared:['music']}), () => ui.cacheChanged({updated:'music',enabled:false}),
+  ]) {
+    let release, cloud = 0;
+    ui.music.neteaseStatus = () => new Promise(resolve => { release = resolve; });
+    ui.music.neteaseUserPlaylists = async () => { cloud++; return []; };
+    prepare({page:'flow'});
+    await tick();
+    invalidate();
+    release({loggedIn:true,profile:{userId:'old'}});
+    await tick();
+    assert.equal(cloud,0);
+    assert.equal(firstScreen.peekMusicPage('flow'),undefined);
+  }
+});
+
+test('no account prefetch for downloads, search or disabled caches, guest opens normally', async t => {
+  const ui = mount(t);
+  ui.music.neteaseStatus = async () => ({loggedIn:false});
+  const calls = callsTo(ui.music);
+  prepare({page:'downloads'});
+  prepare({page:'search'});
+  await tick();
+  ui.cache.enabled = async () => false;
+  prepare({page:'flow'});
+  await tick();
+  assert.deepEqual(calls,{});
+  await ui.show('flow');
+  assert.deepEqual(calls,{playlistsList:1,neteaseStatus:1});
+});
+
+test('opening before the cache policy reply starts only the normal reads', async t => {
+  const ui = mount(t,{strict:true});
+  let release;
+  ui.cache.enabled = () => new Promise(resolve => { release = resolve; });
+  const calls = callsTo(ui.music);
+  prepare({page:'library'});
+  await ui.show('library');
+  await act(async () => release(true));
+  assert.deepEqual(calls,{playlistsList:1,neteaseStatus:1,neteaseUserPlaylists:1});
+});
+
+test('discover preloads only for the requested page and refresh remains explicit', async t => {
+  let first;
+  const ui = mount(t,{strict:true,observe:document => first ??= document.body.textContent});
+  const flags = [];
+  ui.music.discover = async ({force}) => {
+    flags.push(force);
+    return {dailyStatus:'ready',account:{userId:'private-user'},sections:[
+      {key:'daily',title:'网易云每日推荐',items:[{id:'1',title:'每日曲目',sourceId:'netease-web'}]},
+    ]};
+  };
+  prepare({page:'discover'});
+  await tick();
+  await ui.show('discover');
+  assert.match(first,/每日曲目/);
+  assert.deepEqual(flags,[false]);
+  await act(async () => ui.document.querySelector('[title="刷新网易云推荐"]').click());
+  assert.deepEqual(flags,[false,true]);
+});
 
 test('returning from another module restores lyrics, queue, selection and parent shelf', async t => {
   const ui = mount(t);

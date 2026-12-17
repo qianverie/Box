@@ -1,13 +1,14 @@
 const { getCalendarAdapter } = require('./bangumi.cjs');
-const { videoListingsCache } = require('./discoverFeeds.cjs');
+const { videoListingsCache, getVideoShelf } = require('./discoverFeeds.cjs');
 const { getNovelCache } = require('./novelCache.cjs');
 const { musicDiscoverCache } = require('./musicEngine.cjs');
-const { comicHostCache } = require('./comicEngine.cjs');
+const { comicHostCache, getComicDiscoveryCache } = require('./comicEngine.cjs');
 
 // Deliberately enumerate disposable stores only. Never derive a filesystem
 // path from the renderer, a download directory or a user-provided source.
 function createCacheAdapters({store, streamProxy}) {
   const books = getNovelCache(store);
+  const comics = getComicDiscoveryCache(store);
   function combine(id, ...other) {
     const parts = [
       streamProxy?.imageCaches?.get(id), streamProxy?.imageDisk?.forModule(id), ...other,
@@ -29,8 +30,8 @@ function createCacheAdapters({store, streamProxy}) {
     };
   }
   return {
-    video:combine('video', videoListingsCache, getCalendarAdapter(store)),
-    comic:combine('comic', comicHostCache),
+    video:combine('video', videoListingsCache, getCalendarAdapter(store), getVideoShelf(store)),
+    comic:combine('comic', comicHostCache, {stats:comics.stats, clear:comics.clearAll, setEnabled:comics.setEnabled}),
     novel:combine('novel', {stats:books.stats, clear:books.clearAll, setEnabled:books.setEnabled}),
     music:combine('music', musicDiscoverCache),
     shared:combine('shared'),

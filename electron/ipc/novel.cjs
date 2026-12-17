@@ -2,6 +2,7 @@ const {
   DEFAULT_NOVEL_SOURCES,
   searchNovelsAll,
   fetchNovelDiscover,
+  peekNovelDiscover,
   fetchNovelDetails,
   fetchNovelChapterContent,
   parseLegadoBookSources,
@@ -92,6 +93,7 @@ function register(handle, context) {
     return { importedCount: imported.length, sources: getNovelSourcesFiltered() };
   });
   handle('novel:discover', refresh => fetchNovelDiscover(streamProxy, cache, refresh === true));
+  handle('novel:peekDiscovery', () => peekNovelDiscover(streamProxy, cache));
   context.registerSearch?.('novel', ({ keyword }) =>
     readingSearchPlan(getNovelSourcesFiltered(), keyword, streamProxy, searchNovelsAll));
   handle('novel:searchAll', ({ keyword }) => {

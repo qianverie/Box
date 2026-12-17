@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 // Home also consumes the video calendar and recommendations.
 export function useVideo({
-  enabled, backgroundChecks = true, needsHome = true, settings, history, setFavorites, handleToggleFavorite, openItem, handleResumeHistory,
+  enabled, backgroundChecks = true, needsHome = true, page = 'discover', settings, history, setFavorites, handleToggleFavorite, openItem, handleResumeHistory,
 }) {
   // Video Feeds & Schedule
   const [calendar, setCalendar] = useState(null);
@@ -14,52 +14,103 @@ export function useVideo({
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [updateSummary, setUpdateSummary] = useState('');
 
-  const generation = useRef(0);
-  const feedsTicket = useRef(0);
-  const calendarTicket = useRef(0);
-  const homeRequests = useRef(new Map());
-  // A quick trip through another module should reuse the original IPC call.
-  function request(key, force, send) {
-    const requests = homeRequests.current;
-    if (!force && requests.has(key)) return requests.get(key);
-    const job = Promise.resolve().then(send).finally(() => {
-      if (requests.get(key) === job) requests.delete(key);
-    });
-    requests.set(key, job);
-    return job;
-  }
-  const loadCalendar = async (force = false) => {
-    const ticket = generation.current;
-    const requestId = ++calendarTicket.current;
-    const current = () => requestId === calendarTicket.current && ticket === generation.current;
-    setCalendarLoading(true);
-    try {
-      const data = await request('calendar', force, () => window.animeBox?.bangumi.calendar(force));
-      if (current() && data) setCalendar(data);
-    } catch {
-      // ignore offline error
-    } finally {
-      if (current()) setCalendarLoading(false);
-    }
-  };
+  // The hook outlives module pages. Keep only the latest intent per resource.
+  // A new view can join the same job, but an old view can never commit it.
+  const view = useRef(null);
+  const jobs = useRef({});
+  const currentPage = useRef(1);
+  const cacheEnabled = useRef(true);
+  const movies = settings?.enableMovieSources !== false;
+  const previousMovies = useRef(movies);
 
-  const loadFeeds = async (nextPage = 1, force = false) => {
-    const ticket = generation.current;
-    const requestId = ++feedsTicket.current;
-    const current = () => requestId === feedsTicket.current && ticket === generation.current;
-    setFeedsLoading(true);
-    try {
-      const data = await request('feeds:' + nextPage, force, () => window.animeBox?.discover.feeds(nextPage, force));
-      if (current() && data) {
-        setFeeds(data);
-        setFeedsPage(nextPage);
-      }
-    } catch {
-      // ignore offline error
-    } finally {
-      if (current()) setFeedsLoading(false);
+  // Idle work must never fall through to discover.feeds, which can use the
+  // network. Only a completed local read can precede the first real request.
+  const prime = useCallback(() => {
+    const slots = jobs.current;
+    const discover = window.animeBox?.discover;
+    if (!view.current || slots.feeds || !cacheEnabled.current || !discover?.peekFeeds) return;
+    if (slots.peek) return slots.peek.ready;
+    const peek = slots.peek = { page:currentPage.current };
+    const valid = () => view.current && jobs.current === slots && slots.peek === peek && !slots.feeds;
+    peek.ready = Promise.resolve().then(() => valid() ? discover.peekFeeds(peek.page) : null)
+      .then(data => { if (valid()) peek.data = data; })
+      .catch(() => { if (valid()) delete slots.peek; });
+    return peek.ready;
+  }, []);
+
+  const request = useCallback((kind, force = false, number) => {
+    if (!view.current) return;
+    const previous = jobs.current[kind];
+    const nextPage = kind === 'feeds' ? number ?? previous?.page ?? currentPage.current : 0;
+    if (!force && previous?.page === nextPage && (previous.pending || previous.until > Date.now())) {
+      return previous;
     }
-  };
+    const job = jobs.current[kind] = {page:nextPage, pending:true};
+    if (kind === 'feeds' && force) delete jobs.current.peek;
+    const current = () => view.current && jobs.current[kind] === job;
+    job.ready = Promise.resolve().then(() => {
+      if (!current()) return;
+      return kind === 'feeds'
+        ? window.animeBox.discover.feeds(nextPage, force)
+        : window.animeBox.bangumi.calendar(force);
+    }).catch(() => null).then(data => {
+      if (!current()) return;
+      job.pending = false;
+      if (data?.cacheState === 'disabled') cacheEnabled.current = false;
+      // The provider returns three empty arrays when all sources are offline.
+      // Keep the displayed page (or the idle snapshot) and allow a retry.
+      const empty = kind === 'feeds' && data?.anime?.length === 0 && !data.movies?.length && !data.series?.length;
+      job.data = empty ? null : data;
+      // Bridge the press and activation, even if a failure arrived before
+      // mounting. Consume failures once so the next visit can retry.
+      job.until = Date.now() + 15000;
+      if (!job.data && kind === 'feeds') job.page = currentPage.current;
+    });
+    return job;
+  }, []);
+
+  // Called only on an explicit navigation intent. Do not start a spinner or
+  // force a renderer update in the module that is currently on screen.
+  const prepare = useCallback(({page:target = 'discover'} = {}) => {
+    const work = [];
+    if (view.current && (target === 'discover' || target === 'schedule')) {
+      if (!view.current.calendar) work.push(request('calendar').ready);
+      if (target === 'discover' && !view.current.feeds) work.push(request('feeds').ready);
+    }
+    return Promise.all(work);
+  }, [request]);
+
+  function show(kind, force, number) {
+    const owner = view.current;
+    const job = request(kind, force, number);
+    if (!owner?.[kind]) return job?.ready ?? Promise.resolve();
+    const loading = kind === 'feeds' ? setFeedsLoading : setCalendarLoading;
+    const apply = () => {
+      if (owner !== view.current || jobs.current[kind] !== job) return;
+      if (job.data) {
+        if (kind === 'feeds') {
+          setFeeds(job.data);
+          currentPage.current = job.page;
+          setFeedsPage(job.page);
+        } else setCalendar(job.data);
+      }
+      if (!job.data || !cacheEnabled.current || job.data.stale) job.until = 0;
+      loading(false);
+    };
+    if (kind === 'feeds') {
+      const peek = jobs.current.peek;
+      if (!job.data && peek?.page === job.page && peek.data) setFeeds(peek.data);
+      delete jobs.current.peek;
+    }
+    if (job.pending) {
+      loading(true);
+      return job.ready.then(apply);
+    }
+    apply();
+    return job.ready;
+  }
+  const loadCalendar = (force = false) => show('calendar', force);
+  const loadFeeds = (nextPage = 1, force = false) => show('feeds', force, nextPage);
 
   const handleOpenFavorite = (favItem) => {
     // A fallback saves the actual playable episode without moving the favorite.
@@ -136,9 +187,36 @@ export function useVideo({
     );
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!enabled) return;
+    return window.animeBox?.cache?.onChanged?.(({cleared, updated, enabled:saving}) => {
+      const policyChanged = updated === 'video' && cacheEnabled.current !== saving;
+      if (!policyChanged && !cleared?.includes('video')) return;
+      if (updated === 'video') cacheEnabled.current = saving;
+      jobs.current = {};
+      setFeedsLoading(false);
+      setCalendarLoading(false);
+      // Keep an on-screen snapshot readable until the user leaves or refreshes.
+      if (!view.current?.feeds) setFeeds(null);
+      if (!view.current?.calendar) setCalendar(null);
+    });
+  }, [enabled]);
+
+  useLayoutEffect(() => {
+    if (previousMovies.current === movies) return;
+    previousMovies.current = movies;
+    delete jobs.current.peek;
+    delete jobs.current.feeds;
+    setFeeds(null);
+    setFeedsLoading(false);
+    if (view.current?.feeds) show('feeds');
+  }, [movies]);
+
+  useLayoutEffect(() => {
     if (!enabled || !window.animeBox) {
-      homeRequests.current.clear();
+      jobs.current = {};
+      currentPage.current = 1;
+      setFeedsPage(1);
       setFeedsLoading(false);
       setCalendarLoading(false);
       setFeeds(null);
@@ -146,14 +224,26 @@ export function useVideo({
       setRuleCount(0);
       return;
     }
-    if (!needsHome) return;
-    loadCalendar(false);
-    loadFeeds(feedsPage, false);
-    return () => { generation.current++; };
-  }, [enabled, needsHome]);
+    const calendar = needsHome && (page === 'discover' || page === 'schedule');
+    const feeds = needsHome && page === 'discover';
+    view.current = {calendar, feeds};
+    if (calendar) show('calendar');
+    else {
+      setCalendarLoading(false);
+      if (!cacheEnabled.current) delete jobs.current.calendar;
+      if (!jobs.current.calendar) setCalendar(null);
+    }
+    if (feeds) show('feeds');
+    else {
+      setFeedsLoading(false);
+      if (!cacheEnabled.current) delete jobs.current.feeds;
+      if (!jobs.current.feeds) setFeeds(null);
+    }
+    return () => { view.current = null; };
+  }, [enabled, needsHome, page]);
 
   return {
-    calendar, calendarLoading, loadCalendar, feeds, feedsLoading, feedsPage, loadFeeds,
+    calendar, calendarLoading, loadCalendar, feeds, feedsLoading, feedsPage, loadFeeds, prepare, prime,
     ruleCount, setRuleCount, checkingUpdates, updateSummary, handleCheckUpdates,
     handleAddFavoriteQuick, handleOpenFavorite, handleResumeHistory,
   };

@@ -14,11 +14,22 @@ export function createDiscoveryCache(fetchList, now = Date.now) {
       if (!Array.isArray(result?.items)) return [];
       return result.items.filter(row => typeof row?.title === 'string' && row.title.trim());
     }
+    async function prime(readLocal) {
+      if (pending || snapshot.items.length) return;
+      const current = revision;
+      const result = await readLocal();
+      if (revision !== current || pending || snapshot.items.length) return;
+      const items = rows(result);
+      if (!items.length) return;
+      // A stale copy may paint immediately, but only an actual visit refreshes it.
+      if (!result.stale) updated = now();
+      publish(items, false);
+    }
     function load() {
       if (pending) return pending;
       if (snapshot.items.length && now() - updated < 5 * 60_000) return;
       if (!snapshot.items.length && !snapshot.loading) publish([], true);
-      const current = revision;
+      const current = ++revision;
       const run = async () => {
         let result = await fetchList(domain, false);
         if (revision !== current) return;
@@ -42,7 +53,7 @@ export function createDiscoveryCache(fetchList, now = Date.now) {
       return pending;
     }
     const cache = {
-      load, read: () => snapshot,
+      prime, load, read: () => snapshot,
       invalidate() {
         revision++;
         pending = null;

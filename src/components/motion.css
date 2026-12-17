@@ -25,6 +25,14 @@
   from { clip-path:polygon(0 0, calc(119% + var(--lip)) 0, calc(112% + var(--lip)) 17%, calc(112% + var(--lip)) 68%, calc(102% + var(--lip)) 100%, 0 100%); }
   to   { clip-path:polygon(0 0, calc(-2% + var(--lip)) 0, calc(-9% + var(--lip)) 17%, calc(-9% + var(--lip)) 68%, calc(-19% + var(--lip)) 100%, 0 100%); }
 }
+/* If capturing the old frame is too slow, reveal the new one directly. */
+:root[data-il-wipe] .il-stage { background:var(--il-ink); }
+:root[data-theme=light][data-il-wipe] .il-stage { background:var(--il-paper); }
+:root[data-il-wipe] .il-stage > main {
+  --lip:0%;
+  animation:il-cut-back 160ms ease-in reverse both;
+}
+:root[data-il-wipe=back] .il-stage > main { animation-name:il-cut-forward; }
 .il-opening { animation:il-wait 120ms 150ms backwards; }
 @keyframes il-wait { from { opacity:0; } }
 

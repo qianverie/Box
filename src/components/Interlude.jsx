@@ -68,7 +68,7 @@ function Entrance({ home, primary, preview, feedback, open, domain }) {
   </div>;
 }
 
-export default function Interlude({ home, domain, detached, onOpen, children }) {
+export default function Interlude({ home, domain, detached, onOpen, onPrepare, children }) {
   const { visible } = useModules();
   const { primary, overflow } = partitionModules(visible);
   const [hover, setHover] = useState(null);
@@ -79,6 +79,7 @@ export default function Interlude({ home, domain, detached, onOpen, children }) 
   const trigger = useRef(null);
   const transitionRef = useRef(null);
   const lastSelection = useRef(-Infinity);
+  const prepared = useRef(null);
   const preview = pressed || hover || focus;
   const extra = overflow.find(m => m.id === domain);
   const showMenu = more && overflow.length > 0;
@@ -113,7 +114,9 @@ export default function Interlude({ home, domain, detached, onOpen, children }) 
     return () => events.forEach(name => window.removeEventListener(name, release));
   }, [pressed]);
   function releaseTransition() {
+    clearTimeout(transitionRef.current?.deadline);
     transitionRef.current = null;
+    document.documentElement.removeAttribute('data-il-wipe');
     document.documentElement.removeAttribute('data-il-return');
     document.documentElement.removeAttribute('data-il-cut');
     document.documentElement.removeAttribute('data-il-capture');
@@ -121,7 +124,7 @@ export default function Interlude({ home, domain, detached, onOpen, children }) 
   }
   function cancelTransition() {
     if (!transitionRef.current) return;
-    transitionRef.current.transition.skipTransition();
+    transitionRef.current.transition?.skipTransition();
     releaseTransition();
   }
   function open(id) {
@@ -130,6 +133,8 @@ export default function Interlude({ home, domain, detached, onOpen, children }) 
     if (showMenu && overflow.some(m => m.id === id)) trigger.current?.focus();
     // Continue a burst without capturing every other intermediate selection.
     const now = performance.now();
+    if (prepared.current?.id !== id || now - prepared.current.time > 800) onPrepare(id, true);
+    prepared.current = null;
     const interrupted = !!transitionRef.current || now - lastSelection.current < 220;
     lastSelection.current = now;
     cancelTransition();
@@ -155,6 +160,7 @@ export default function Interlude({ home, domain, detached, onOpen, children }) 
     try {
       task.transition = document.startViewTransition(() => {
         if (transitionRef.current !== task) return;
+        clearTimeout(task.deadline);
         root.removeAttribute('data-il-capture');
         lastSelection.current = performance.now();
         flushSync(() => onOpen(id));
@@ -164,18 +170,36 @@ export default function Interlude({ home, domain, detached, onOpen, children }) 
       onOpen(id);
       return;
     }
+    // An occluded or busy renderer can take seconds to provide a snapshot.
+    // Do not hold up navigation for it. Reveal the live page on the same cut.
+    task.deadline = setTimeout(() => {
+      if (transitionRef.current !== task) return;
+      const cut = root.dataset.ilCut;
+      cancelTransition();
+      if (cut) {
+        root.dataset.ilWipe = cut;
+        transitionRef.current = { target:id, deadline:setTimeout(releaseTransition, 245) };
+      }
+      lastSelection.current = performance.now();
+      flushSync(() => onOpen(id));
+    }, 96);
     task.transition.ready.catch(() => {}); // Capture may be interrupted.
     const done = () => { if (transitionRef.current === task) releaseTransition(); };
     task.transition.finished.then(done,done);
   }
   function feedback(id) {
+    const begin = () => {
+      setPressed(id);
+      prepared.current = {id, time:performance.now()};
+      onPrepare(id, true);
+    };
     return {
-      onPointerEnter: () => setHover(id),
+      onPointerEnter: () => { setHover(id); onPrepare(id, false); },
       onPointerLeave: () => setHover(null),
-      onPointerDown: e => { if (e.button === 0) setPressed(id); },
-      onFocus: e => { if (e.currentTarget.matches(':focus-visible')) setFocus(id); },
+      onPointerDown: e => { if (e.button === 0 && e.isPrimary !== false) begin(); },
+      onFocus: e => { if (e.currentTarget.matches(':focus-visible')) { setFocus(id); onPrepare(id, false); } },
       onBlur: () => setFocus(null),
-      onKeyDown: e => { if (e.key === ' ' || e.key === 'Enter') setPressed(id); },
+      onKeyDown: e => { if (!e.repeat && (e.key === ' ' || e.key === 'Enter')) begin(); },
     };
   }
   function shortcut(item) {

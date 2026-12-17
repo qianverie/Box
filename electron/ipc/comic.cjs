@@ -2,6 +2,8 @@ const {
   DEFAULT_COMIC_SOURCES,
   searchComicsAll,
   fetchComicDiscover,
+  getComicDiscoveryCache,
+  peekComicDiscover,
   fetchComicDetails,
   fetchComicPages,
 } = require('../services/comicEngine.cjs');
@@ -34,7 +36,9 @@ function register(handle, context) {
     store.saveJsonList('comicSources', (incoming || []).filter((s) => s.category !== 'nsfw'));
     return getComicSourcesFiltered();
   });
-  handle('comic:discover', () => fetchComicDiscover({ streamProxy }));
+  const cache = getComicDiscoveryCache(store);
+  handle('comic:discover', refresh => fetchComicDiscover({ streamProxy, cache, refresh:refresh === true }));
+  handle('comic:peekDiscovery', () => peekComicDiscover(streamProxy, cache));
   context.registerSearch?.('comic', ({ keyword }) =>
     readingSearchPlan(getComicSourcesFiltered(), keyword, streamProxy, searchComicsAll));
   handle('comic:searchAll', ({ keyword }) => {

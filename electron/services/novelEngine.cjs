@@ -1,6 +1,7 @@
 const zlib = require('zlib');
 const { createHash } = require('node:crypto');
 const { checkRequest, managedLoad, publicLink } = require('./subscriptionTransport.cjs');
+const { discoveryCover } = require('./novelCache.cjs');
 const { JSDOM } = require('jsdom');
 const { searchError, fetchSearch, runSourceSearch, failure } = require('./searchFailure.cjs');
 let iconv = null;
@@ -393,7 +394,7 @@ function parseNovelDiscover(html) {
       if (raw) {
         try {
           const cover = new URL(raw, QUANBEN_HOME);
-          if (['http:', 'https:'].includes(cover.protocol)) book.cover ||= cover.href;
+          book.cover ||= discoveryCover(cover.href);
         } catch { /* Keep the book even if its image is missing. */ }
       }
       book.author ||= card.querySelector('[itemprop="author"], .author')?.textContent.trim() || '';
@@ -415,20 +416,29 @@ function parseNovelDiscover(html) {
   return { items: [...books.values()] };
 }
 
+function novelShelf(list, streamProxy) {
+  if (!list) return null;
+  // Loopback ports change at startup. Only the original public URLs belong on disk.
+  return {
+    stale: list.stale === true || list.cacheState === 'stale',
+    items: list.items.map(({title, author, detailUrl, cover}) => ({
+      title, author, detailUrl, remarks:'全本精选', sourceId:'quanben', sourceName:'全本小说网', category:'novel',
+      cover: cover && streamProxy ? streamProxy.buildImageProxyUrl(cover, QUANBEN_HOME) : '',
+    })),
+  };
+}
+
+async function peekNovelDiscover(streamProxy, cache) {
+  return novelShelf(await cache.peekDiscovery(), streamProxy);
+}
+
 async function fetchNovelDiscover(streamProxy, cache, refresh = false) {
   const fetchList = async () => parseNovelDiscover(await fetchHtml(QUANBEN_HOME, {
     headers: { Referer: QUANBEN_HOME },
   }));
   try {
     const list = cache ? await cache.discovery(fetchList, refresh) : await fetchList();
-    // Loopback ports change at startup. Only the original public URLs belong on disk.
-    return {
-      stale: list.cacheState === 'stale',
-      items: list.items.map(book => ({
-        ...book, remarks:'全本精选', sourceId:'quanben', sourceName:'全本小说网', category:'novel',
-        cover: book.cover && streamProxy ? streamProxy.buildImageProxyUrl(book.cover, QUANBEN_HOME) : '',
-      })),
-    };
+    return novelShelf(list, streamProxy);
   } catch {
     return { items: [] };
   }
@@ -797,6 +807,7 @@ module.exports = {
   DEFAULT_NOVEL_SOURCES,
   searchNovelsAll,
   fetchNovelDiscover,
+  peekNovelDiscover,
   fetchNovelDetails: managedLoad(fetchNovelDetails),
   fetchNovelChapterContent: managedLoad(fetchNovelChapterContent),
   parseLegadoBookSources,

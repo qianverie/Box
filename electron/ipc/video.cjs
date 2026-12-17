@@ -9,7 +9,7 @@ const {
   fetchKazumiRule,
 } = require('../services/sourceEngine.cjs');
 const { fetchWeeklyCalendar } = require('../services/bangumi.cjs');
-const { fetchDiscoverFeeds, fetchIndexCatalog } = require('../services/discoverFeeds.cjs');
+const { fetchDiscoverFeeds, fetchIndexCatalog, getVideoShelf } = require('../services/discoverFeeds.cjs');
 const { pickBestPlayableSource } = require('../services/bestSource.cjs');
 
 function register(handle, {
@@ -146,9 +146,13 @@ function register(handle, {
 
   // Bangumi Calendar & Discover Feeds
   handle('bangumi:calendar', (forceRefresh) => fetchWeeklyCalendar(store, forceRefresh));
+  handle('discover:peekFeeds', page => getVideoShelf(store)?.peek({
+    page, sources:store.getSources(), includeMovies:store.getSettings().enableMovieSources !== false,
+  }) ?? null);
   handle('discover:feeds', ({ page = 1, force = false } = {}) => {
     const cfg = store.getSettings();
     return fetchDiscoverFeeds({
+      store,
       sources: store.getSources(),
       includeMovies: cfg.enableMovieSources !== false,
       page,

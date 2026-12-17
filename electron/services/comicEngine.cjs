@@ -4,6 +4,7 @@ const { checkRequest, managedLoad, publicLink } = require('./subscriptionTranspo
 const { JSDOM } = require('jsdom');
 const { searchError, fetchSearch, parseSearchJson, runSourceSearch } = require('./searchFailure.cjs');
 const { memoryCache } = require('./memoryCache.cjs');
+const { createDiscoveryStore, discoveryCover } = require('./novelCache.cjs');
 
 function cardAuthor(card) {
   return (card?.querySelector('.author, .mh-item-author, .book-list-info-author, [rel="author"]')?.textContent || '')
@@ -448,7 +449,23 @@ async function searchComicsAll(sources, keyword, { streamProxy, signal } = {}) {
   return Promise.all(list.map((s) => searchSingleComicSource(s, keyword, streamProxy, signal)));
 }
 
-async function fetchComicDiscover({ streamProxy } = {}) {
+const comicShelves = new WeakMap();
+function validComic(item) {
+  return typeof item?.title === 'string' && item.title.trim() && typeof item.remarks === 'string' &&
+    item.cover === discoveryCover(item.cover) && typeof item.detailUrl === 'string' &&
+    (item.sourceId === 'xmanhua' && /^https?:\/\/(?:www\.)?xmanhua\.com\/\d+xm\/?$/i.test(item.detailUrl) ||
+     item.sourceId === 'manhuaren' && /^https:\/\/www\.manhuaren\.com\/[\w-]+\/$/.test(item.detailUrl));
+}
+
+function getComicDiscoveryCache(store = {}) {
+  if (!comicShelves.has(store)) comicShelves.set(store, createDiscoveryStore(store.dataDir, {
+    folder:'comic-discovery-v1', key:'comic-home',
+    valid:data => Array.isArray(data?.items) && data.items.length > 0 && data.items.length <= 18 && data.items.every(validComic),
+  }));
+  return comicShelves.get(store);
+}
+
+async function fetchComicShelf() {
   const sfwList = [];
 
   await Promise.all([
@@ -469,12 +486,10 @@ async function fetchComicDiscover({ streamProxy } = {}) {
           const rem = (el.querySelector('.chapter')?.textContent || '全本热漫').replace(/\s+/g, ' ').trim();
           sfwList.push({
             title,
-            cover: wrapCover(resolveAbsUrl(coverRaw, 'https://www.xmanhua.com/'), 'https://www.xmanhua.com/', streamProxy),
+            cover: discoveryCover(resolveAbsUrl(coverRaw, 'https://www.xmanhua.com/')),
             detailUrl: href,
             remarks: rem,
             sourceId: 'xmanhua',
-            sourceName: 'XManhua (全本热漫)',
-            category: 'comic',
           });
         }
       } catch {
@@ -489,15 +504,14 @@ async function fetchComicDiscover({ streamProxy } = {}) {
           const a = el.querySelector('.title a');
           if (!a?.href) continue;
           const coverRaw = extractBgStyleUrl(el.querySelector('.mh-cover')?.getAttribute('style'), 'https://www.dm5.com/');
-          const slug = a.href.split('/').filter(Boolean).pop();
+          const slug = new URL(a.href).pathname.split('/').filter(Boolean).pop();
+          if (!slug) continue;
           sfwList.push({
             title: a.textContent.trim(),
-            cover: wrapCover(coverRaw, 'https://www.dm5.com/', streamProxy),
+            cover: discoveryCover(coverRaw),
             detailUrl: `https://www.manhuaren.com/${slug}/`,
             remarks: (el.querySelector('.chapter')?.textContent || '热门榜单').trim(),
             sourceId: 'manhuaren',
-            sourceName: '漫画人 (高清直连)',
-            category: 'comic',
           });
         }
       } catch {
@@ -509,6 +523,7 @@ async function fetchComicDiscover({ streamProxy } = {}) {
   const seenDisc = new Set();
   const deduped = [];
   for (const it of sfwList) {
+    if (!validComic(it)) continue;
     const k = String(it.title || '').replace(/\s+/g, '').toLowerCase();
     if (!k || seenDisc.has(k)) continue;
     seenDisc.add(k);
@@ -518,6 +533,30 @@ async function fetchComicDiscover({ streamProxy } = {}) {
   return {
     items: deduped.slice(0, 18),
   };
+}
+
+function comicShelf(list, streamProxy) {
+  if (!list) return null;
+  return {
+    stale: list.stale === true || list.cacheState === 'stale',
+    items:list.items.map(({title, detailUrl, cover, remarks, sourceId}) => ({
+      title, detailUrl, remarks, sourceId, category:'comic',
+      sourceName: DEFAULT_COMIC_SOURCES.find(source => source.id === sourceId).name,
+      cover:wrapCover(cover, sourceId === 'xmanhua' ? 'https://www.xmanhua.com/' : 'https://www.dm5.com/', streamProxy),
+    })),
+  };
+}
+
+async function peekComicDiscover(streamProxy, cache) {
+  return comicShelf(await cache.peekDiscovery(), streamProxy);
+}
+
+async function fetchComicDiscover({ streamProxy, cache, refresh = false } = {}) {
+  try {
+    return comicShelf(cache ? await cache.discovery(fetchComicShelf, refresh) : await fetchComicShelf(), streamProxy);
+  } catch {
+    return {items:[]};
+  }
 }
 
 async function fetchComicDetails(source, comicItem, streamProxy) {
@@ -872,6 +911,8 @@ module.exports = {
   DEFAULT_COMIC_SOURCES,
   searchComicsAll,
   fetchComicDiscover,
+  getComicDiscoveryCache,
+  peekComicDiscover,
   fetchComicDetails: managedLoad(fetchComicDetails),
   fetchComicPages: managedLoad(fetchComicPages),
 };

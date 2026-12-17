@@ -3,6 +3,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { usePageState } from '../core/ViewFrame.jsx';
 import MusicCover from '../modules/music/MusicCover.jsx';
 import { dailyForAccount, dailyNotice } from '../modules/music/discovery.mjs';
+import { canReadCloud, peekMusicPage, takeMusicPage } from '../modules/music/firstScreen.mjs';
 import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
@@ -53,9 +54,14 @@ export default function MusicView({
   onBackFromStage,
   onJumpCrossMedia,
 }) {
-  const [discover, setDiscover] = useState({ account: { loggedIn: false }, charts: [], playlists: [], sections: [] });
-  const [loadingDiscover, setLoadingDiscover] = useState(false);
-  const [playlists, setPlaylists] = useState([]);
+  const seed = peekMusicPage(subPage);
+  const opening = useRef(null);
+  const localRevision = useRef(0);
+  const [discover, setDiscover] = useState(() => seed?.discovery?.value || { account: { loggedIn: false }, charts: [], playlists: [], sections: [] });
+  const [loadingDiscover, setLoadingDiscover] = useState(subPage === 'discover' && !seed?.discovery?.done);
+  const [playlists, setPlaylists] = useState(() => seed?.local.value || []);
+  // Flow can draw the seeded shelf immediately. Request the first playlist's
+  // metadata only after the view claims the navigation.
   const [localReady, setLocalReady] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState('');
   const [editingList, setEditingList] = useState(false);
@@ -68,9 +74,9 @@ export default function MusicView({
   useEffect(() => () => clearTimeout(queuedTimer.current), []);
 
   // NetEase account state
-  const [neteaseStatus, setNeteaseStatus] = useState({ loggedIn: false, profile: null });
-  const [userNeteasePlaylists, setUserNeteasePlaylists] = useState([]);
-  const [accountPending, setAccountPending] = useState(true);
+  const [neteaseStatus, setNeteaseStatus] = useState(() => seed?.status.value || { loggedIn: false, profile: null });
+  const [userNeteasePlaylists, setUserNeteasePlaylists] = useState(() => seed?.online.value || []);
+  const [accountPending, setAccountPending] = useState(!seed?.online.done);
   const [accountError, setAccountError] = useState('');
   const [loadingUserPlaylists, setLoadingUserPlaylists] = useState(false);
 
@@ -114,19 +120,20 @@ export default function MusicView({
     }
   };
 
-  const loadAccountAndUserPlaylists = async () => {
+  const loadAccountAndUserPlaylists = async (first = null) => {
     const ticket = ++accountRevision.current;
-    setAccountPending(true);
+    if (!first && opening.current) opening.current.cancelled = true;
+    setAccountPending(!first?.online.done);
     setAccountError('');
     try {
-      const st = await window.animeBox?.music.neteaseStatus();
+      const st = await (first?.status.promise ?? window.animeBox.music.neteaseStatus());
       if (ticket !== accountRevision.current) return;
       const next = st || { loggedIn: false, profile: null };
       setNeteaseStatus(next);
-      if (next.loggedIn && !next.stale && next.profile?.userId) {
-        setLoadingUserPlaylists(true);
+      if (canReadCloud(next)) {
+        setLoadingUserPlaylists(!first?.online.done);
         try {
-          const pls = await window.animeBox?.music.neteaseUserPlaylists();
+          const pls = await (first?.online.promise ?? window.animeBox.music.neteaseUserPlaylists());
           if (ticket === accountRevision.current) setUserNeteasePlaylists(pls || []);
         } finally {
           if (ticket === accountRevision.current) setLoadingUserPlaylists(false);
@@ -144,11 +151,11 @@ export default function MusicView({
     }
   };
 
-  const loadDiscover = async (force = false) => {
+  const loadDiscover = async (force = false, initial = null) => {
     const ticket = ++discoverRevision.current;
-    setLoadingDiscover(true);
+    setLoadingDiscover(!initial?.done);
     try {
-      const res = await window.animeBox?.music.discover({ force });
+      const res = await (initial?.promise ?? window.animeBox.music.discover({ force }));
       if (ticket === discoverRevision.current && res) setDiscover(res);
     } catch {
       if (ticket === discoverRevision.current) setDiscover({dailyStatus:'unavailable',sections:[]});
@@ -157,12 +164,48 @@ export default function MusicView({
     }
   };
 
-  useEffect(() => {
-    const reload = () => window.animeBox.music.playlistsList().then(setPlaylists).catch(() => {})
-      .finally(() => setLocalReady(true));
+  React.useLayoutEffect(() => {
+    // StrictMode replays effects in the same commit. Both passes share the
+    // hand-off, including when the page was opened without a preload.
+    const initial = opening.current ??= takeMusicPage(subPage);
+    initial.cancelled = false;
+    if (seed && seed !== initial) {
+      // A session event or cache clear arrived between render and commit.
+      setNeteaseStatus({loggedIn:false,profile:null});
+      setUserNeteasePlaylists([]);
+      setPlaylists([]);
+      setDiscover({sections:[]});
+    }
+    if (initial.local.done) setLocalReady(true);
+    const reload = async (rows = window.animeBox.music.playlistsList()) => {
+      const ticket = ++localRevision.current;
+      try {
+        const items = await rows;
+        if (ticket === localRevision.current) setPlaylists(items || []);
+      } catch {
+        // Keep the current list if a background refresh fails.
+      } finally {
+        if (ticket === localRevision.current) setLocalReady(true);
+      }
+    };
+    let remoteChange = false;
     const off = window.animeBox.windows.onEvent(e => {
       if (e.type === 'playlists-changed') reload();
       if (e.type === 'refresh-audio-access' || e.type === 'netease-changed') {
+        // Other windows receive both events. The initiating window handles
+        // its own successful login after the access reset.
+        if (remoteChange && e.type === 'refresh-audio-access') {
+          remoteChange = false;
+          return;
+        }
+        remoteChange = e.type === 'netease-changed';
+        if (opening.current) opening.current.cancelled = true;
+        accountRevision.current++;
+        discoverRevision.current++;
+        setAccountError('');
+        setAccountPending(false);
+        setLoadingUserPlaylists(false);
+        setLoadingDiscover(false);
         setShowCloud(false);
         setImportError('');
         setImportPlInput('');
@@ -173,21 +216,27 @@ export default function MusicView({
         setPlaylistPlace(null);
         setPlaylistFilter('');
         setFlowPlace({});
-      }
-      if (e.type === 'netease-changed') {
         setNeteaseStatus({loggedIn:false,profile:null});
         setDiscover({sections:[]});
         setUserNeteasePlaylists([]);
-        setOpenedPlaylist(null);
-        loadAccountAndUserPlaylists();
-        if (subPage === 'discover') loadDiscover(false);
+        if (remoteChange) {
+          loadAccountAndUserPlaylists();
+          if (subPage === 'discover') loadDiscover(false);
+        }
       }
     });
-    reload();
-    loadAccountAndUserPlaylists();
+    Promise.all([
+      reload(initial.local.promise),
+      loadAccountAndUserPlaylists(initial),
+      initial.discovery && loadDiscover(false, initial.discovery),
+    ]).then(() => {
+      if (opening.current === initial) opening.current = null;
+    });
     return () => {
       off();
+      if (opening.current) opening.current.cancelled = true;
       stopQrPolling();
+      localRevision.current++;
       accountRevision.current++;
       discoverRevision.current++;
       playlistRequest.current++;
@@ -195,7 +244,6 @@ export default function MusicView({
   }, []);
 
   useEffect(() => {
-    if (subPage === 'discover') loadDiscover(false);
     // Re-read the one selected playlist. Never keep a pasted link, account or track list in the page record.
     if (playlistPlace?.id) openNeteasePlaylist(playlistPlace.id, true);
   }, [subPage]);
@@ -315,6 +363,7 @@ export default function MusicView({
   };
 
   const handleLogoutNetease = async () => {
+    if (opening.current) opening.current.cancelled = true;
     accountRevision.current++;
     discoverRevision.current++;
     stopQrPolling();
@@ -399,6 +448,8 @@ export default function MusicView({
       const rows = await window.animeBox.music.editPlaylist(action === 'add'
         ? {action, name:newPlaylistName.trim()} : {action, id});
       if (!Array.isArray(rows)) throw Error();
+      localRevision.current++;
+      setLocalReady(true);
       setPlaylists(rows);
       if (action === 'add') setNewPlaylistName('');
       setRemoveId(null);
@@ -1282,7 +1333,7 @@ export default function MusicView({
               网易云歌单 <span>{userNeteasePlaylists.length}</span>
               <ArrowLeft size={16} className={showCloud ? 'rotate-90' : '-rotate-90'}/>
             </button>
-            <button onClick={loadAccountAndUserPlaylists} disabled={accountPending || loadingUserPlaylists}>
+            <button onClick={() => loadAccountAndUserPlaylists()} disabled={accountPending || loadingUserPlaylists}>
               <RefreshCw size={15} className={accountPending || loadingUserPlaylists ? 'animate-spin' : ''}/>
               {accountPending || loadingUserPlaylists ? '同步中…' : '刷新同步'}
             </button>

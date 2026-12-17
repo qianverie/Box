@@ -119,6 +119,18 @@ function PlatformGuest({ platform, active, theme, views, urls, positions, onPage
   );
 }
 
+// Hand off one local bookmarks read. No tab exists before this view mounts.
+let pendingSites;
+export function prepareSites() {
+  if (pendingSites) return pendingSites;
+  const request = window.animeBox.platforms.list();
+  pendingSites = request;
+  const forget = () => { if (pendingSites === request) pendingSites = null; };
+  request.catch(forget);
+  setTimeout(forget, 1500);
+  return request;
+}
+
 export default function PlatformsView({ onPlaybackStarted }) {
   const transferred = useHandoff(() => {
     const urls = { ...savedUrls.current };
@@ -186,8 +198,10 @@ export default function PlatformsView({ onPlaybackStarted }) {
 
   useEffect(() => {
     let cancelled = false;
-    window.animeBox.platforms.list().then(items => {
+    const request = prepareSites();
+    request.then(items => {
       if (cancelled) return;
+      if (pendingSites === request) pendingSites = null;
       const owners = new Set(items.map(p => p.id));
       for (const p of items) {
         if (transferred?.roots?.[p.id] && transferred.roots[p.id] !== p.url) {

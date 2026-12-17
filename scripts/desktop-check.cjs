@@ -92,7 +92,12 @@ if (!process.versions.electron) {
     activeSearches = this.active;
     register.call(this,id,request => plans[id]?.(request) || []);
   };
-  ipcMain.handle=(name,fn)=>bind(name,(e,p)=>Object.hasOwn(fixed,name)?fixed[name]:fn(e,p));
+  const atHome = new Set();
+  let recording = true;
+  ipcMain.handle=(name,fn)=>bind(name,(e,p)=>{
+    if (recording) atHome.add(name);
+    return Object.hasOwn(fixed,name)?fixed[name]:fn(e,p);
+  });
   app.whenReady().then(()=>{
     const {AppStore}=require(path.join(root,'electron/services/store.cjs'));
     new AppStore(dir).updateSettings({bossKeyEnabled:false,checkVideoRules:false,showWelcomeOnStartup:true,theme:'dark'});
@@ -463,6 +468,12 @@ if (!process.versions.electron) {
   }
   async function motionCheck() {
     await js(`window.__cutEvents=[];
+      window.__opening=[];
+      new MutationObserver(records=>{
+        for(const r of records) for(const node of r.addedNodes) {
+          if(node.matches?.('.il-opening') || node.querySelector?.('.il-opening')) window.__opening.push(node.textContent);
+        }
+      }).observe(document.body,{childList:true,subtree:true});
       document.addEventListener('animationstart',e=>{
         if (e.animationName.startsWith('il-cut-')) window.__cutEvents.push(e.animationName);
       });
@@ -473,6 +484,18 @@ if (!process.versions.electron) {
       await open(id);
       const sample = await js(`(()=>{
         const m=document.querySelector('main'), f=m.firstElementChild, h=document.querySelector('.il-top');
+        // Hidden Electron windows can defer animationstart for an entire wipe.
+        // Inspect the actual clip at two times while the fallback is active.
+        const direction=document.documentElement.dataset.ilWipe;
+        const reveal=m.getAnimations().find(a=>a.animationName?.startsWith('il-cut-'));
+        if (direction && reveal) {
+          const saved = reveal.currentTime;
+          const clips=[35,122].map(time=>{reveal.currentTime=time;return getComputedStyle(m).clipPath});
+          reveal.currentTime=saved;
+          if (clips.some(c=>!c.startsWith('polygon(')) || clips[0]===clips[1] ||
+              reveal.animationName!==(direction==='back'?'il-cut-forward':'il-cut-back')) throw Error('missing live cut');
+          window.__cutEvents.push('il-cut-'+direction);
+        }
         const a=f.getAnimations().find(x=>x instanceof CSSAnimation);
         const points=[];
         for(const time of [0,50,140,260]) {
@@ -497,6 +520,7 @@ if (!process.versions.electron) {
       }
     }
     const events=await js('window.__cutEvents');
+    assert.deepEqual(await js('window.__opening'),[],'preloaded entry showed the loading placeholder');
     if (await js('!!document.startViewTransition && !matchMedia("(prefers-reduced-motion: reduce)").matches')) {
       assert.ok(events.includes('il-cut-forward') && events.includes('il-cut-back'),'missing angular cut '+events);
     }
@@ -548,6 +572,15 @@ if (!process.versions.electron) {
     await check(q('[data-entry="platforms"]'));
     log(cold?'cold':'warm',{ms:Date.now()-start,version:process.versions.electron});
     if(cold) {await delay(400);return app.exit(0);}
+    const local = ['discover:peekFeeds','comic:peekDiscovery','novel:peekDiscovery'];
+    await wait(()=>local.every(name=>atHome.has(name)),'missing local preparation');
+    await delay(250);
+    recording = false;
+    assert.equal(guests().length,0,'preloading spawned a guest');
+    for (const channel of ['discover:feeds','comic:discover','novel:discover','music:neteaseUserPlaylists','music:discover','platforms:list']) {
+      assert.equal(atHome.has(channel),false,'unexpected idle work: '+channel);
+    }
+    log('idlePreparation',{local:local.length,guests:0});
     await settingsCheck();
     await searchAndReturn();
     await checkStream();

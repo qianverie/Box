@@ -2,6 +2,9 @@ import React, { Suspense, lazy } from 'react';
 
 const components = new WeakMap();
 function entryFor(module, retry = false) {
+  // React.lazy still suspends once for a resolved import on its first render.
+  const ready = module.load.peek?.();
+  if (ready) return ready.default;
   if (retry || !components.has(module)) components.set(module, lazy(module.load));
   return components.get(module);
 }

@@ -2,7 +2,8 @@ import ProgressDialog from './components/ProgressDialog.jsx';
 import React, { useEffect, useRef, useState } from 'react';
 import { useVideo } from './modules/video/useVideo';
 import { useAudioQueue } from './core/useAudioQueue';
-import { startDiscovery } from './core/useDiscovery';
+import { prepareEntry, warmVisible } from './core/modulePreload.mjs';
+import { primeDiscovery, startDiscovery } from './core/useDiscovery';
 import TitleBar from './components/TitleBar.jsx';
 import Interlude from './components/Interlude.jsx';
 import WelcomeView from './components/WelcomeView.jsx';
@@ -54,7 +55,7 @@ function Workspace({ boot }) {
   const videoEnabled = !!registry.get('video');
   const musicEnabled = !!registry.get('music');
   const {
-    domain, subPage, detail, views, revision, open: handleDomainChange, openDefault, setSubPage,
+    domain, pages, subPage, detail, views, revision, open: handleDomainChange, openDefault, setSubPage,
     search, runSearchForDomain, resetSearch, setSearchQuery, setSearchScope, clearSearch,
     detached, detach, busy, recall, notice, notify, handoff,
   } = useWorkspace(boot);
@@ -270,17 +271,31 @@ function Workspace({ boot }) {
     setSettings(next);
     if ('enableMovieSources' in patch) {
       await data.reload(['sources','favorites','history']);
-      if (videoEnabled) loadFeeds(feedsPage, true);
     }
     return true;
   };
 
   const video = useVideo({
     enabled: videoEnabled && (!popup || popup === 'video'), backgroundChecks: !popup,
+    page:overview ? 'discover' : subPage,
     needsHome: overview || (domain === 'video' && !detail && ['discover','schedule'].includes(subPage)),
     settings, history, setFavorites, handleToggleFavorite, openItem, handleResumeHistory,
   });
-  const { calendar, feeds, loadFeeds, feedsPage } = video;
+  const { calendar, feeds } = video;
+  useEffect(() => {
+    if (popup) return;
+    return warmVisible(registry, detached, id => id === 'video' ? video.prime() : primeDiscovery(id));
+  }, [registry, detached, popup]);
+
+  function prepareModule(id, selected) {
+    const mod = registry.get(id);
+    if (!mod || mod.hidden || mod.kind === 'web' || detached.includes(id) || id === domain) return;
+    const page = mod.accepts(pages[id]) ? pages[id] : mod.landing;
+    prepareEntry(mod, selected ? {page} : null);
+    if (!selected) return;
+    if (id === 'video') video.prepare({page});
+    else if (page === 'discover') startDiscovery(id);
+  }
 
   const activeDownloadsCount = downloads.filter(
     (d) => d.status === 'downloading' || d.status === 'resolving'
@@ -322,7 +337,7 @@ function Workspace({ boot }) {
 
   return (
     <div className="h-screen w-screen flex flex-col bg-[#07080c] text-zinc-100 overflow-hidden select-none">
-      <Frame home={home} domain={domain} detached={detached}
+      <Frame home={home} domain={domain} detached={detached} onPrepare={prepareModule}
         onOpen={id => id === 'welcome' ? goHome() : handleDomainChange(id)}>
       <Bar
         audioDockRef={setAudioDock}

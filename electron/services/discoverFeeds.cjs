@@ -1,3 +1,5 @@
+const { createHash } = require('node:crypto');
+const { createDiscoveryStore, discoveryCover } = require('./novelCache.cjs');
 const { memoryCache } = require('./memoryCache.cjs');
 
 const DEFAULT_UA =
@@ -126,7 +128,51 @@ async function fetchMacCmsCategoryFeed(providers, typeId, category, page = 1) {
   return [];
 }
 
-async function fetchDiscoverFeeds({ includeMovies = true, page = 1, force = false, sources = [] } = {}) {
+const shelves = new WeakMap();
+const groups = ['anime','movies','series'];
+const signature = (includeMovies,providers) =>
+  createHash('sha256').update(JSON.stringify({includeMovies,providers})).digest('hex');
+
+function validShelf(value) {
+  const row = value?.items?.[0];
+  return value?.items?.length === 1 && row?.page === 1 && Number.isFinite(row.fetchedAt) &&
+    /^[a-f0-9]{64}$/.test(row.signature) && groups.some(k => row[k]?.length) &&
+    groups.every(k => Array.isArray(row[k]) && row[k].length <= 12 && row[k].every(item =>
+      typeof item?.title === 'string' && item.title.trim() && typeof item.detailUrl === 'string' &&
+      typeof item.sourceId === 'string' && item.cover === discoveryCover(item.cover)));
+}
+
+// Only remember one public landing page. A different provider selection or
+// movie filter must never show the last configuration's recommendations.
+function getVideoShelf(store) {
+  if (!store?.dataDir) return null;
+  if (!shelves.has(store)) {
+    const disk = createDiscoveryStore(store.dataDir, {folder:'video-discovery-v1',key:'video-home',valid:validShelf});
+    shelves.set(store, {
+      setEnabled:disk.setEnabled, stats:disk.stats, clear:disk.clearAll,
+      async peek({includeMovies=true,sources=[],page=1} = {}) {
+        if (page !== 1) return null;
+        const copy = await disk.peekDiscovery();
+        if (!copy) return null;
+        const {signature:saved,...data} = copy.items[0];
+        if (saved !== signature(includeMovies,getProviders(sources))) return null;
+        return data;
+      },
+      save(data,includeMovies,providers) {
+        const row = {signature:signature(includeMovies,providers), fetchedAt:data.fetchedAt, page:1};
+        for (const key of groups) {
+          row[key] = data[key].slice(0,12).map(item => ({
+            ...item, cover:discoveryCover(item.cover),
+          }));
+        }
+        return disk.saveDiscovery({items:[row]}).catch(()=>{});
+      },
+    });
+  }
+  return shelves.get(store);
+}
+
+async function fetchDiscoverFeeds({ includeMovies = true, page = 1, force = false, sources = [], store } = {}) {
   const providers = getProviders(sources);
   const movieProviders = [providers.lzzy, providers.ikunzy, providers.guangsuzy].filter(Boolean);
   const cacheKey = JSON.stringify({ includeMovies, page, providers });
@@ -158,8 +204,11 @@ async function fetchDiscoverFeeds({ includeMovies = true, page = 1, force = fals
     movies,
     series,
   };
-  if (mayStore() && (anime.length || movies.length || series.length)) rememberPage(feedCache, cacheKey, result);
-  return result;
+  if (mayStore() && (anime.length || movies.length || series.length)) {
+    rememberPage(feedCache, cacheKey, result);
+    if (page === 1) void getVideoShelf(store)?.save(result,includeMovies,providers);
+  }
+  return videoListingsCache.enabled ? result : {...result,cacheState:'disabled'};
 }
 
 const LZZY_TYPE_MAP = {
@@ -366,4 +415,4 @@ async function fetchIndexCatalog({
   return out;
 }
 
-module.exports = { fetchDiscoverFeeds, fetchIndexCatalog, videoListingsCache };
+module.exports = { fetchDiscoverFeeds, fetchIndexCatalog, videoListingsCache, getVideoShelf };

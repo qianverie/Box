@@ -3,15 +3,22 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
+const { publicLink } = require('./subscriptionTransport.cjs');
+const { publicImageUrl } = require('./streamProxy.cjs');
+
+// Legacy public covers may still use HTTP. Never persist loopback or signed URLs.
+function discoveryCover(raw) {
+  return raw && typeof raw === 'string' && publicLink(raw.replace(/^http:/, 'https:')) && publicImageUrl(raw) ? raw : '';
+}
 
 const digest = key => createHash('sha256').update(JSON.stringify(key)).digest('hex');
 const bookKey = (sourceId, detailUrl) => digest([sourceId, detailUrl]) + '-';
 const pageKey = (book, chapter) => book + digest([chapter.url, chapter.name]) + '.json';
 const entry = /^[a-f0-9]{64}-(?:toc|discover|[a-f0-9]{64})\.json$/;
-const isDiscovery = data => Array.isArray(data?.items) && data.items.length > 0 && data.items.length <= 18 &&
+const isNovelDiscovery = data => Array.isArray(data?.items) && data.items.length > 0 && data.items.length <= 18 &&
   data.items.every(book => typeof book?.title === 'string' && book.title.trim() &&
-    typeof book.author === 'string' && /^https:\/\/www\.quanben\.io\/n\/[^/]+\/$/.test(book.detailUrl) &&
-    typeof book.cover === 'string' && (!book.cover || /^https?:\/\//.test(book.cover)));
+    typeof book.author === 'string' && typeof book.detailUrl === 'string' && /^https:\/\/www\.quanben\.io\/n\/[^/?#]+\/$/.test(book.detailUrl) &&
+    book.cover === discoveryCover(book.cover));
 const isCatalog = data => Array.isArray(data?.chapters) && data.chapters.length > 0 &&
   data.chapters.every(ch => typeof ch?.url === 'string' && ch.url.trim() && typeof ch.name === 'string');
 const isPage = data => data?.ok === true && typeof data.text === 'string' && !!data.text.trim();
@@ -45,37 +52,53 @@ async function owned(file, name) {
   return header.equals(prefix);
 }
 
-function createNovelCache(dataDir, { maxBytes = 64 * 1024 * 1024, maxFiles = 1024, now = Date.now } = {}) {
-  const root = dataDir && path.join(dataDir, 'novel-cache-v1');
+// Other modules get one fixed, isolated shelf, never the reader's book operations.
+function createDiscoveryStore(dataDir, {folder, key, valid, freshMs, now}) {
+  if (!/^[a-z0-9_-]+$/.test(folder || '') || folder === 'novel-cache-v1' || !key || typeof valid !== 'function')
+    throw Error('无效的发现页缓存配置');
+  const {discovery, peekDiscovery, saveDiscovery, stats, clearAll, setEnabled} = createCache(dataDir,
+    {maxBytes:MAX_ENTRY, maxFiles:1, now}, {folder, key, valid, freshMs});
+  return {discovery, peekDiscovery, saveDiscovery, stats, clearAll, setEnabled};
+}
+
+function createNovelCache(dataDir, options) {
+  return createCache(dataDir, options, {folder:'novel-cache-v1', key:['quanben','home'], valid:isNovelDiscovery, books:true});
+}
+
+function createCache(dataDir, { maxBytes = 64 * 1024 * 1024, maxFiles = 1024, now = Date.now } = {},
+  {folder, key, valid:isDiscovery, books = false, freshMs = 5 * 60_000}) {
+  const root = dataDir && path.join(dataDir, folder);
+  const shelf = digest(key) + '-discover.json';
   const files = new Map();
   const pending = new Map();
-  let enabled = true, initialized = false, tail = Promise.resolve();
+  let enabled = true, initialized = false, generation = 0, tail = Promise.resolve();
 
   async function checkFolder(create) {
     if (!root) return false;
     const parent = await inspect(dataDir);
-    if (!parent?.isDirectory() || parent.isSymbolicLink()) throw Error('小说缓存目录不可用');
+    if (!parent?.isDirectory() || parent.isSymbolicLink()) throw Error('缓存目录不可用');
     let folder = await inspect(root);
     if (!folder && create) {
       await fs.mkdir(root);
       folder = await inspect(root);
     }
     if (!folder) return false;
-    if (!folder.isDirectory() || folder.isSymbolicLink()) throw Error('小说缓存目录不可用');
+    if (!folder.isDirectory() || folder.isSymbolicLink()) throw Error('缓存目录不可用');
     return true;
   }
 
   // Serialize only disk operations. A slow site must not hold up another book.
-  function disk(fn, {create = false, rescan = false} = {}) {
+  function disk(fn, {create = false, rescan = false, peek = false} = {}) {
     const result = tail.then(async () => {
       if (!await checkFolder(create)) {
+        if (peek) return null;
         files.clear();
         initialized = false;
-      } else if (!initialized || rescan) {
+      } else if (!peek && (!initialized || rescan)) {
         initialized = false;
         const index = new Map();
         const names = (await fs.readdir(root, {withFileTypes:true}))
-          .filter(d => d.isFile() && entry.test(d.name)).map(d => d.name);
+          .filter(d => d.isFile() && (books ? entry.test(d.name) : d.name === shelf)).map(d => d.name);
         for (let i = 0; i < names.length; i += 32) {
           await Promise.all(names.slice(i,i+32).map(async name => {
             const file = path.join(root,name);
@@ -103,14 +126,15 @@ function createNovelCache(dataDir, { maxBytes = 64 * 1024 * 1024, maxFiles = 102
     files.delete(name);
   }
 
-  async function read(name, valid) {
+  async function read(name, valid, peek = false) {
     const meta = files.get(name);
-    if (!meta || meta.size > MAX_ENTRY) return;
+    if (!peek && !meta) return;
     const file = path.join(root,name);
-    if (!regular(await inspect(file))) return;
+    const info = await inspect(file);
+    if (!regular(info) || info.size > MAX_ENTRY || (peek && !await owned(file,name))) return;
     const record = JSON.parse(await fs.readFile(file,'utf8'));
     if (record.key !== name || !Number.isFinite(record.at) || !valid(record.value)) return;
-    meta.used = now();
+    if (!peek) meta.used = now();
     return record;
   }
 
@@ -160,7 +184,7 @@ function createNovelCache(dataDir, { maxBytes = 64 * 1024 * 1024, maxFiles = 102
       if (record && (record.revision || '') !== revision) refresh = true;
       const catalog = valid === isCatalog;
       const discovery = valid === isDiscovery;
-      if (record && discovery && !refresh && now() - record.at >= FRESH) {
+      if (record && discovery && !refresh && now() - record.at >= freshMs) {
         return { ...record.value, cacheState:'stale' };
       }
       if (record && !refresh && (!catalog || now() - record.at < FRESH)) {
@@ -197,7 +221,7 @@ function createNovelCache(dataDir, { maxBytes = 64 * 1024 * 1024, maxFiles = 102
   return {
     setEnabled(value) {
       // The switch only stops new saves. Existing offline books stay readable.
-      if (enabled !== value) pending.clear();
+      if (enabled !== value) { pending.clear(); generation++; }
       enabled = value;
     },
     stats() {
@@ -208,18 +232,36 @@ function createNovelCache(dataDir, { maxBytes = 64 * 1024 * 1024, maxFiles = 102
       }, {rescan:true});
     },
     clearAll() {
+      generation++;
       pending.clear();
       return disk(async () => {
         let failed = false;
         for (const name of files.keys()) {
           try { await remove(name); } catch { failed = true; }
         }
-        if (failed) throw Error('部分小说缓存未清理');
+        if (failed) throw Error('部分缓存未清理');
       }, {rescan:true});
+    },
+    async peekDiscovery() {
+      // No directory scan, writes, fallback fetch or waiting for a network request.
+      if (!root || !enabled) return null;
+      const ticket = generation;
+      const record = await disk(() => read(shelf, isDiscovery, true), {peek:true}).catch(() => null);
+      if (!record || ticket !== generation) return null;
+      return {items:record.value.items, stale:now() - record.at >= freshMs};
+    },
+    // A feed already loaded elsewhere must not join a different request in flight.
+    // Enqueue immediately, so a subsequent peek or clear always runs after this save.
+    async saveDiscovery(data) {
+      if (!root || !enabled || !isDiscovery(data)) return false;
+      const ticket = generation;
+      const mayStore = () => enabled && generation === ticket;
+      return disk(() => mayStore() && save(shelf, {items:data.items}, '', mayStore), {create:true})
+        .catch(() => false);
     },
     discovery(fetch, refresh) {
       if (!root) return fetch();
-      return load(digest(['quanben', 'home']) + '-discover.json', isDiscovery, fetch, refresh);
+      return load(shelf, isDiscovery, fetch, refresh);
     },
     details(sourceId, url, fetch, refresh, revision) {
       if (!root || !url) return fetch();
@@ -243,4 +285,4 @@ function createNovelCache(dataDir, { maxBytes = 64 * 1024 * 1024, maxFiles = 102
     },
   };
 }
-module.exports = { createNovelCache, getNovelCache };
+module.exports = { createNovelCache, getNovelCache, createDiscoveryStore, discoveryCover };

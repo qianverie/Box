@@ -603,4 +603,4 @@ class StreamProxyServer {
   }
 }
 
-module.exports = { StreamProxyServer, sniffImageMime };
+module.exports = { StreamProxyServer, sniffImageMime, publicImageUrl };

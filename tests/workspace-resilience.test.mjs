@@ -186,6 +186,137 @@ test('rapid video visits share work and an older page cannot replace a forced re
   assert.equal(result.feedsLoading,false);
 });
 
+function videoHarness(t) {
+  const {useVideo}=load('modules/video/useVideo.js');
+  const options={enabled:true,needsHome:false,page:'discover',settings:{}};
+  const calls=[], listeners=new Set();
+  const call=(kind,page,force)=>new Promise((resolve,reject)=>calls.push({kind,page,force,resolve,reject}));
+  let state;
+  const mount=render(t,()=>{state=useVideo(options);return null;});
+  window.animeBox={
+    cache:{onChanged:fn=>{listeners.add(fn);return ()=>listeners.delete(fn);}},
+    bangumi:{calendar:force=>call('calendar',0,force)},
+    discover:{feeds:(page,force)=>call('feeds',page,force),peekFeeds:page=>call('peek',page)},
+  };
+  mount();
+  return {
+    calls,get state(){return state;},
+    visit(patch){Object.assign(options,patch);mount();},
+    cache(change){act(()=>listeners.forEach(fn=>fn(change)));},
+  };
+}
+
+test('video intent only prepares the target and joins both ready and pending work',async t=>{
+  const v=videoHarness(t);
+  await v.state.prepare({page:'search'});
+  assert.deepEqual(v.calls,[]);
+  await act(async()=>{void v.state.prepare({page:'schedule'});});
+  assert.deepEqual(v.calls.map(c=>c.kind),['calendar']);
+  assert.equal(v.state.calendarLoading,false);
+  await act(async()=>{v.calls[0].resolve(['today']);});
+  assert.equal(v.state.calendar,null);
+  await act(async()=>{void v.state.prepare();void v.state.prepare();});
+  assert.equal(v.state.feedsLoading,false);
+  v.visit({needsHome:true});
+  assert.deepEqual(v.state.calendar,['today']);
+  assert.equal(v.state.feedsLoading,true);
+  v.visit({page:'schedule'});
+  assert.equal(v.state.feedsLoading,false);
+  await act(async()=>{v.calls[1].resolve({page:1});});
+  assert.equal(v.state.feeds,null);
+  v.visit({page:'discover'});
+  assert.deepEqual(v.state.feeds,{page:1});
+  assert.equal(v.state.feedsLoading,false);
+  assert.deepEqual(v.calls.map(c=>c.kind),['calendar','feeds']);
+});
+
+test('video idle prime is local only and a stale snapshot never replaces a newer response',async t=>{
+  const v=videoHarness(t);
+  await act(async()=>{void v.state.prime();void v.state.prime();});
+  assert.deepEqual(v.calls.map(c=>[c.kind,c.page]),[['peek',1]]);
+  await act(async()=>{v.calls[0].resolve({page:1,stale:true});});
+  assert.equal(v.state.feeds,null);
+  await act(async()=>{void v.state.prepare();});
+  v.visit({needsHome:true});
+  assert.equal(v.state.feeds.stale,true);
+  assert.equal(v.state.feedsLoading,true);
+  await act(async()=>{v.calls[1].resolve([]);v.calls[2].resolve({page:1,stale:false});});
+  assert.equal(v.state.feeds.stale,false);
+  assert.equal(v.state.feedsLoading,false);
+  v.visit({needsHome:false});
+  await v.state.prime();
+  assert.deepEqual(v.calls.map(c=>c.kind),['peek','calendar','feeds']);
+});
+
+test('video clear, source changes and disable invalidate idle reads and warm requests',async t=>{
+  const v=videoHarness(t);
+  await act(async()=>{void v.state.prime();});
+  v.cache({cleared:['video']});
+  await act(async()=>{v.calls[0].resolve({old:true});void v.state.prime();});
+  v.visit({settings:{enableMovieSources:false}});
+  await act(async()=>{v.calls[1].resolve({old:true});void v.state.prepare();});
+  v.cache({cleared:['video']});
+  await act(async()=>{v.calls[2].resolve(['old']);v.calls[3].resolve({old:true});void v.state.prime();});
+  v.visit({needsHome:true});
+  await act(async()=>{v.calls[4].resolve({old:true});});
+  assert.equal(v.state.calendar,null);
+  assert.equal(v.state.feeds,null);
+  assert.deepEqual(v.calls.map(c=>c.kind),['peek','peek','calendar','feeds','peek','calendar','feeds']);
+  v.visit({settings:{enableMovieSources:true}});
+  await act(async()=>{v.calls[6].resolve({old:true});});
+  assert.equal(v.state.feeds,null);
+  assert.equal(v.calls[7].kind,'feeds');
+  v.visit({enabled:false});
+  await act(async()=>{
+    v.calls[5].resolve(['old']);v.calls[7].resolve({old:true});
+    await v.state.prepare();await v.state.prime();
+  });
+  assert.equal(v.state.calendar,null);
+  assert.equal(v.state.feeds,null);
+  assert.equal(v.state.feedsLoading,false);
+  assert.equal(v.state.calendarLoading,false);
+  assert.equal(v.calls.length,8);
+});
+
+test('video keeps a local page across failed refreshes and can retry without waiting',async t=>{
+  const v=videoHarness(t);
+  await act(async()=>{void v.state.prime();});
+  const local={page:1,anime:['saved']};
+  await act(async()=>{v.calls[0].resolve(local);});
+  await act(async()=>{void v.state.prepare();});
+  await act(async()=>{v.calls[1].resolve([]);v.calls[2].resolve({anime:[],movies:[],series:[]});});
+  v.visit({needsHome:true});
+  assert.equal(v.state.feeds,local);
+  await act(async()=>{});
+  assert.equal(v.calls.length,3);
+  await act(async()=>{void v.state.loadFeeds();});
+  await act(async()=>{v.calls[3].reject(Error('offline'));});
+  assert.equal(v.state.feeds,local);
+  assert.equal(v.state.feedsLoading,false);
+  await act(async()=>{void v.state.loadFeeds();});
+  await act(async()=>{v.calls[4].resolve({page:1,anime:['fresh']});});
+  assert.deepEqual(v.state.feeds.anime,['fresh']);
+  await act(async()=>{void v.state.loadFeeds(2,true);});
+  await act(async()=>{v.calls[5].resolve({page:2,anime:[],movies:[],series:[]});});
+  assert.deepEqual(v.state.feeds.anime,['fresh']);
+  assert.equal(v.state.feedsPage,1);
+});
+
+test('video with caching disabled skips idle reads, shares activation and drops data on exit',async t=>{
+  const v=videoHarness(t);
+  v.cache({updated:'video',enabled:false});
+  await act(async()=>{void v.state.prime();void v.state.prepare();});
+  await act(async()=>{v.calls[0].resolve(['today']);v.calls[1].resolve({anime:['current']});});
+  v.visit({needsHome:true});
+  assert.deepEqual(v.state.feeds.anime,['current']);
+  v.visit({needsHome:false});
+  assert.equal(v.state.feeds,null);
+  assert.equal(v.state.calendar,null);
+  v.visit({needsHome:true});
+  await act(async()=>{});
+  assert.deepEqual(v.calls.map(c=>c.kind),['calendar','feeds','calendar','feeds']);
+});
+
 test('renderer loss retries once, avoids a loop and never reopens a quitting window',async()=>{
   const webContents=new EventEmitter();
   let loads=0, released=0, prompted=0, now=100, quitting=false, answer;

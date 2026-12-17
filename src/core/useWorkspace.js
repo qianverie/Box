@@ -254,7 +254,7 @@ export function useWorkspace(boot) {
     resumeSearch(popup,boot.search);
   }, []);
   return {
-    domain, subPage: pages[domain], detail, views, revision, open, openDefault, runSearchForDomain,
+    domain, pages, subPage: pages[domain], detail, views, revision, open, openDefault, runSearchForDomain,
     setSubPage: page => open(domain, page),
     search, setSearchQuery: value => dispatch({ type: 'draft', id: target?.id, value }),
     setSearchScope: value => dispatch({ type: 'scope', id: target?.id, value }),
