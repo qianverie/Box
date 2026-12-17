@@ -178,7 +178,9 @@ export default function Interlude({ home, domain, detached, onOpen, onPrepare, c
       cancelTransition();
       if (cut) {
         root.dataset.ilWipe = cut;
-        transitionRef.current = { target:id, deadline:setTimeout(releaseTransition, 245) };
+        // Normally released by the live page's animationend. A hidden window
+        // may stop presenting frames before that event is delivered.
+        transitionRef.current = { target:id, deadline:setTimeout(releaseTransition, 400) };
       }
       lastSelection.current = performance.now();
       flushSync(() => onOpen(id));
@@ -228,7 +230,10 @@ export default function Interlude({ home, domain, detached, onOpen, onPrepare, c
         </div>}
       </nav>
     </header>
-    <div className="il-stage">
+    <div className="il-stage" onAnimationEnd={event => {
+      if (event.target.tagName === 'MAIN' && event.animationName.startsWith('il-cut-') &&
+          document.documentElement.hasAttribute('data-il-wipe')) releaseTransition();
+    }}>
       {children}
       <Entrance {...{ home, domain, primary, preview, feedback, open }}/>
     </div>

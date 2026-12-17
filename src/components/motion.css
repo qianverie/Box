@@ -1,5 +1,15 @@
 /* Only the outgoing page is captured. Leave the rail, titlebar and incoming
    page live. The seam and the clip share a hinge so the edge never floats. */
+/* Symmetry keeps the live reveal and the outgoing snapshot in step, including
+   reverse navigation. Keep most of the sweep inside the viewport. */
+:root:is([data-il-cut],[data-il-wipe]) {
+  --il-cut-timing:270ms cubic-bezier(.3,.2,.7,.8);
+}
+:root:is([data-il-cut],[data-il-wipe]) .il-stage > main :is(.anim-page,.il-spread,.anim-hero,.anim-stagger > *) {
+  /* Finish the secondary entrance under the cut without restarting it on release. */
+  animation-duration:1ms;
+  animation-delay:0ms;
+}
 :root[data-il-cut] { view-transition-name:none; }
 :root[data-il-cut][data-il-capture] .il-stage > main { view-transition-name:il-cut; }
 :root[data-il-cut]::view-transition { pointer-events:none; }
@@ -7,7 +17,7 @@
 :root[data-il-cut]::view-transition-image-pair(il-cut),
 :root[data-il-cut]::view-transition-old(il-cut) {
   --lip: 0%;
-  animation: il-cut-forward 245ms cubic-bezier(.32,.02,.18,1) both;
+  animation: il-cut-forward var(--il-cut-timing) both;
   mix-blend-mode:normal;
 }
 :root[data-il-cut]::view-transition-image-pair(il-cut) {
@@ -30,7 +40,7 @@
 :root[data-theme=light][data-il-wipe] .il-stage { background:var(--il-paper); }
 :root[data-il-wipe] .il-stage > main {
   --lip:0%;
-  animation:il-cut-back 160ms ease-in reverse both;
+  animation:il-cut-back var(--il-cut-timing) reverse both;
 }
 :root[data-il-wipe=back] .il-stage > main { animation-name:il-cut-forward; }
 .il-opening { animation:il-wait 120ms 150ms backwards; }

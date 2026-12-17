@@ -490,10 +490,21 @@ if (!process.versions.electron) {
         const reveal=m.getAnimations().find(a=>a.animationName?.startsWith('il-cut-'));
         if (direction && reveal) {
           const saved = reveal.currentTime;
-          const clips=[35,122].map(time=>{reveal.currentTime=time;return getComputedStyle(m).clipPath});
+          // Sample the long straight edge using the actual computed clip.
+          // At 120 Hz a single interval should not skip over 6% of the page.
+          const duration=reveal.effect.getTiming().duration;
+          const edge=[];
+          for (let t=0;t<=duration;t+=1000/120) {
+            reveal.currentTime=t;
+            const clip=getComputedStyle(m).clipPath;
+            const x=Number(clip.match(/(-?[.0-9]+)% 17%/)?.[1]);
+            if (!Number.isFinite(x)) throw Error('missing live cut '+clip);
+            edge.push(Math.max(0,Math.min(100,x)));
+          }
           reveal.currentTime=saved;
-          if (clips.some(c=>!c.startsWith('polygon(')) || clips[0]===clips[1] ||
-              reveal.animationName!==(direction==='back'?'il-cut-forward':'il-cut-back')) throw Error('missing live cut');
+          const steps=edge.slice(1).map((x,i)=>(x-edge[i])*(direction==='back'?-1:1));
+          if (steps.some(d=>d < -.01 || d > 6) || steps.filter(d=>d>0).length < 22 ||
+              Math.abs(edge[0]-edge.at(-1))<99) throw Error('irregular live cut '+direction+' '+edge);
           window.__cutEvents.push('il-cut-'+direction);
         }
         const a=f.getAnimations().find(x=>x instanceof CSSAnimation);
@@ -510,7 +521,7 @@ if (!process.versions.electron) {
       assert.equal(new Set(sample[1].map(row=>row[2])).size,1,'temporary scrollbar on '+id);
       if (['comic','novel','music','platforms'].includes(id))
         assert.ok(sample[1].every(row=>row[3]<=1),'overflow on '+id+': '+JSON.stringify(sample));
-      await check('!document.documentElement.hasAttribute("data-il-cut")');
+      await check('!document.documentElement.matches("[data-il-cut],[data-il-wipe]")');
       if (id==='music') {
         assert.deepEqual(await js('[...document.querySelectorAll(".il-top nav button")].map(x=>x.innerText)'),['播放','发现','搜歌','下载']);
         await js(q('[data-music-flow]')+'.shadowRoot.querySelector("[data-action=manage]").click()');
