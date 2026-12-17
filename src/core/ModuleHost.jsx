@@ -28,7 +28,7 @@ export default class ModuleHost extends React.Component {
       </section>
     );
     return (
-      <Suspense fallback={<div role="status" className="p-12 text-center">正在打开{module.name}…</div>}>
+      <Suspense fallback={<div role="status" className="il-opening p-12 text-center">正在打开{module.name}…</div>}>
         {module.kind === 'web' ? <Entry manifest={module} /> : <Entry {...services} />}
       </Suspense>
     );

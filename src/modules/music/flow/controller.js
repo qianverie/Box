@@ -1279,7 +1279,7 @@ export function mountFlow(host, initial, place = {}) {
   }
   function glideTab(j) {
     if (j === tab || reduce.matches) return;
-    const tabs = all('#tabs button'),
+    const tabs = all('#tabs [data-tab]'),
       a = tabs[tab].getBoundingClientRect(),
       b = tabs[j].getBoundingClientRect();
     const line = document.createElement('i');
@@ -2359,6 +2359,7 @@ export function mountFlow(host, initial, place = {}) {
     },
     cancel: exitSearch,
     locate,
+    manage: () => props.onPage('library'),
     account: () => (connected() ? props.onPage('library') : props.onLogin()),
     login: () => props.onLogin(),
     refresh: () => props.refresh(),
@@ -2371,7 +2372,7 @@ export function mountFlow(host, initial, place = {}) {
     const tag = e.target.closest('button');
     if (tag) {
       const d = tag.dataset;
-      if (pendingRow && ['focus', 'lyrics', 'locate', 'account', 'queue'].includes(d.action))
+      if (pendingRow && ['focus', 'lyrics', 'locate', 'account', 'manage', 'queue'].includes(d.action))
         cancelLoading();
       if (d.tab != null) {
         glideTab(+d.tab);

@@ -1,0 +1,89 @@
+/* Only the outgoing page is captured. Leave the rail, titlebar and incoming
+   page live. The seam and the clip share a hinge so the edge never floats. */
+:root[data-il-cut] { view-transition-name:none; }
+:root[data-il-cut][data-il-capture] .il-stage > main { view-transition-name:il-cut; }
+:root[data-il-cut]::view-transition { pointer-events:none; }
+:root[data-il-cut]::view-transition-group(il-cut) { animation:none; }
+:root[data-il-cut]::view-transition-image-pair(il-cut),
+:root[data-il-cut]::view-transition-old(il-cut) {
+  --lip: 0%;
+  animation: il-cut-forward 245ms cubic-bezier(.32,.02,.18,1) both;
+  mix-blend-mode:normal;
+}
+:root[data-il-cut]::view-transition-image-pair(il-cut) {
+  pointer-events:auto;
+  --lip:.54%;
+  background:var(--il-control-ink);
+}
+:root[data-il-cut="back"]::view-transition-image-pair(il-cut),
+:root[data-il-cut="back"]::view-transition-old(il-cut) { animation-name:il-cut-back; }
+@keyframes il-cut-forward {
+  from { clip-path:polygon(calc(-2% - var(--lip)) 0, 100% 0, 100% 100%, calc(-19% - var(--lip)) 100%, calc(-9% - var(--lip)) 68%, calc(-9% - var(--lip)) 17%); }
+  to   { clip-path:polygon(calc(119% - var(--lip)) 0, 100% 0, 100% 100%, calc(102% - var(--lip)) 100%, calc(112% - var(--lip)) 68%, calc(112% - var(--lip)) 17%); }
+}
+@keyframes il-cut-back {
+  from { clip-path:polygon(0 0, calc(119% + var(--lip)) 0, calc(112% + var(--lip)) 17%, calc(112% + var(--lip)) 68%, calc(102% + var(--lip)) 100%, 0 100%); }
+  to   { clip-path:polygon(0 0, calc(-2% + var(--lip)) 0, calc(-9% + var(--lip)) 17%, calc(-9% + var(--lip)) 68%, calc(-19% + var(--lip)) 100%, 0 100%); }
+}
+.il-opening { animation:il-wait 120ms 150ms backwards; }
+@keyframes il-wait { from { opacity:0; } }
+
+/* Secondary pages and surfaces open on the same bevel as the main cut. */
+@keyframes il-panel-in {
+  from { clip-path:polygon(0 0,28% 0,12% 100%,0 100%);opacity:.55; }
+  to { clip-path:polygon(0 0,116% 0,100% 100%,0 100%);opacity:1; }
+}
+@keyframes il-menu-in {
+  from { clip-path:polygon(65% 0,100% 0,100% 100%,100% 100%); opacity:.55; }
+  to { clip-path:polygon(-35% 0,100% 0,100% 100%,0 100%); opacity:1; }
+}
+.il-pref-main, .il-spread, #cloud-lists:not([hidden]) { animation:il-page-in 155ms var(--ease-native); }
+.il-audio-queue, .il-player-menu, .il-reader-panel:popover-open, .il-window-options:popover-open {
+  animation: il-menu-in 165ms var(--ease-native);
+}
+.il-pref-main h3, .il-managed-lists > div:first-child { animation:il-panel-in 180ms var(--ease-native); }
+.il-shell .il-top [data-site], .il-shell .il-top .record-key { transform:none; }
+.il-top .site-controls button:disabled { cursor:default; }
+.il-player-controls:has(:focus-visible), .il-player-controls:has([aria-expanded=true]) {
+  opacity:1; pointer-events:auto;
+}
+.il-video-scrub:has(input:focus-visible) { outline:2px solid #fff; outline-offset:2px; }
+.il-video-scrub:is(:active,:focus-within) > div { height:6px; }
+.il-video-volume:focus-within input { outline:2px solid white; outline-offset:1px; }
+main[data-section=music][data-view=library] h1:has(>button)::before { display:none; }
+.il-top nav button:active { transform:none; }
+.il-top nav button:active > span { opacity:.58; }
+.il-top button:focus-visible, .il-rail button:focus-visible, [role=button]:focus-visible,
+[role=tab]:focus-visible, .il-reader-panel button:focus-visible, [data-page-edge]:focus-visible {
+  outline:2px solid currentColor; outline-offset:-3px;
+}
+.il-reader-panel input:focus-visible { outline:2px solid currentColor; outline-offset:-2px; }
+.il-reader-panel button:disabled, .il-managed-lists button:disabled { pointer-events:none; }
+/* Never move the hit target, an active slider or the surrounding page. */
+:where(button:enabled, a[href], summary, [role=button], select:enabled):not(:where(
+  [aria-disabled=true], .il-rail *, .il-top *, .record-key, .il-toggle, [data-poster],
+  .btn-tactile, [data-page-edge], [draggable=true], .card-elevate, [class*="active:scale"]
+)):active { opacity:.62; }
+:where(.il-pref-side, .il-search-meta, .il-quick-targets, .il-managed-lists, .il-reader-panel, .il-choice,
+  .il-player-controls, .il-track-actions, .site-options, .il-window-options, [data-chapter-rail], .il-module-row)
+  button:enabled { transition:background-color 120ms, color 100ms, opacity 105ms, border-color 100ms; }
+:where(.il-pref-side, .il-search-meta, .il-quick-targets, .il-managed-lists, .il-reader-panel, .il-choice,
+  .il-player-controls, .il-track-actions, .site-options, .il-window-options, [data-chapter-rail], .il-module-row)
+  button:enabled:active { transition-duration:32ms; }
+.il-top .site-bar [data-site]:active, [role=tab]:active { opacity:.72; }
+.il-paging button:enabled:active svg, .il-query button:enabled:active svg, .il-player-controls button:enabled:active svg,
+.il-track-actions button:enabled:active svg, .il-overlay button:enabled:active > svg { scale:.86; }
+.il-paging svg,.il-query button svg,.il-player-controls button svg,.il-track-actions button svg,
+.il-overlay button > svg { transition:scale 115ms var(--ease-native),translate 150ms var(--ease-native); }
+:where(.il-quick-targets, .il-search-meta, .il-choice, .il-managed-lists, .il-filters, .il-days)
+  button:enabled:not([aria-pressed=true],[aria-current]):hover { background-color:var(--wash); }
+.il-rail button[aria-current]::before,.il-rail button[aria-current]::after { transition-duration:200ms; }
+@media(prefers-reduced-motion:reduce) {
+  :root *, :root *::before, :root *::after {
+    transition-duration:0s !important; transition-delay:0s !important; scroll-behavior:auto !important;
+  }
+  :root :not(.animate-spin,.animate-pulse) { animation:none!important; }
+  .il-top button:active, .il-rail button:is(:active,[data-down]) > span, [data-poster] .card-elevate,
+  .card-elevate:active, .btn-tactile:active { transform:none!important; }
+  :root button:active :is(span,svg) { scale:1!important; }
+}

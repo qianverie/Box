@@ -19,7 +19,7 @@
 }
 .site-bar [data-site] span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .site-bar [data-site][aria-current] {
-  background:var(--face); color:var(--base); font-weight:700;
+  background:var(--face); color:var(--base); -webkit-text-stroke:.38px currentColor;
   clip-path:polygon(0 0,100% 0,100% calc(100% - 8px),calc(100% - 8px) 100%,0 100%);
 }
 .site-bar button[data-drop] { box-shadow:inset 0 -3px currentColor; }

@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, ChevronUp, List, Search, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, List } from 'lucide-react';
 
 const MAX_TICKS = 33;
+const INSET = 5;
 
 /**
  * Floating vertical tick-mark chapter switcher & quick TOC rail for ComicReader / NovelReader.
@@ -11,14 +12,12 @@ export default function ChapterTickRail({
   chapters = [],
   chapterIndex = 0,
   unitLabel = '话',
-  onSelectChapter,
+  onSelectChapter, onDirectory, drawerOpen,
 }) {
   const [hoveredSlot, setHoveredSlot] = useState(null);
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [filterText, setFilterText] = useState('');
   const [isDragging, setIsDragging] = useState(false);
   const trackRef = useRef(null);
-  const drawerActiveRef = useRef(null);
+
 
   const total = chapters.length;
 
@@ -46,34 +45,6 @@ export default function ChapterTickRail({
       }));
   }, [chapters, total, chapterIndex]);
 
-  const filteredChapters = useMemo(() => {
-    const indexed = chapters.map((ch, idx) => ({ ch, idx }));
-    const q = filterText.trim().toLowerCase();
-    if (!q) return indexed;
-    return indexed.filter(
-      ({ ch, idx }) => (ch.name || '').toLowerCase().includes(q) || String(idx + 1) === q
-    );
-  }, [chapters, filterText]);
-
-  useEffect(() => {
-    if (drawerOpen) {
-      setTimeout(() => {
-        drawerActiveRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      }, 40);
-    }
-  }, [drawerOpen]);
-
-  useEffect(() => {
-    const onKey = (e) => {
-      if (e.key === 'Escape' && drawerOpen) {
-        e.preventDefault();
-        setDrawerOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [drawerOpen]);
-
   const activeTickIdx = useMemo(() => {
     if (!ticks.length) return 0;
     let closest = ticks[0].idx;
@@ -93,7 +64,7 @@ export default function ChapterTickRail({
   const resolveIndexFromPointer = (clientY) => {
     if (!trackRef.current || total <= 1) return 0;
     const rect = trackRef.current.getBoundingClientRect();
-    const ratio = Math.min(1, Math.max(0, (clientY - rect.top) / Math.max(1, rect.height)));
+    const ratio = Math.min(1, Math.max(0, (clientY - rect.top - INSET) / Math.max(1, rect.height - INSET * 2)));
     return Math.round(ratio * (total - 1));
   };
 
@@ -103,6 +74,7 @@ export default function ChapterTickRail({
   };
 
   const handleTrackPointerDown = (e) => {
+    if (e.button !== 0 || e.isPrimary === false) return;
     e.currentTarget.setPointerCapture?.(e.pointerId);
     setIsDragging(true);
     setHoveredSlot(resolveIndexFromPointer(e.clientY));
@@ -123,77 +95,6 @@ export default function ChapterTickRail({
 
   return createPortal(
     <div data-chapter-rail className="fixed right-5 sm:right-6 top-1/2 -translate-y-1/2 z-50 flex items-center gap-2.5 select-none pointer-events-none">
-      {/* Quick Floating Chapter Directory Popover */}
-      {drawerOpen && (
-        <div className="pointer-events-auto w-72 max-h-[68vh] rounded-2xl border border-white/[0.1] bg-[#0e1017]/95 backdrop-blur-2xl shadow-[0_20px_60px_rgba(0,0,0,0.65)] flex flex-col overflow-hidden animate-in fade-in duration-150">
-          <div className="px-3.5 py-2.5 border-b border-white/[0.08] flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <div className="text-xs font-semibold text-white">快速跳章目录</div>
-              <div className="text-[10px] text-zinc-400 font-mono">
-                当前第 {chapterIndex + 1} / {total} {unitLabel}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setDrawerOpen(false)}
-              className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] cursor-pointer"
-              title="关闭目录"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          <div className="p-2.5 border-b border-white/[0.06]">
-            <div className="relative flex items-center">
-              <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 pointer-events-none" />
-              <input
-                type="text"
-                value={filterText}
-                onChange={(e) => setFilterText(e.target.value)}
-                placeholder={`搜索标题或序号 (1-${total})...`}
-                className="w-full h-8 pl-8 pr-2.5 rounded-xl bg-black/45 border border-white/[0.08] text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-white/30"
-              />
-            </div>
-          </div>
-
-          <div className="flex-1 overflow-y-auto p-2 space-y-1">
-            {filteredChapters.length === 0 ? (
-              <div className="py-8 text-center text-xs text-zinc-500">没有匹配的章节</div>
-            ) : (
-              filteredChapters.map(({ ch, idx }) => {
-                const isActive = idx === chapterIndex;
-                return (
-                  <button
-                    key={`${ch.url}-${idx}`}
-                    ref={isActive ? drawerActiveRef : null}
-                    type="button"
-                    onClick={() => {
-                      onSelectChapter?.(idx);
-                      setDrawerOpen(false);
-                    }}
-                    className={`w-full px-2.5 py-2 rounded-xl text-left text-xs flex items-center gap-2 border cursor-pointer transition-colors ${
-                      isActive
-                        ? 'bg-white text-black border-white font-semibold'
-                        : 'bg-white/[0.02] border-transparent text-zinc-300 hover:bg-white/[0.08] hover:text-white'
-                    }`}
-                    title={ch.name}
-                  >
-                    <span
-                      className={`text-[10px] font-mono shrink-0 w-9 ${
-                        isActive ? 'text-black/70' : 'text-zinc-500'
-                      }`}
-                    >
-                      {String(idx + 1).padStart(2, '0')}
-                    </span>
-                    <span className="truncate flex-1">{ch.name}</span>
-                  </button>
-                );
-              })
-            )}
-          </div>
-        </div>
-      )}
-
       {/* Slim Floating Tick-Mark Ruler */}
       <div
         className="pointer-events-auto relative flex flex-col items-center gap-1.5 px-1.5 py-2.5 rounded-2xl bg-[#10121a]/88 hover:bg-[#131622]/98 backdrop-blur-2xl border border-white/[0.14] shadow-[0_14px_40px_rgba(0,0,0,0.55)] opacity-90 hover:opacity-100 transition-all duration-200"
@@ -212,7 +113,22 @@ export default function ChapterTickRail({
 
         {/* Tick-mark Scrubbing Track */}
         <div
-          ref={trackRef}
+          ref={trackRef} tabIndex={0} role="slider" aria-orientation="vertical"
+          aria-label={'选择' + unitLabel} aria-valuemin={1} aria-valuemax={total}
+          aria-valuenow={chapterIndex+1} aria-valuetext={chapters[chapterIndex]?.name}
+          data-dragging={isDragging || undefined}
+          onKeyDown={e=>{
+            if (e.altKey || e.ctrlKey || e.metaKey) return;
+            const next = {ArrowUp:chapterIndex-1, ArrowDown:chapterIndex+1, ArrowLeft:chapterIndex-1,
+              ArrowRight:chapterIndex+1, Home:0, End:total-1, PageUp:chapterIndex-10, PageDown:chapterIndex+10}[e.key];
+            if (typeof next !== 'number') return;
+            e.preventDefault();
+            e.stopPropagation();
+            setHoveredSlot(null);
+            const index = Math.max(0, Math.min(total-1,next));
+            if (index !== chapterIndex) onSelectChapter?.(index);
+          }}
+          onLostPointerCapture={() => { setIsDragging(false); setHoveredSlot(null); }}
           onPointerMove={handleTrackPointerMove}
           onPointerDown={handleTrackPointerDown}
           onPointerUp={handleTrackPointerUp}
@@ -220,7 +136,8 @@ export default function ChapterTickRail({
             setIsDragging(false);
             setHoveredSlot(null);
           }}
-          className="relative py-1 px-1.5 flex flex-col items-end gap-[5px] cursor-ns-resize touch-none"
+          style={{height: INSET * 2 + Math.max(1,Math.min(total,MAX_TICKS)-1)*6.5, maxHeight:'46vh'}}
+          className="relative cursor-ns-resize touch-none"
           title="拖动或点击刻度快速切换章节"
         >
           {/* Floating Left Preview Tooltip when hovering/scrubbing */}
@@ -267,8 +184,10 @@ export default function ChapterTickRail({
 
             return (
               <div
-                key={t.idx}
-                className={`rounded-full transition-all duration-150 ${widthClass} ${heightClass} ${colorClass}`}
+                key={t.idx} data-notch={t.idx}
+                style={{position:'absolute',pointerEvents:'none',right:6, translate:'0 -50%',
+                  top:total===1 ? '50%' : `calc(${INSET}px + (100% - ${2*INSET}px) * ${t.idx/(total-1)})`}}
+                className={`rounded-full transition-[width,background-color] duration-150 ${widthClass} ${heightClass} ${colorClass}`}
               />
             );
           })}
@@ -289,7 +208,8 @@ export default function ChapterTickRail({
         <div className="w-full h-px bg-white/[0.08] my-0.5" />
         <button
           type="button"
-          onClick={() => setDrawerOpen((o) => !o)}
+          data-reader-trigger aria-label="章节目录" aria-expanded={drawerOpen} aria-haspopup="dialog"
+          onClick={onDirectory}
           className={`w-7 py-1.5 rounded-xl flex flex-col items-center gap-0.5 cursor-pointer transition-colors ${
             drawerOpen
               ? 'bg-white text-black'

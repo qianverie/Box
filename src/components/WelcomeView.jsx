@@ -556,7 +556,7 @@ export default function WelcomeView({
                 {activeTrack ? (resolvedTrack?.awaitingPlay ? '继续上次播放' : '全屏歌词舞台') : neteaseStatus.loggedIn ? '连播每日推荐' : '速听网易云精选'}
               </button>
               <button
-                onClick={() => onNavigateDomain?.('music', neteaseStatus.loggedIn ? 'library' : 'discover')}
+                onClick={() => onNavigateDomain?.('music', neteaseStatus.loggedIn ? 'flow' : 'discover')}
                 className="w-full py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-[11px] text-zinc-300 cursor-pointer"
               >
                 {neteaseStatus.loggedIn ? '进入我的网易云歌单' : '绑定网易云 / 搜歌'}

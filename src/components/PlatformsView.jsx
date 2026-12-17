@@ -11,6 +11,12 @@ function pauseGuest(el) {
   } catch { /* Guest may already be detached. */ }
 }
 
+function describePage(el, onPage) {
+  if (el) onPage(el.getURL(), el.getTitle(), {
+    canGoBack: !!el.canGoBack?.(), canGoForward: !!el.canGoForward?.(), loading: !!el.isLoading?.(),
+  });
+}
+
 function PlatformGuest({ platform, active, theme, views, urls, positions, onPage, muted, onPlaybackStarted, onTitle, onProtect, close }) {
   const ref = useRef(null);
   const [page, setPage] = useState(0);
@@ -36,8 +42,13 @@ function PlatformGuest({ platform, active, theme, views, urls, positions, onPage
     if (!el) return;
     const describe = () => {
       try {
-        if (callbacks.current.active) callbacks.current.onPage(el.getURL(), el.getTitle());
+        if (callbacks.current.active) describePage(el,callbacks.current.onPage);
       } catch { /* The initial document may not be ready yet. */ }
+    };
+    const attached = () => {
+      views.current[platform.id] = el;
+      guestId.current = el.getWebContentsId();
+      describe();
     };
     const remember = e => {
       if (/^https?:\/\//i.test(e.url) && e.isMainFrame !== false) urls.current[platform.id] = e.url;
@@ -62,7 +73,9 @@ function PlatformGuest({ platform, active, theme, views, urls, positions, onPage
       else pauseGuest(el);
     };
     const listeners = {
+      'did-attach':attached,
       'page-title-updated': e => { callbacks.current.onTitle(e.title); describe(); },
+      'did-start-loading':describe, 'did-stop-loading':describe,
       'did-navigate':remember, 'did-navigate-in-page':remember,
       'dom-ready':ready, 'ipc-message':rememberScroll, 'media-started-playing':play, close:() => callbacks.current.close(),
     };
@@ -77,7 +90,7 @@ function PlatformGuest({ platform, active, theme, views, urls, positions, onPage
   useEffect(() => {
     if (!page || !ref.current) return;
     try {
-      if (active) callbacks.current.onPage(ref.current.getURL(), ref.current.getTitle());
+      if (active) describePage(ref.current,callbacks.current.onPage);
       ref.current.setAudioMuted(muted || !active || document.documentElement.hasAttribute('data-boss-hidden'));
       if (!active) pauseGuest(ref.current);
     } catch { /* A crashed guest is replaced by the retry panel. */ }
@@ -293,9 +306,9 @@ export default function PlatformsView({ onPlaybackStarted }) {
             return (
               <PlatformGuest key={JSON.stringify([p.id,p.url])} platform={p}
                 theme={themes.get(p.owner || p.id) || 'auto'}
-                onPage={(url, name) => {
+                onPage={(url, name, status) => {
                   const address = siteAddress(url);
-                  if (address) setInfo({id:p.id, url:address.href, name:name || address.hostname});
+                  if (address) setInfo({id:p.id, url:address.href, name:name || address.hostname, ...status});
                 }} urls={savedUrls} positions={positions} onProtect={keep => protect(p.id,keep)} active={isActive}
                 views={webviewRefs} muted={webMuted}
                 close={() => p.owner && closeTab(p.id)}

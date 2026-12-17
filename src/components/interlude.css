@@ -3,7 +3,7 @@
   --il-paper: #f3f2ed;
   --il-rail: clamp(68px, 6.875vw, 98px);
   --il-ease: cubic-bezier(.18,.82,.17,1);
-  --module-bar: 54px;
+  --module-bar: 42px;
   display: flex;
   flex: 1;
   min-height: 0;
@@ -114,7 +114,7 @@
 .il-entrance[data-motion="enter"] .il-wordmark { animation:il-release 210ms ease-out both; }
 .il-entrance[data-motion="enter"] .is-lit .il-fold { transform:translateY(-14px) scaleX(1.09); }
 .il-entrance[data-motion="back"] { animation:il-assemble 340ms both; }
-@keyframes il-assemble { from { translate:-7px 0; } to { translate:0 0; } }
+@keyframes il-assemble { from { opacity:.86; } to { opacity:1; } }
 :root[data-il-return] { view-transition-name:none; }
 :root[data-il-return] .il-stage { view-transition-name:il-surface; }
 :root[data-il-return]::view-transition { pointer-events:none; }
@@ -160,7 +160,6 @@
 }
 /* Size the bar from the permanent portal slot even while the site view loads. */
 .il-top:has(> #platform-toolbar) {
-  --module-bar:42px;
   padding-left:0;
 }
 .il-homebar {
@@ -199,7 +198,7 @@
 }
 .il-top nav button > span { overflow:hidden; text-overflow:ellipsis; max-width:22vw; }
 .il-top nav button:hover,.il-top nav button[aria-current] { opacity:1; }
-.il-top nav button[aria-current] { font-weight:700; }
+.il-top nav button[aria-current] { -webkit-text-stroke:.38px currentColor; }
 .il-top nav button::after {
   position:absolute;
   content:"";
@@ -223,9 +222,8 @@
 .il-top:has(.record-dock) nav { flex-shrink:0; max-width:42%; }
 .il-top .record-dock {
   --cut:6px; --controls:136px;
-  height:44px; padding-right:4px; background:none; color:inherit;
+  height:calc(var(--module-bar) - 4px); padding-right:4px; background:none; color:inherit;
 }
-.il-top:has(> #platform-toolbar) .record-dock { height:calc(var(--module-bar) - 4px); }
 .il-top .record-dock .record-identity { justify-content:flex-start; gap:10px; }
 .record-dock .record-sleeve { width:32px; border-radius:0; }
 .record-dock .record-info { flex:1; padding-bottom:8px; }

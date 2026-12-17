@@ -6,6 +6,8 @@ import './components/modules.css';
 import '../electron/scrollbars.css';
 import './components/controls.css';
 import './components/sliders.css';
+import './components/reader-panel.css';
+import './components/motion.css';
 import { command } from './core/useWorkspace';
 
 async function start() {

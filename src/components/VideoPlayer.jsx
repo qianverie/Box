@@ -639,12 +639,12 @@ export default function VideoPlayer({
           {/* Custom Bottom Control Bar */}
           {!sniffing && streamInfo?.ok && (
             <div
-              className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/70 to-transparent pt-10 pb-3 px-4 transition-opacity duration-200 z-20 ${
+              className={`il-player-controls absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/70 to-transparent pt-10 pb-3 px-4 transition-opacity duration-200 z-20 ${
                 controlsVisible || !playing ? 'opacity-100' : 'opacity-0 pointer-events-none'
               }`}
             >
               {/* Progress bar */}
-              <div className="relative h-4 flex items-center cursor-pointer group/bar mb-1">
+              <div className="il-video-scrub relative h-4 flex items-center cursor-pointer group/bar mb-1">
                 <div className="w-full h-1 group-hover/bar:h-1.5 transition-all rounded-full bg-white/20 overflow-hidden relative">
                   <div
                     className="absolute inset-y-0 left-0 bg-white/30"
@@ -674,7 +674,7 @@ export default function VideoPlayer({
 
               <div className="flex items-center justify-between gap-4">
                 <div className="flex items-center gap-3">
-                  <button onClick={togglePlay} className="text-white hover:text-violet-300 cursor-pointer">
+                  <button aria-label={playing ? '暂停' : '播放'} onClick={togglePlay} className="text-white hover:text-violet-300 cursor-pointer">
                     {playing ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5 fill-white" />}
                   </button>
                   {hasNext && (
@@ -687,8 +687,8 @@ export default function VideoPlayer({
                     </button>
                   )}
 
-                  <div className="flex items-center gap-1.5 group/vol">
-                    <button
+                  <div className="il-video-volume flex items-center gap-1.5 group/vol">
+                    <button aria-label={muted ? '取消静音' : '静音'} aria-pressed={muted}
                       onClick={() => {
                         const nextMuted = !muted;
                         setMuted(nextMuted);

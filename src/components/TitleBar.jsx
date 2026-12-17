@@ -34,7 +34,14 @@ export default function TitleBar({
   useLayoutEffect(() => {
     const el = tabs.current;
     if (!el) return;
-    const sync = () => el.querySelector('[aria-current]')?.scrollIntoView({block:'nearest', inline:'nearest'});
+    const sync = () => {
+      const current = el.querySelector('[aria-current]');
+      if (!current || el.scrollWidth <= el.clientWidth) return;
+      const tab = current.getBoundingClientRect();
+      const bounds = el.getBoundingClientRect();
+      if (tab.left < bounds.left) el.scrollLeft += tab.left - bounds.left;
+      else if (tab.right > bounds.right) el.scrollLeft += tab.right - bounds.right;
+    };
     const observer = new ResizeObserver(sync);
     observer.observe(el);
     sync();
@@ -48,7 +55,7 @@ export default function TitleBar({
         const updates = tab.id === 'library' && domain === 'video' && newUpdatesCount > 0;
         const downloads = tab.id === 'downloads' && activeDownloadsCount > 0;
         return <button key={tab.id} onClick={() => onSubPageChange(tab.id)}
-          aria-current={!isDetailView && tab.id === subPage ? 'page' : undefined}>
+          aria-current={!isDetailView && (tab.id === subPage || tab.subpages?.includes(subPage)) ? 'page' : undefined}>
           <span>{tab.label}</span>{(updates || downloads) && <i style={{background:updates?'#fb7185':'#38bdf8'}}/>}
         </button>;
       })}

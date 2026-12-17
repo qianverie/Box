@@ -16,6 +16,13 @@ const loaders = Object.fromEntries(manifests.map(m => [m.id, () => assert.fail('
 const registry = createRegistry(manifests, loaders);
 const go = (state, ...args) => navigate(registry, state, ...args);
 
+test('playlist management remains reachable inside playback without a duplicate tab', () => {
+  const music = registry.list.find(mod => mod.id === 'music');
+  assert.deepEqual(music.tabs.map(tab=>tab.id), ['flow','discover','search','downloads']);
+  assert.deepEqual(music.tabs[0].subpages, ['library']);
+  assert.equal(go(initialRoute, 'music', 'library').pages.music, 'library');
+});
+
 test('every searchable module exposes exactly one search tab and opens that page', () => {
   for (const mod of registry.list) {
     assert.equal(mod.tabs.filter(t => t.id === 'search').length, mod.search ? 1 : 0, mod.id);

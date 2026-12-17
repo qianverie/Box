@@ -222,6 +222,12 @@ test('the reader holds position on missing pages, retries in place and ignores i
     '../core/readingWorks.mjs': await import('../src/core/readingWorks.mjs'),
     './CrossMediaBar.jsx': () => null,
     './ChapterTickRail.jsx': () => null,
+    './ReaderPanel.jsx': (() => {
+      const module = {exports:{}};
+      const jsx = fs.readFileSync(require.resolve('../src/components/ReaderPanel.jsx'),'utf8');
+      new Function('require','module',require('esbuild').transformSync(jsx,{loader:'jsx',format:'cjs'}).code)(require,module);
+      return module.exports;
+    })(),
   };
   new Function('require', 'module', code)(id => stubs[id] || require(id), mod);
   const api = routes('comic', fixture(t));

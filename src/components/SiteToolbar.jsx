@@ -146,9 +146,9 @@ export default function SiteToolbar({ sites, active, current, view, onSelect, on
     </div>
     <button type="button" className="site-add" title="添加站点" aria-label="添加站点" onClick={() => open({})}><Plus size={17}/></button>
     {active && <div className="site-controls">
-      <button title="后退" onClick={() => view()?.canGoBack() && view().goBack()}><ArrowLeft size={16}/></button>
-      <button title="前进" onClick={() => view()?.canGoForward() && view().goForward()}><ArrowRight size={16}/></button>
-      <button title="刷新" onClick={() => view()?.reload()}><RotateCw size={15}/></button>
+      <button title="后退" disabled={!current?.canGoBack} onClick={() => view()?.canGoBack() && view().goBack()}><ArrowLeft size={16}/></button>
+      <button title="前进" disabled={!current?.canGoForward} onClick={() => view()?.canGoForward() && view().goForward()}><ArrowRight size={16}/></button>
+      <button title="刷新" aria-busy={!!current?.loading} onClick={() => view()?.reload()}><RotateCw size={15} className={current?.loading ? 'animate-spin' : ''}/></button>
       <button title={muted ? '取消静音' : '静音'} onClick={() => setMuted(!muted)}>
         {muted ? <VolumeX size={16}/> : <Volume2 size={16}/>}
       </button>

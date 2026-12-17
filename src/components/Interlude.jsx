@@ -77,7 +77,8 @@ export default function Interlude({ home, domain, detached, onOpen, children }) 
   const [more, setMore] = useState(false);
   const menu = useRef(null);
   const trigger = useRef(null);
-  const returning = useRef(null);
+  const transitionRef = useRef(null);
+  const lastSelection = useRef(-Infinity);
   const preview = pressed || hover || focus;
   const extra = overflow.find(m => m.id === domain);
   const showMenu = more && overflow.length > 0;
@@ -101,9 +102,9 @@ export default function Interlude({ home, domain, detached, onOpen, children }) 
   }, [showMenu]);
   useLayoutEffect(() => {
     setHover(null); setPressed(null); setFocus(null); setMore(false);
-    if (!home) cancelReturn();
+    if (transitionRef.current?.target !== domain) cancelTransition();
   }, [domain, home, visible]);
-  useLayoutEffect(() => () => cancelReturn(), []);
+  useLayoutEffect(() => () => cancelTransition(), []);
   useEffect(() => {
     if (!pressed) return;
     const release = () => setPressed(null);
@@ -111,37 +112,61 @@ export default function Interlude({ home, domain, detached, onOpen, children }) 
     events.forEach(name => window.addEventListener(name, release));
     return () => events.forEach(name => window.removeEventListener(name, release));
   }, [pressed]);
-  function releaseReturn() {
-    returning.current = null;
+  function releaseTransition() {
+    transitionRef.current = null;
     document.documentElement.removeAttribute('data-il-return');
+    document.documentElement.removeAttribute('data-il-cut');
+    document.documentElement.removeAttribute('data-il-capture');
     document.documentElement.style.removeProperty('--il-origin');
   }
-  function cancelReturn() {
-    if (!returning.current) return;
-    returning.current.skipTransition();
-    releaseReturn();
+  function cancelTransition() {
+    if (!transitionRef.current) return;
+    transitionRef.current.transition.skipTransition();
+    releaseTransition();
   }
   function open(id) {
     setMore(false);
     setPressed(null);
     if (showMenu && overflow.some(m => m.id === id)) trigger.current?.focus();
-    cancelReturn();
-    // Use the compositor's last frame, never a second player, webview or stored image.
-    if (id === 'welcome' && !home && document.startViewTransition &&
-        !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      document.documentElement.setAttribute('data-il-return', '');
-      const origin = projectPlanes(primary).find(p => p.module?.id === domain)?.origin;
-      document.documentElement.style.setProperty('--il-origin', origin || '55%');
-      const transition = document.startViewTransition(() => {
-        if (returning.current === transition) flushSync(() => onOpen(id));
-      });
-      returning.current = transition;
-      transition.ready.catch(() => {}); // A second navigation can interrupt capture.
-      const done = () => { if (returning.current === transition) releaseReturn(); };
-      transition.finished.then(done,done);
+    // Continue a burst without capturing every other intermediate selection.
+    const now = performance.now();
+    const interrupted = !!transitionRef.current || now - lastSelection.current < 220;
+    lastSelection.current = now;
+    cancelTransition();
+    // Capture just the outgoing surface. A second route cancels the old callback
+    // before it can mount a stale player or a second set of browser guests.
+    const root = document.documentElement;
+    if (home || interrupted || domain === id || detached.includes(id) || !document.startViewTransition ||
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches || document.fullscreenElement) {
+      onOpen(id);
       return;
     }
-    onOpen(id);
+    if (id === 'welcome') {
+      root.setAttribute('data-il-return', '');
+      const origin = projectPlanes(primary).find(p => p.module?.id === domain)?.origin;
+      root.style.setProperty('--il-origin', origin || '55%');
+    } else {
+      const index = key => visible.findIndex(item => item.id === key);
+      root.dataset.ilCut = index(id) < index(domain) ? 'back' : 'forward';
+      root.setAttribute('data-il-capture', '');
+    }
+    const task = { target:id };
+    transitionRef.current = task;
+    try {
+      task.transition = document.startViewTransition(() => {
+        if (transitionRef.current !== task) return;
+        root.removeAttribute('data-il-capture');
+        lastSelection.current = performance.now();
+        flushSync(() => onOpen(id));
+      });
+    } catch {
+      releaseTransition();
+      onOpen(id);
+      return;
+    }
+    task.transition.ready.catch(() => {}); // Capture may be interrupted.
+    const done = () => { if (transitionRef.current === task) releaseTransition(); };
+    task.transition.finished.then(done,done);
   }
   function feedback(id) {
     return {

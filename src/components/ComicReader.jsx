@@ -11,11 +11,12 @@ import {
   Download,
   Loader2,
   Rows,
-  ArrowUpDown,
+  SlidersHorizontal,
   Maximize2,
   AlertTriangle,
 } from 'lucide-react';
 import CrossMediaBar from './CrossMediaBar.jsx';
+import { ChapterPanel, ReaderPanel, useReadingAnchor } from './ReaderPanel.jsx';
 import ChapterTickRail from './ChapterTickRail.jsx';
 
 function pageErrorMessage(result) {
@@ -51,9 +52,8 @@ export default function ComicReader({
   const [loadingPages, setLoadingPages] = useState(false);
   const [pageError, setPageError] = useState('');
   const [pageAttempt, setPageAttempt] = useState(0);
-  const [reverseOrder, setReverseOrder] = useState(false);
-  const [tocQuery, setTocQuery] = useState('');
-  const [tocRangeIdx, setTocRangeIdx] = useState(0);
+  const [panel,setPanel] = useState(null);
+  const togglePanel = kind => setPanel(prev => prev === kind ? null : kind);
   const [dlToast, setDlToast] = useState('');
 
   const transferred = useHandoff(() => ({
@@ -81,6 +81,7 @@ export default function ComicReader({
     return () => { initial = false; off(); };
   }, []);
   const stripRef = useRef(null);
+  const rememberPage = useReadingAnchor(stripRef, 'img');
   const loadedChapter = useRef(null);
   const readerTopRef = useRef(null);
   const latestWrite = useRef(null);
@@ -102,11 +103,10 @@ export default function ComicReader({
         if (cancelled) return;
         if (!res?.chapters?.length) throw Error('目录暂不可用');
         setDetail(res);
-        setTocQuery('');
         const index = locateReadingChapter(comicItem, res, initialContext);
         setChapterIndex(index);
         setPageIndex(index < 0 ? 0 : initialContext?.pageIndex || 0);
-        setTocRangeIdx(Math.floor(Math.max(index, 0) / 200));
+        if (index < 0) setPanel('directory');
         if (index < 0) setDetailError('未能确认上次进度，请在目录中选择章节');
       })
       .catch(() => {
@@ -125,21 +125,17 @@ export default function ComicReader({
   const currentChapter = chapters[chapterIndex] || null;
   const metadata = useMemo(() => readingMetadata(comicItem, detail), [comicItem, detail]);
 
-  const TOC_CHUNK = 200;
-  const totalTocRanges = Math.max(1, Math.ceil(chapters.length / TOC_CHUNK));
-
-  const displayedChapters = useMemo(() => {
-    const q = tocQuery.trim().toLowerCase();
-    const indexed = chapters.map((ch, idx) => ({ ch, idx }));
-    if (q) {
-      const matched = indexed.filter(({ ch }) => (ch.name || '').toLowerCase().includes(q));
-      return reverseOrder ? [...matched].reverse() : matched;
-    }
-    const base = reverseOrder ? [...indexed].reverse() : indexed;
-    if (base.length <= TOC_CHUNK) return base;
-    const safeRange = Math.min(tocRangeIdx, Math.max(0, Math.ceil(base.length / TOC_CHUNK) - 1));
-    return base.slice(safeRange * TOC_CHUNK, (safeRange + 1) * TOC_CHUNK);
-  }, [chapters, reverseOrder, tocQuery, tocRangeIdx]);
+  const chooseChapter = idx => {
+    setPanel(null);
+    if (idx === chapterIndex || idx < 0 || idx >= chapters.length) return;
+    // Keep the ruler focused for successive key presses, but leave the old chapter's controls.
+    if (!document.activeElement?.closest('[data-chapter-rail]')) readerTopRef.current?.focus({preventScroll:true});
+    setDetailError('');
+    setChapterIndex(idx);
+    setPageIndex(0);
+    const main = readerTopRef.current?.closest('main');
+    if (main) main.scrollTop = 0;
+  };
 
   useEffect(() => {
     if (!currentChapter) return undefined;
@@ -289,9 +285,12 @@ export default function ComicReader({
   };
 
   useEffect(() => {
-    if (readMode !== 'page' || !pages.length) return undefined;
+    if (readMode !== 'page' || !pages.length || panel) return undefined;
     const onKey = (e) => {
-      if (['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return;
+      if (e.defaultPrevented || e.altKey || e.ctrlKey || e.isComposing || e.metaKey ||
+          document.querySelector('dialog[open],[role=dialog]') ||
+          document.activeElement?.closest('input,textarea,select,[role=slider]') ||
+          (e.key === ' ' && document.activeElement?.closest('button,[role=button]'))) return;
       if (e.key === 'ArrowRight') {
         e.preventDefault();
         stepPage(rtlFlip ? -1 : 1);
@@ -305,7 +304,7 @@ export default function ComicReader({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [readMode, pageIndex, pages.length, doublePage, rtlFlip, chapterIndex, chapters.length]);
+  }, [panel, readMode, pageIndex, pages.length, doublePage, rtlFlip, chapterIndex, chapters.length]);
 
   const visibleSpread = useMemo(() => {
     if (!pages.length) return [];
@@ -327,9 +326,9 @@ export default function ComicReader({
   };
 
   return (
-    <div ref={readerTopRef} className="max-w-6xl mx-auto px-6 py-6 space-y-6 pb-16">
+    <div ref={readerTopRef} tabIndex={-1} className="max-w-6xl mx-auto px-6 py-6 space-y-6 pb-16">
       {/* Sticky Reader Toolbar */}
-      <div className="sticky top-0 z-30 rounded-2xl border border-white/[0.08] bg-[#0b0c12]/90 backdrop-blur-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+      <div data-reader-toolbar className="sticky top-0 z-30 rounded-2xl border border-white/[0.08] bg-[#0b0c12]/90 backdrop-blur-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
           <button
             onClick={onBack}
@@ -349,70 +348,14 @@ export default function ComicReader({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {/* Mode Switch */}
-          <div className="inline-flex items-center gap-0.5 p-0.5 rounded-xl bg-white/[0.04] border border-white/[0.07] text-xs">
-            <button
-              onClick={() => {
-                setReadMode('strip');
-                onUpdateSettings?.({ comicReadMode: 'strip' });
-              }}
-              className={`px-2.5 py-1 rounded-lg inline-flex items-center gap-1 cursor-pointer ${
-                readMode === 'strip' ? 'bg-white text-black font-semibold' : 'text-zinc-400 hover:text-white'
-              }`}
-            >
-              <Rows className="w-3.5 h-3.5" />
-              条漫滚动
-            </button>
-            <button
-              onClick={() => {
-                setReadMode('page');
-                onUpdateSettings?.({ comicReadMode: 'page' });
-              }}
-              className={`px-2.5 py-1 rounded-lg inline-flex items-center gap-1 cursor-pointer ${
-                readMode === 'page' ? 'bg-white text-black font-semibold' : 'text-zinc-400 hover:text-white'
-              }`}
-            >
-              <Columns className="w-3.5 h-3.5" />
-              翻页模式
-            </button>
-          </div>
-
-          {readMode === 'page' && (
-            <>
-              <button
-                onClick={() => {
-                  const next = !doublePage;
-                  setDoublePage(next);
-                  onUpdateSettings?.({ comicDoublePage: next });
-                }}
-                className={`px-2.5 py-1.5 rounded-xl border text-xs cursor-pointer ${
-                  doublePage
-                    ? 'bg-white/[0.14] border-white/25 text-white'
-                    : 'bg-white/[0.04] border-white/[0.07] text-zinc-400'
-                }`}
-              >
-                {doublePage ? '双页对开' : '单页'}
-              </button>
-              <button
-                onClick={() => setRtlFlip((r) => !r)}
-                className="px-2.5 py-1.5 rounded-xl bg-white/[0.04] border border-white/[0.07] text-xs text-zinc-300 cursor-pointer"
-                title="切换日漫右开/国漫左开方向"
-              >
-                {rtlFlip ? '右→左 (日漫)' : '左→右'}
-              </button>
-            </>
-          )}
-
-          {readMode === 'strip' && (
-            <button
-              onClick={() => setWidthPx((w) => (w === 820 ? 1040 : w === 1040 ? 640 : 820))}
-              className="px-2.5 py-1.5 rounded-xl bg-white/[0.04] border border-white/[0.07] text-xs text-zinc-300 inline-flex items-center gap-1 cursor-pointer"
-            >
-              <Maximize2 className="w-3 h-3" />
-              宽度 {widthPx}px
-            </button>
-          )}
-
+          <button data-reader-trigger aria-expanded={panel === 'directory'} aria-haspopup="dialog"
+            onClick={() => togglePanel('directory')}>
+            <BookOpen size={15}/>目录 ({chapters.length})
+          </button>
+          <button data-reader-trigger aria-expanded={panel === 'settings'} aria-haspopup="dialog"
+            onClick={() => togglePanel('settings')}>
+            <SlidersHorizontal size={15}/>阅读设置
+          </button>
           <button
             onClick={() => handleDownloadChapter('cbz')}
             disabled={!pages.length}
@@ -450,6 +393,74 @@ export default function ComicReader({
         </div>
       </div>
 
+      {panel === 'settings' && <ReaderPanel title="阅读设置" kind="settings" close={() => setPanel(null)}>
+        <div className="il-reader-options">
+          <div className="inline-flex items-center gap-0.5 p-0.5 rounded-xl bg-white/[0.04] border border-white/[0.07] text-xs">
+            <button
+              aria-pressed={readMode === 'strip'} onClick={() => {
+                setReadMode('strip');
+                onUpdateSettings?.({ comicReadMode: 'strip' });
+              }}
+              className={`px-2.5 py-1 rounded-lg inline-flex items-center gap-1 cursor-pointer ${
+                readMode === 'strip' ? 'bg-white text-black font-semibold' : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              <Rows className="w-3.5 h-3.5" />
+              条漫滚动
+            </button>
+            <button
+              aria-pressed={readMode === 'page'} onClick={() => {
+                setReadMode('page');
+                onUpdateSettings?.({ comicReadMode: 'page' });
+              }}
+              className={`px-2.5 py-1 rounded-lg inline-flex items-center gap-1 cursor-pointer ${
+                readMode === 'page' ? 'bg-white text-black font-semibold' : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              <Columns className="w-3.5 h-3.5" />
+              翻页模式
+            </button>
+          </div>
+
+          {readMode === 'page' && (
+            <>
+              <button
+                aria-pressed={doublePage} onClick={() => {
+                  const next = !doublePage;
+                  setDoublePage(next);
+                  onUpdateSettings?.({ comicDoublePage: next });
+                }}
+                className={`px-2.5 py-1.5 rounded-xl border text-xs cursor-pointer ${
+                  doublePage
+                    ? 'bg-white/[0.14] border-white/25 text-white'
+                    : 'bg-white/[0.04] border-white/[0.07] text-zinc-400'
+                }`}
+              >
+                {doublePage ? '双页对开' : '单页'}
+              </button>
+              <button
+                aria-pressed={rtlFlip} onClick={() => setRtlFlip((r) => !r)}
+                className="px-2.5 py-1.5 rounded-xl bg-white/[0.04] border border-white/[0.07] text-xs text-zinc-300 cursor-pointer"
+                title="切换日漫右开/国漫左开方向"
+              >
+                {rtlFlip ? '右→左 (日漫)' : '左→右'}
+              </button>
+            </>
+          )}
+
+          {readMode === 'strip' && (
+            <button
+              onClick={() => { rememberPage(); setWidthPx(w => w===820 ? 1040 : w===1040 ? 640 : 820); }}
+              className="px-2.5 py-1.5 rounded-xl bg-white/[0.04] border border-white/[0.07] text-xs text-zinc-300 inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Maximize2 className="w-3 h-3" />
+              宽度 {widthPx}px
+            </button>
+          )}
+        </div>
+      </ReaderPanel>}
+      {panel === 'directory' && <ChapterPanel chapters={chapters} current={chapterIndex} unit="话"
+        onSelect={chooseChapter} close={() => setPanel(null)}/>}
       {/* Main Reader Stage */}
       {loadingDetail || loadingPages ? (
         <div className="rounded-3xl border border-white/[0.06] bg-[#111218] py-28 flex flex-col items-center gap-3 text-zinc-400">
@@ -518,7 +529,7 @@ export default function ComicReader({
             </div>
 
             <button
-              onClick={() => stepPage(rtlFlip ? 1 : -1)}
+              data-page-edge aria-label={rtlFlip ? '下一页' : '上一页'} onClick={() => stepPage(rtlFlip ? 1 : -1)}
               className="absolute inset-y-0 left-0 w-1/3 cursor-pointer opacity-0 hover:opacity-100 flex items-center pl-4 bg-gradient-to-r from-black/40 to-transparent transition-opacity"
             >
               <span className="p-2.5 rounded-full bg-black/70 text-white">
@@ -526,7 +537,7 @@ export default function ComicReader({
               </span>
             </button>
             <button
-              onClick={() => stepPage(rtlFlip ? -1 : 1)}
+              data-page-edge aria-label={rtlFlip ? '上一页' : '下一页'} onClick={() => stepPage(rtlFlip ? -1 : 1)}
               className="absolute inset-y-0 right-0 w-1/3 cursor-pointer opacity-0 hover:opacity-100 flex items-center justify-end pr-4 bg-gradient-to-l from-black/40 to-transparent transition-opacity"
             >
               <span className="p-2.5 rounded-full bg-black/70 text-white">
@@ -555,100 +566,13 @@ export default function ComicReader({
         </div>
       )}
 
-      {/* Chapter Navigation Bar */}
-      {chapters.length > 0 && (
-        <div className="rounded-3xl border border-white/[0.08] bg-[#111218]/90 p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <BookOpen className="w-4 h-4 text-zinc-400" />
-              <span className="text-sm font-bold text-white">章节目录 ({chapters.length})</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => { setChapterIndex(chapterIndex - 1); setPageIndex(0); }}
-                disabled={chapterIndex <= 0}
-                className="px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.12] text-xs text-zinc-200 disabled:opacity-40 cursor-pointer"
-              >
-                上一话
-              </button>
-              <button
-                onClick={() => { setDetailError(''); setChapterIndex(chapterIndex + 1); setPageIndex(0); }}
-                disabled={chapterIndex < 0 || chapterIndex + 1 >= chapters.length}
-                className="px-3 py-1.5 rounded-xl bg-white text-black hover:bg-zinc-200 text-xs font-semibold disabled:opacity-40 cursor-pointer"
-              >
-                下一话
-              </button>
-              <button
-                onClick={() => {
-                  setReverseOrder((r) => !r);
-                  setTocRangeIdx(0);
-                }}
-                className="px-2.5 py-1.5 rounded-xl bg-white/[0.05] text-xs text-zinc-300 inline-flex items-center gap-1 cursor-pointer"
-              >
-                <ArrowUpDown className="w-3.5 h-3.5" />
-                {reverseOrder ? '倒序' : '正序'}
-              </button>
-            </div>
-          </div>
-
-          {chapters.length > 24 && (
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                value={tocQuery}
-                onChange={(e) => setTocQuery(e.target.value)}
-                placeholder="筛选话数/卷名（如 第100話）..."
-                className="flex-1 min-w-[180px] max-w-xs h-8 px-3 rounded-xl bg-black/40 border border-white/[0.08] text-xs text-white placeholder-zinc-500 outline-none focus:border-white/30"
-              />
-              {!tocQuery.trim() && totalTocRanges > 1 && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {Array.from({ length: totalTocRanges }, (_, i) => {
-                    const startNum = i * TOC_CHUNK + 1;
-                    const endNum = Math.min(chapters.length, (i + 1) * TOC_CHUNK);
-                    const label = reverseOrder
-                      ? `${chapters.length - i * TOC_CHUNK}-${Math.max(1, chapters.length - (i + 1) * TOC_CHUNK + 1)}`
-                      : `${startNum}-${endNum}`;
-                    return (
-                      <button
-                        key={i}
-                        onClick={() => setTocRangeIdx(i)}
-                        className={`px-2 py-1 rounded-lg text-[11px] border cursor-pointer transition-colors ${
-                          tocRangeIdx === i
-                            ? 'bg-white text-black border-white font-semibold'
-                            : 'bg-white/[0.03] border-white/[0.07] text-zinc-400 hover:text-white'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-
-          <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 gap-2 max-h-60 overflow-y-auto pr-1">
-            {displayedChapters.map(({ ch, idx }) => (
-              <button
-                key={`${ch.url}-${idx}`}
-                onClick={() => {
-                  setDetailError('');
-                  setChapterIndex(idx);
-                  setPageIndex(0);
-                  readerTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                }}
-                className={`px-2.5 py-2 rounded-xl text-xs truncate border cursor-pointer transition-colors ${
-                  idx === chapterIndex
-                    ? 'bg-white text-black border-white font-semibold'
-                    : 'bg-white/[0.03] border-white/[0.07] text-zinc-300 hover:bg-white/[0.09]'
-                }`}
-                title={ch.name}
-              >
-                {ch.name}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
+      {chapters.length > 0 && <div className="flex justify-between items-center">
+        <button onClick={() => chooseChapter(chapterIndex-1)} disabled={chapterIndex<=0}>上一话</button>
+        <button data-reader-trigger aria-expanded={panel==='directory'} aria-haspopup="dialog"
+          onClick={() => togglePanel('directory')}>章节目录</button>
+        <button onClick={() => chooseChapter(chapterIndex+1)}
+          disabled={chapterIndex < 0 || chapterIndex+1 >= chapters.length}>下一话</button>
+      </div>}
 
       <CrossMediaBar
         title={detail?.title || comicItem.title}
@@ -660,12 +584,7 @@ export default function ComicReader({
         chapters={chapters}
         chapterIndex={chapterIndex}
         unitLabel="话"
-        onSelectChapter={(idx) => {
-          setDetailError('');
-          setChapterIndex(idx);
-          setPageIndex(0);
-          readerTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }}
+        onSelectChapter={chooseChapter} onDirectory={() => togglePanel('directory')} drawerOpen={panel === 'directory'}
       />}
     </div>
   );

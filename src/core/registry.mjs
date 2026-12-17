@@ -9,6 +9,14 @@ export function createRegistry(manifests, entries) {
     const pages = new Set(tabs?.map(t => t.id));
     if (!tabs?.length || pages.size !== tabs.length || tabs.some(t => !validId(t.id) || !t.label))
       throw new Error('模块页面配置错误 ' + id);
+    for (const tab of tabs) {
+      if (tab.subpages === undefined) continue;
+      if (!Array.isArray(tab.subpages)) throw new Error('模块子页面配置错误 ' + id);
+      for (const page of tab.subpages) {
+        if (!validId(page) || pages.has(page)) throw new Error('无效或重复的子页面 ' + id);
+        pages.add(page);
+      }
+    }
     if (raw.search) pages.add('search');
     if (raw.sourceLabel) pages.add('sources');
     const load = entries[id];

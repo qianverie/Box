@@ -162,6 +162,7 @@ test('library detail reopens by ID and back restores the originating card and sc
   const ui = mount(t);
   const {document,main} = ui;
   await ui.show('library');
+  await act(async () => document.querySelector('[aria-controls="cloud-lists"]').click());
   main.scrollTop = 278;
   await act(async () => document.querySelector('[data-playlist="1002"]').click());
   assert.equal(main.scrollTop,0);
@@ -186,11 +187,12 @@ test('an account change clears active views and invalidates a pending detail res
   act(() => ui.resetAccount());
   assert.equal(ui.$('#app').dataset.mode,'shelf');
   await ui.show('library');
+  act(() => ui.document.querySelector('[aria-controls="cloud-lists"]').click());
   let finish;
   ui.music.neteasePlaylistDetail = () => new Promise(resolve => {finish = resolve;});
   act(() => ui.document.querySelector('[data-playlist="1002"]').click());
   act(() => ui.resetAccount());
   await act(async () => finish({ok:true,playlist:{id:'1002',name:'第二张'},tracks:ui.tracks}));
   assert.equal(ui.views.library.playlist,null);
-  assert.equal(ui.document.querySelector('h1').textContent,'我的歌单');
+  assert.equal(ui.document.querySelector('h1').textContent,'歌单管理');
 });

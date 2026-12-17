@@ -38,6 +38,12 @@ async function mountReader(t, type, write, options = {}) {
     '../modules/novel/readingLayout.mjs': await import('../src/modules/novel/readingLayout.mjs'),
     './CrossMediaBar.jsx': () => null,
     './ChapterTickRail.jsx': () => null,
+    './ReaderPanel.jsx': (() => {
+      const module = {exports:{}};
+      const jsx = fs.readFileSync(require.resolve('../src/components/ReaderPanel.jsx'),'utf8');
+      new Function('require','module',require('esbuild').transformSync(jsx,{loader:'jsx',format:'cjs'}).code)(require,module);
+      return module.exports;
+    })(),
   };
   new Function('require', 'module', code)(id => stubs[id] || require(id), mod);
   const chapters = [{ name: '第一章', url: 'one' }, { name: '第二章', url: 'two' }];
@@ -88,6 +94,37 @@ const directory = [{name:'第二章', url:'two'}, {name:'第三章', url:'three'
 const sourcesList = async () => [{id:'first'}, {id:'second'}];
 
 for (const media of ['novel','comic']) {
+  test(media + ' directory locates the active chapter and handles back and selection in place', async t => {
+    const chapters = Array.from({length:451}, (_,i) => ({name:'第'+(i+1)+'章',url:'chapter-'+i}));
+    const {main,click} = await mountReader(t,media,()=>true,{
+      api:{details:async()=>({chapters})},context:{chapterIndex:421,episodeName:'第422章'}
+    });
+    const doc = main.ownerDocument;
+    main.scrollTop = 550;
+    await click('目录 (451)');
+    assert.equal(main.querySelector('[aria-current=step]').textContent,'第422章');
+    assert.equal(main.querySelector('[aria-label=章节范围]').value,'2');
+    await click('正序');
+    assert.equal(main.querySelector('[aria-label=章节范围]').value,'0');
+    assert.equal(main.querySelector('.il-reader-chapters button').textContent,'第451章');
+    const back = new window.KeyboardEvent('keydown',{key:'ArrowLeft',altKey:true,cancelable:true,bubbles:true});
+    await act(async()=>doc.activeElement.dispatchEvent(back));
+    assert.ok(back.defaultPrevented);
+    assert.equal(main.querySelector('.il-reader-panel'),null);
+    assert.equal(main.scrollTop,550);
+    await click('目录 (451)');
+    const mouse = new window.MouseEvent('mouseup',{button:3,cancelable:true,bubbles:true});
+    await act(async()=>doc.activeElement.dispatchEvent(mouse));
+    assert.ok(mouse.defaultPrevented);
+    assert.equal(main.querySelector('.il-reader-panel'),null);
+    const opener = [...main.querySelectorAll('[data-reader-trigger]')].find(b => b.textContent.trim() === (media==='comic'?'章节目录':'目录 (451)'));
+    opener.focus();
+    await act(async()=>opener.click());
+    await click('第423章');
+    assert.equal(main.querySelector('.il-reader-panel'),null);
+    assert.equal(doc.activeElement,main.firstElementChild);
+    assert.equal(main.scrollTop,0);
+  });
   test(media + ' loads and prefetches from a matching backup edition while keeping the original progress key', async t => {
     const calls = [], content = [], caches = [];
     const api = {

@@ -1,3 +1,11 @@
+#app #tabs [data-action='manage'] {
+  min-width: 32px;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+}
+#app #tabs [data-action='manage']:is(:hover,:focus-visible) { color: var(--fg); }
+#app #tabs [data-action='manage'] svg { width: 1.18em; height: 1.18em; }
 /* All six targets share a single coordinate system in both listening modes. */
 #app #deck {
   --key: clamp(39px, 3.5cqw, 72px);

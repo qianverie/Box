@@ -21,37 +21,14 @@
   -webkit-app-region: no-drag;
 }
 
-@keyframes pageSlideIn {
-  from {
-    opacity: 0;
-    transform: translate3d(0, 8px, 0) scale(0.996);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
-  }
+/* Never transform a scrolling page. Its bounding box also sizes the webview. */
+@keyframes il-page-in {
+  from { opacity: .76; }
+  to { opacity: 1; }
 }
-
-@keyframes heroReveal {
-  from {
-    opacity: 0;
-    transform: translate3d(0, 12px, 0);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0);
-  }
-}
-
 @keyframes staggerItem {
-  from {
-    opacity: 0;
-    transform: translate3d(0, 10px, 0) scale(0.985);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
-  }
+  from { opacity: .56; }
+  to { opacity: 1; }
 }
 
 @keyframes popoverIn {
@@ -107,11 +84,11 @@
 
 /* Release animation layers once the entrance finishes. */
 .anim-page {
-  animation: pageSlideIn 220ms var(--ease-native) backwards;
+  animation: il-page-in 145ms var(--ease-native) backwards;
 }
 
 .anim-hero {
-  animation: heroReveal 280ms var(--ease-native) backwards;
+  animation: il-page-in 155ms var(--ease-native) backwards;
 }
 
 .anim-popover {
@@ -138,21 +115,11 @@
 
 /* Native cascading card / row reveal */
 .anim-stagger > * {
-  animation: staggerItem 260ms var(--ease-native) backwards;
+  animation: staggerItem 150ms var(--ease-native) backwards;
 }
-.anim-stagger > *:nth-child(1) { animation-delay: 0ms; }
-.anim-stagger > *:nth-child(2) { animation-delay: 18ms; }
-.anim-stagger > *:nth-child(3) { animation-delay: 36ms; }
-.anim-stagger > *:nth-child(4) { animation-delay: 54ms; }
-.anim-stagger > *:nth-child(5) { animation-delay: 72ms; }
-.anim-stagger > *:nth-child(6) { animation-delay: 90ms; }
-.anim-stagger > *:nth-child(7) { animation-delay: 108ms; }
-.anim-stagger > *:nth-child(8) { animation-delay: 126ms; }
-.anim-stagger > *:nth-child(9) { animation-delay: 144ms; }
-.anim-stagger > *:nth-child(10) { animation-delay: 162ms; }
-.anim-stagger > *:nth-child(11) { animation-delay: 180ms; }
-.anim-stagger > *:nth-child(12) { animation-delay: 198ms; }
-.anim-stagger > *:nth-child(n+13) { animation-delay: 210ms; }
+.anim-stagger > :nth-child(2) { animation-delay: 16ms; }
+.anim-stagger > :nth-child(3) { animation-delay: 32ms; }
+.anim-stagger > :nth-child(n+4) { animation-delay: 48ms; }
 
 /* Card tactile hover & press */
 .card-elevate {
@@ -296,7 +263,7 @@ body:has(main:is([data-compact="comic"], [data-compact="novel"])) [data-chapter-
   main:is([data-compact="comic"], [data-compact="novel"]) .anim-page > div { padding-right: 8px; }
 }
 main:is([data-compact="comic"], [data-compact="novel"]) .sticky {
-  position: static;
+  position: sticky;
   padding: 10px;
   gap: 8px;
 }

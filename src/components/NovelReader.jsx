@@ -14,6 +14,7 @@ import {
   Type,
 } from 'lucide-react';
 import CrossMediaBar from './CrossMediaBar.jsx';
+import { ChapterPanel, ReaderPanel, useReadingAnchor } from './ReaderPanel.jsx';
 import ChapterTickRail from './ChapterTickRail.jsx';
 
 const READER_THEMES = [
@@ -43,11 +44,12 @@ export default function NovelReader({
   const [chapterText, setChapterText] = useState('');
   const [loadingText, setLoadingText] = useState(false);
   const [textError, setTextError] = useState('');
-  const [tocOpen, setTocOpen] = useState(false);
-  const [tocQuery, setTocQuery] = useState('');
-  const [tocReverse, setTocReverse] = useState(false);
-  const [tocRangeIdx, setTocRangeIdx] = useState(0);
-  const [typOpen, setTypOpen] = useState(false);
+  const [panel, setPanel] = useState(null);
+  const tocOpen = panel === 'directory';
+  const togglePanel = kind => {
+    setConfirmClear(false);
+    setPanel(prev => prev === kind ? null : kind);
+  };
   const [exportMsg, setExportMsg] = useState('');
 
   const [attempt, setAttempt] = useState(null);
@@ -81,6 +83,7 @@ export default function NovelReader({
   const [layout, setLayout] = useState(() => readingLayout(transferred?.layout || settings?.readerLayout));
   const changeLayout = patch => {
     const next = readingLayout({...layout,...patch});
+    rememberLine();
     setLayout(next);
     onUpdateSettings?.({ readerLayout:next });
   };
@@ -120,6 +123,7 @@ export default function NovelReader({
   }, []);
   const [loaded, setLoaded] = useState(null);
   const articleRef = useRef(null);
+  const rememberLine = useReadingAnchor(articleRef, 'p');
   const historyWriter = useRef(onSaveHistory);
   useEffect(() => { historyWriter.current = onSaveHistory; }, [onSaveHistory]);
   const firstLoad = useRef(true);
@@ -162,7 +166,7 @@ export default function NovelReader({
         if (index < 0) {
           firstLoad.current = false;
           setDetailError('未能确认上次进度，请在目录中选择章节');
-          setTocOpen(true);
+          setPanel('directory');
         }
       })
       .catch(() => {
@@ -444,10 +448,22 @@ export default function NovelReader({
     setTimeout(() => setExportMsg(''), 2600);
   };
 
+  const chooseChapter = idx => {
+    setPanel(null);
+    if (idx === chapterIndex || idx < 0 || idx >= chapters.length) return;
+    // Keep the ruler focused for successive key presses, but leave the old chapter's controls.
+    if (!document.activeElement?.closest('[data-chapter-rail]')) topRef.current?.focus({preventScroll:true});
+    if (ttsSpeaking) setActiveParaIdx(-1);
+    setDetailError('');
+    setChapterIndex(idx);
+    const main = topRef.current?.closest('main');
+    if (main) main.scrollTop = 0;
+  };
+
   return (
-    <div ref={topRef} className="max-w-5xl mx-auto px-6 py-6 space-y-6 pb-16">
+    <div ref={topRef} tabIndex={-1} className="max-w-5xl mx-auto px-6 py-6 space-y-6 pb-16">
       {/* Toolbar */}
-      <div className="sticky top-0 z-30 rounded-2xl border border-white/[0.08] bg-[#0b0c12]/90 backdrop-blur-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+      <div data-reader-toolbar className="sticky top-0 z-30 rounded-2xl border border-white/[0.08] bg-[#0b0c12]/90 backdrop-blur-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
           <button
             onClick={() => {
@@ -473,7 +489,8 @@ export default function NovelReader({
 
         <div className="flex flex-wrap items-center gap-1.5">
           <button
-            onClick={() => { setTocOpen(v => !v); setConfirmClear(false); }}
+            data-reader-trigger aria-expanded={tocOpen} aria-haspopup="dialog"
+            onClick={() => togglePanel('directory')}
             className="px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.12] border border-white/[0.08] text-xs text-zinc-200 inline-flex items-center gap-1 cursor-pointer"
           >
             <List className="w-3.5 h-3.5" />
@@ -481,7 +498,8 @@ export default function NovelReader({
           </button>
 
           <button
-            onClick={() => setTypOpen((v) => !v)}
+            data-reader-trigger aria-expanded={panel==='settings'} aria-haspopup="dialog"
+            onClick={() => togglePanel('settings')}
             className="px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.12] border border-white/[0.08] text-xs text-zinc-200 inline-flex items-center gap-1 cursor-pointer"
           >
             <Type className="w-3.5 h-3.5" />
@@ -536,14 +554,14 @@ export default function NovelReader({
       </div>
 
       {/* Typography & TTS Drawer */}
-      {typOpen && (
-        <div className="rounded-2xl border border-white/[0.1] bg-[#111218] p-4 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+      {panel === 'settings' && <ReaderPanel title="阅读设置" kind="settings" close={() => setPanel(null)}>
+        <div className="il-reader-options">
           <div className="space-y-2.5">
             <div className="text-zinc-400 font-semibold">阅读主题与字号</div>
             <div className="flex flex-wrap gap-2">
               {READER_THEMES.map((t) => (
                 <button
-                  key={t.id}
+                  key={t.id} aria-pressed={theme === t.id}
                   onClick={() => {
                     setTheme(t.id);
                     onUpdateSettings?.({ readerTheme: t.id });
@@ -570,6 +588,7 @@ export default function NovelReader({
                 value={fontSize}
                 onChange={(e) => {
                   const v = Number(e.target.value);
+                  rememberLine();
                   setFontSize(v);
                   onUpdateSettings?.({ readerFontSize: v });
                 }}
@@ -589,6 +608,7 @@ export default function NovelReader({
                 value={lineHeight}
                 onChange={(e) => {
                   const v = Number(e.target.value);
+                  rememberLine();
                   setLineHeight(v);
                   onUpdateSettings?.({ readerLineHeight: v });
                 }}
@@ -646,50 +666,12 @@ export default function NovelReader({
             </div>
           </div>
         </div>
-      )}
+      </ReaderPanel>}
 
-      {/* TOC Drawer */}
-      {tocOpen && (() => {
-        const CHUNK = 200;
-        const indexed = chapters.map((ch, idx) => ({ ch, idx }));
-        const q = tocQuery.trim().toLowerCase();
-        const filtered = q
-          ? indexed.filter(({ ch, idx }) => (ch.name || '').toLowerCase().includes(q) || String(idx + 1) === q)
-          : indexed;
-        const ordered = tocReverse ? [...filtered].reverse() : filtered;
-        const rangeCount = Math.max(1, Math.ceil(ordered.length / CHUNK));
-        const safeRange = Math.min(tocRangeIdx, rangeCount - 1);
-        const visible = q ? ordered.slice(0, 200) : ordered.slice(safeRange * CHUNK, (safeRange + 1) * CHUNK);
-
-        return (
-          <div className="rounded-2xl border border-white/[0.1] bg-[#111218] p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <input
-                type="text"
-                value={tocQuery}
-                onChange={(e) => {
-                  setTocQuery(e.target.value);
-                  setTocRangeIdx(0);
-                }}
-                placeholder="筛选章节名或输入章号..."
-                className="h-8 w-56 px-3 rounded-xl bg-[#07080c] border border-white/[0.08] text-xs text-white focus:outline-none focus:border-white/25"
-              />
-              <div className="flex items-center gap-2 text-xs">
-                <button
-                  onClick={() => {
-                    setTocReverse((r) => !r);
-                    setTocRangeIdx(0);
-                  }}
-                  className="px-3 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 cursor-pointer"
-                >
-                  {tocReverse ? '倒序排列' : '正序排列'}
-                </button>
-                <span className="text-zinc-500 font-mono">共 {chapters.length} 章</span>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap gap-3 items-center text-xs text-zinc-400">
-              <span title="自动保留读过和预取的章节，空间不足时淘汰旧缓存">已缓存 {available.size} 章</span>
+      {tocOpen && <ChapterPanel chapters={chapters} current={chapterIndex} unit="章"
+        cached={available} onSelect={chooseChapter} close={() => setPanel(null)}>
+          <div className="il-reader-cache">
+            <span title="自动保留读过和预取的章节，空间不足时淘汰旧缓存">已缓存 {available.size} 章</span>
               <button type="button" disabled={loadingText || loadingDetail} onClick={refreshBook}
                 className="cursor-pointer text-emerald-400 hover:underline disabled:opacity-50">刷新目录</button>
               {confirmClear ? <>
@@ -698,50 +680,8 @@ export default function NovelReader({
               </> : <button type="button" className="cursor-pointer hover:underline disabled:opacity-50"
                 disabled={loadingText || loadingDetail} onClick={() => setConfirmClear(true)}>清除本书缓存</button>}
               <span role="status">{cacheNote}</span>
-            </div>
-            {!q && rangeCount > 1 && (
-              <div className="flex flex-wrap gap-1.5">
-                {Array.from({ length: rangeCount }).map((_, ri) => (
-                  <button
-                    key={ri}
-                    onClick={() => setTocRangeIdx(ri)}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-mono cursor-pointer ${
-                      safeRange === ri
-                        ? 'bg-white text-black font-semibold'
-                        : 'bg-white/[0.04] text-zinc-400 hover:text-white'
-                    }`}
-                  >
-                    {ri * CHUNK + 1}-{Math.min((ri + 1) * CHUNK, ordered.length)}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            <div className="max-h-72 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 pr-1">
-              {visible.map(({ ch, idx }) => (
-                <button
-                  key={`${ch.url}-${idx}`}
-                  onClick={() => {
-                    if (ttsSpeaking) setActiveParaIdx(-1);
-                    setDetailError('');
-                    setChapterIndex(idx);
-                    setTocOpen(false);
-                    topRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                  }}
-                  className={`px-3 py-2 rounded-xl text-left text-xs truncate border cursor-pointer ${
-                    idx === chapterIndex
-                      ? 'bg-white text-black border-white font-semibold'
-                      : 'bg-white/[0.03] border-white/[0.07] text-zinc-300 hover:bg-white/[0.08]'
-                  }`}
-                  title={ch.name + (available.has(idx) ? ' · 已缓存' : '')}
-                >
-                  {available.has(idx) && <span className="text-emerald-500 mr-1" aria-label="已缓存">●</span>}{ch.name}
-                </button>
-              ))}
-            </div>
           </div>
-        );
-      })()}
+      </ChapterPanel>}
 
       {/* Reading Canvas */}
       {loadingDetail || loadingText ? (
@@ -766,7 +706,15 @@ export default function NovelReader({
             {paragraphs.map((p, idx) => (
               <p
                 key={idx}
-                onClick={() => ttsSpeaking && playParagraphLoop(idx, paragraphs)}
+                role={ttsSpeaking ? 'button' : undefined}
+                tabIndex={ttsSpeaking ? 0 : undefined}
+                onKeyDown={ttsSpeaking ? e => {
+                  if (!e.repeat && (e.key === 'Enter' || e.key === ' ')) {
+                    e.preventDefault();
+                    playParagraphLoop(idx, paragraphs);
+                  }
+                } : undefined}
+                onClick={ttsSpeaking ? () => playParagraphLoop(idx, paragraphs) : undefined}
                 style={{ textIndent: '2em' }}
                 className={`rounded-lg px-2 py-1 transition-colors ${
                   idx === activeParaIdx
@@ -783,12 +731,7 @@ export default function NovelReader({
 
           <div className="mt-12 pt-6 border-t border-current/10 flex items-center justify-between text-xs">
             <button
-              onClick={() => {
-                if (chapterIndex <= 0) return;
-                if (ttsSpeaking) setActiveParaIdx(-1);
-                setChapterIndex(chapterIndex - 1);
-                topRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-              }}
+              onClick={() => chooseChapter(chapterIndex - 1)}
               disabled={chapterIndex <= 0}
               className="px-5 py-2.5 rounded-xl bg-black/15 hover:bg-black/25 border border-current/15 disabled:opacity-40 cursor-pointer"
             >
@@ -798,12 +741,7 @@ export default function NovelReader({
               {chapterIndex + 1} / {chapters.length}
             </span>
             <button
-              onClick={() => {
-                if (chapterIndex + 1 >= chapters.length) return;
-                if (ttsSpeaking) setActiveParaIdx(-1);
-                setChapterIndex(chapterIndex + 1);
-                topRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-              }}
+              onClick={() => chooseChapter(chapterIndex + 1)}
               disabled={chapterIndex + 1 >= chapters.length}
               className="px-5 py-2.5 rounded-xl bg-white text-black hover:bg-zinc-200 font-semibold disabled:opacity-40 cursor-pointer"
             >
@@ -826,12 +764,7 @@ export default function NovelReader({
         chapters={chapters}
         chapterIndex={chapterIndex}
         unitLabel="章"
-        onSelectChapter={(idx) => {
-          if (ttsSpeaking) setActiveParaIdx(-1);
-          setDetailError('');
-          setChapterIndex(idx);
-          topRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }}
+        onSelectChapter={chooseChapter} onDirectory={() => togglePanel('directory')} drawerOpen={tocOpen}
       />}
     </div>
   );

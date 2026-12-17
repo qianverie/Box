@@ -49,7 +49,9 @@ if (!process.versions.electron) {
   process.on('uncaughtException',fail);
   process.on('unhandledRejection',fail);
   global.fetch = async () => new Response('offline', {status:503});
-  const chapter = {url:'https://books.invalid/chapter',name:'第1章'};
+  const chapters = Array.from({length:452},(_,i)=>({
+    url:'https://books.invalid/chapter/'+(i+1),name:'第'+(i+1)+'章'
+  }));
   const books = Array.from({length:18},(_,i)=>({title:'测试书'+(i+1),sourceId:'sample',detailUrl:'https://books.invalid/'+i}));
   const wav = Buffer.alloc(44+8000*90,128);
   wav.write('RIFF');wav.writeUInt32LE(wav.length-8,4);wav.write('WAVEfmt ',8);wav.writeUInt32LE(16,16);
@@ -62,8 +64,8 @@ if (!process.versions.electron) {
   const fixed = {
     'music:discover':{}, 'music:resolveTrack':{ok:true,playUrl,lyric:'[00:00.00]本地静音验证'},
     'novel:discover':{items:books}, 'comic:discover':{items:books},
-    'novel:details':{chapters:[chapter]},'novel:chapterContent':{ok:true,text:'本地阅读验证。\n'.repeat(170)},
-    'comic:details':{chapters:[chapter]},'comic:pages':{ok:true,pages:[0,1].map(index=>({
+    'novel:cachedChapters':[], 'novel:details':{chapters},'novel:chapterContent':{ok:true,text:'本地阅读验证。\n'.repeat(170)},
+    'comic:details':{chapters},'comic:pages':{ok:true,pages:[0,1].map(index=>({
       index,url:'data:image/svg+xml,'+encodeURIComponent('<svg width="640" height="900" xmlns="http://www.w3.org/2000/svg"></svg>')}))},
     'discover:feeds':{anime:[film],movies:[]},'bangumi:calendar':[], 'platforms:list':[{id:'mock',url:'https://site.invalid/',name:'本地测试'}],
     'anime:details':{...film,roads:[{name:'本地',episodes:[{name:'第1集',url:stream}]}]},
@@ -459,6 +461,89 @@ if (!process.versions.electron) {
     await js('window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",cancelable:true}))');
     await check(q('.il-film-art'));
   }
+  async function motionCheck() {
+    await js(`window.__cutEvents=[];
+      document.addEventListener('animationstart',e=>{
+        if (e.animationName.startsWith('il-cut-')) window.__cutEvents.push(e.animationName);
+      });
+      void 0`);
+    const baseline = await js(q('.il-top')+'.offsetHeight');
+    for(const id of ['novel','comic','music','platforms','video']) {
+      await delay(250); // normal single selection, outside the previous burst
+      await open(id);
+      const sample = await js(`(()=>{
+        const m=document.querySelector('main'), f=m.firstElementChild, h=document.querySelector('.il-top');
+        const a=f.getAnimations().find(x=>x instanceof CSSAnimation);
+        const points=[];
+        for(const time of [0,50,140,260]) {
+          if(a) a.currentTime=time;
+          const rect=f.getBoundingClientRect(), b=m.getBoundingClientRect();
+          points.push([+rect.top.toFixed(1),+rect.left.toFixed(1),m.clientWidth,m.scrollHeight-m.clientHeight]);
+          if (Math.abs(rect.top-b.top)>1 || Math.abs(rect.left-b.left)>1) throw Error('content moved');
+        }
+        return [h.offsetHeight,points];
+      })()`);
+      assert.equal(sample[0],baseline,'toolbar height changed on '+id);
+      assert.equal(new Set(sample[1].map(row=>row[2])).size,1,'temporary scrollbar on '+id);
+      if (['comic','novel','music','platforms'].includes(id))
+        assert.ok(sample[1].every(row=>row[3]<=1),'overflow on '+id+': '+JSON.stringify(sample));
+      await check('!document.documentElement.hasAttribute("data-il-cut")');
+      if (id==='music') {
+        assert.deepEqual(await js('[...document.querySelectorAll(".il-top nav button")].map(x=>x.innerText)'),['播放','发现','搜歌','下载']);
+        await js(q('[data-music-flow]')+'.shadowRoot.querySelector("[data-action=manage]").click()');
+        await check(q('input[aria-label="本地歌单名称"]'));
+        await click('[aria-label="返回播放"]');
+        await check(q(target.music));
+      }
+    }
+    const events=await js('window.__cutEvents');
+    if (await js('!!document.startViewTransition && !matchMedia("(prefers-reduced-motion: reduce)").matches')) {
+      assert.ok(events.includes('il-cut-forward') && events.includes('il-cut-back'),'missing angular cut '+events);
+    }
+    const burst=await js(`['comic','novel','music','comic'].map(id=>{
+      document.querySelector('[data-entry='+id+']').click();
+      return document.documentElement.hasAttribute('data-il-cut');
+    })`);
+    assert.deepEqual(burst.slice(1),[false,false,false],'rapid clicks must not start another snapshot');
+    await check(q(target.comic));
+    await check('!document.documentElement.hasAttribute("data-il-cut")');
+    assert.equal(await js('document.querySelectorAll("main").length'),1);
+    log('motion',{toolbar:baseline,domains:5,rapid:true,cut:events.length>0});
+  }
+
+  async function readerPanels(domain) {
+    await check(q('[data-chapter-rail]'));
+    await check(q('main')+'.scrollHeight>'+q('main')+'.clientHeight+150');
+    const pos=()=>js('[document.querySelector("main").scrollTop,document.querySelector("main").scrollHeight]');
+    await js('document.querySelector("main").scrollTop=475');
+    await delay(80);
+    const start=await pos();
+    assert.ok(start[0]>100);
+    await click('[data-reader-toolbar] [data-reader-trigger]:nth-of-type(2)');
+    await check(q('.il-reader-panel[data-panel=settings]:popover-open'));
+    assert.deepEqual(await pos(),start,'opening settings moved the reader');
+    await click('[data-chapter-rail] [data-reader-trigger]');
+    await check(q('.il-reader-panel[data-panel=directory]:popover-open'));
+    assert.equal(await js('document.querySelectorAll(".il-reader-panel:popover-open").length'),1);
+    assert.ok(await js('(()=>{const r=document.querySelector(".il-reader-panel").getBoundingClientRect();return r.y>0 && r.bottom<=innerHeight})()'));
+    assert.deepEqual(await pos(),start,'directory changed the reader position');
+    await capture(domain+'-directory');
+    await js('document.querySelector("[aria-label=筛选章节]").dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true}))');
+    await check('!document.querySelector(".il-reader-panel")');
+    assert.deepEqual(await pos(),start,'dismissal moved the reader');
+    await click('[data-reader-toolbar] [data-reader-trigger]');
+    await click('.il-reader-chapters [aria-current]');
+    assert.deepEqual(await pos(),start,'selecting the current chapter lost progress');
+    const rail = q('[data-chapter-rail] [role=slider]');
+    await js(rail+'.focus({preventScroll:true})');
+    for (const [key,chapter] of [['End',452],['ArrowUp',451],['Home',1]]) {
+      await js('document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"'+key+'",bubbles:true,cancelable:true}))');
+      await check(rail+'.getAttribute("aria-valuenow")==="'+chapter+'"');
+      assert.ok(await js('document.activeElement==='+rail),'ruler lost focus on '+key);
+    }
+    assert.equal((await pos())[0],0,'switching chapter should reach its beginning');
+    log('readerPanel',{domain,offset:start[0],fixed:true,chapterKeys:true});
+  }
   async function test() {
     await check(q('[data-entry="platforms"]'));
     log(cold?'cold':'warm',{ms:Date.now()-start,version:process.versions.electron});
@@ -466,11 +551,13 @@ if (!process.versions.electron) {
     await settingsCheck();
     await searchAndReturn();
     await checkStream();
+    await motionCheck();
     await open('novel');
     await click('.il-novel [aria-label="下一页"]');
     await check(q('.il-novel output')+'.textContent.startsWith("2")');
     await click('.il-novel .il-lead');
     await check('document.body.innerText.includes("本地阅读验证")');
+    await readerPanels('novel');
     const settings='[...document.querySelectorAll("main button")].find(b=>b.innerText.trim()==="阅读设置")';
     await js(settings+'.click()');
     await check('document.querySelectorAll("main .il-slider").length>=2');
@@ -507,6 +594,7 @@ if (!process.versions.electron) {
     await open('comic');
     await click('.il-comic .il-lead');
     await check(q('main[data-section=comic][data-view=detail] img'));
+    await readerPanels('comic');
     await check(sound+'.currentTime>'+String(before+0.85));
     await js(sound+'.pause()');
     await open('platforms');

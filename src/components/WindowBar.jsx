@@ -69,7 +69,7 @@ export default function WindowBar({
       <nav className="flex gap-1 mr-auto">
         {mod.tabs.map(tab => <button key={tab.id} onClick={() => onSubPageChange(tab.id)}
           className={'cursor-pointer px-3 py-1.5 rounded-lg whitespace-nowrap ' +
-            (!isDetailView && subPage === tab.id ? 'bg-white/10 font-semibold text-white' : 'text-zinc-400 hover:bg-white/5')}>
+            (!isDetailView && (subPage === tab.id || tab.subpages?.includes(subPage)) ? 'bg-white/10 font-semibold text-white' : 'text-zinc-400 hover:bg-white/5')}>
           {tab.label}
         </button>)}
       </nav>

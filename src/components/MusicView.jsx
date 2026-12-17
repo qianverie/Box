@@ -58,6 +58,10 @@ export default function MusicView({
   const [playlists, setPlaylists] = useState([]);
   const [localReady, setLocalReady] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState('');
+  const [editingList, setEditingList] = useState(false);
+  const [editFailure, setEditFailure] = useState(false);
+  const [removeId, setRemoveId] = useState(null);
+  const [showCloud, setShowCloud] = usePageState('showCloud', false);
   const [actionStatus, setActionStatus] = useState('');
   const [queuedKey, setQueuedKey] = useState('');
   const queuedTimer = useRef(null);
@@ -78,6 +82,7 @@ export default function MusicView({
   const playlistRoot = useRef(null);
   const pendingScroll = useRef(null);
   const [loadingPlaylist, setLoadingPlaylist] = useState(false);
+  const [openingId, setOpeningId] = useState(null);
   const [playlistFilter, setPlaylistFilter] = usePageState('playlistFilter', '');
   const [importPlInput, setImportPlInput] = useState('');
   const [importError, setImportError] = useState('');
@@ -157,7 +162,10 @@ export default function MusicView({
       .finally(() => setLocalReady(true));
     const off = window.animeBox.windows.onEvent(e => {
       if (e.type === 'playlists-changed') reload();
-      if (e.type === 'refresh-audio-access') {
+      if (e.type === 'refresh-audio-access' || e.type === 'netease-changed') {
+        setShowCloud(false);
+        setImportError('');
+        setImportPlInput('');
         playlistRequest.current++;
         pendingScroll.current = null;
         setLoadingPlaylist(false);
@@ -343,6 +351,7 @@ export default function MusicView({
   const openNeteasePlaylist = async (idOrUrl, restoring = false) => {
     const ticket = ++playlistRequest.current;
     const top = playlistRoot.current?.closest('main')?.scrollTop || 0;
+    setOpeningId(idOrUrl);
     setLoadingPlaylist(true);
     setImportError('');
     if (!restoring) setPlaylistFilter('');
@@ -366,7 +375,37 @@ export default function MusicView({
     }
   };
 
-  const likedSongs = favorites.filter((f) => f.mediaType === 'music');
+  useEffect(() => {
+    if (subPage !== 'library' && !playlistPlace) return;
+    const back = event => {
+      if (event.defaultPrevented || event.isComposing || event.repeat ||
+        (event.key !== 'Escape' && event.key !== 'BrowserBack' && !(event.altKey && event.key === 'ArrowLeft')) ||
+        document.querySelector('dialog[open], [popover]:popover-open')) return;
+      event.preventDefault();
+      if (loginModalOpen) setLoginModalOpen(false);
+      else if (removeId !== null) setRemoveId(null);
+      else if (playlistPlace || loadingPlaylist) closePlaylist();
+      else onChangePage?.('flow');
+    };
+    window.addEventListener('keydown', back);
+    return () => window.removeEventListener('keydown', back);
+  }, [subPage, loginModalOpen, playlistPlace, loadingPlaylist, onChangePage, removeId]);
+
+  const editList = async (action, id) => {
+    if (editingList) return;
+    setEditingList(true);
+    setEditFailure(false);
+    try {
+      const rows = await window.animeBox.music.editPlaylist(action === 'add'
+        ? {action, name:newPlaylistName.trim()} : {action, id});
+      if (!Array.isArray(rows)) throw Error();
+      setPlaylists(rows);
+      if (action === 'add') setNewPlaylistName('');
+      setRemoveId(null);
+    } catch {
+      setEditFailure(true);
+    } finally { setEditingList(false); }
+  };
   const lyrics = useMemo(() => parseLrc(resolvedTrack?.lyric,resolvedTrack?.tlyric),
     [resolvedTrack?.lyric,resolvedTrack?.tlyric]);
   const activeLyricIdx = lyricIndex(lyrics,audioCurrentTime);
@@ -439,7 +478,7 @@ export default function MusicView({
 
   const renderLoginModal = () => {
     if (!loginModalOpen) return null;
-    // Keep fixed positioning relative to the viewport, outside the transformed page.
+    // Keep the login dialog above the player and the workspace chrome.
     return createPortal(
       <div
         className="anim-backdrop fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
@@ -1171,7 +1210,10 @@ export default function MusicView({
       <div ref={playlistRoot} className="max-w-6xl mx-auto px-6 sm:px-10 py-8 space-y-8 pb-20">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-2xl font-bold text-white">我的歌单</h1>
+            <h1 className="text-2xl font-bold text-white">
+              <button aria-label="返回播放" onClick={() => onChangePage('flow')} className="p-1"><ArrowLeft/></button>
+              歌单管理
+            </h1>
           </div>
           {renderAccountPill()}
         </div>
@@ -1190,7 +1232,7 @@ export default function MusicView({
             <input
               value={importPlInput}
               onChange={(e) => setImportPlInput(e.target.value)}
-              placeholder="粘贴网易云歌单链接或歌单 ID 直接打开..."
+              aria-label="网易云歌单链接或 ID" placeholder="网易云歌单链接或 ID"
               className="flex-1 bg-transparent text-xs text-white placeholder-zinc-500 outline-none"
             />
             <button
@@ -1198,7 +1240,7 @@ export default function MusicView({
               disabled={loadingPlaylist || !importPlInput.trim()}
               className="px-3.5 py-1.5 rounded-xl bg-white text-black hover:bg-zinc-200 text-xs font-semibold cursor-pointer disabled:opacity-50 shrink-0"
             >
-              {loadingPlaylist ? '解析中...' : '解析歌单'}
+              {loadingPlaylist ? '打开中…' : '打开'}
             </button>
           </form>
 
@@ -1206,8 +1248,7 @@ export default function MusicView({
             onSubmit={async (e) => {
               e.preventDefault();
               if (!newPlaylistName.trim()) return;
-              setPlaylists(await window.animeBox.music.editPlaylist({action:'add', name:newPlaylistName}));
-              setNewPlaylistName('');
+              await editList('add');
             }}
             className="rounded-2xl border border-white/[0.08] bg-[#111218]/90 p-3 flex items-center gap-2"
           >
@@ -1215,11 +1256,11 @@ export default function MusicView({
             <input
               value={newPlaylistName}
               onChange={(e) => setNewPlaylistName(e.target.value)}
-              placeholder="新建本地自建歌单名..."
+              aria-label="本地歌单名称" placeholder="本地歌单名称"
               className="flex-1 bg-transparent text-xs text-white placeholder-zinc-500 outline-none"
             />
             <button
-              type="submit"
+              type="submit" disabled={editingList || !newPlaylistName.trim()}
               className="px-3.5 py-1.5 rounded-xl bg-white/[0.1] hover:bg-white/[0.18] text-xs font-semibold text-white cursor-pointer shrink-0"
             >
               新建
@@ -1233,113 +1274,42 @@ export default function MusicView({
           </div>
         )}
 
-        {/* Synced NetEase Account Playlists */}
-        <section className="space-y-3.5">
-          <div className="flex items-center justify-between">
-            <h2 className="text-base font-bold text-white">网易云同步歌单</h2>
-            {neteaseStatus.loggedIn && (
-              <button
-                onClick={loadAccountAndUserPlaylists}
-                className="text-xs text-zinc-400 hover:text-white inline-flex items-center gap-1 cursor-pointer"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${loadingUserPlaylists ? 'animate-spin' : ''}`} />
-                刷新同步
-              </button>
-            )}
+        {editFailure && <div role="alert">歌单更改未保存，请重试</div>}
+        {accountError && <div role="alert">{accountError}</div>}
+        {neteaseStatus.loggedIn && <section className="il-managed-lists">
+          <div>
+            <button aria-expanded={showCloud} aria-controls="cloud-lists" onClick={() => setShowCloud(!showCloud)}>
+              网易云歌单 <span>{userNeteasePlaylists.length}</span>
+              <ArrowLeft size={16} className={showCloud ? 'rotate-90' : '-rotate-90'}/>
+            </button>
+            <button onClick={loadAccountAndUserPlaylists} disabled={accountPending || loadingUserPlaylists}>
+              <RefreshCw size={15} className={accountPending || loadingUserPlaylists ? 'animate-spin' : ''}/>
+              {accountPending || loadingUserPlaylists ? '同步中…' : '刷新同步'}
+            </button>
           </div>
+          <div id="cloud-lists" hidden={!showCloud}>
+            {userNeteasePlaylists.map(pl =>
+              <button key={pl.id} data-playlist={pl.id} disabled={loadingPlaylist}
+                onClick={() => openNeteasePlaylist(pl.id)}>
+                <span className="truncate">{pl.name}</span>
+                {loadingPlaylist && String(pl.id) === String(openingId) ? <Loader2 className="animate-spin" size={16}/> : <ArrowLeft size={16} className="rotate-180"/>}
+              </button>)}
+          </div>
+        </section>}
 
-          {!neteaseStatus.loggedIn ? (
-            <div className="rounded-2xl border border-white/[0.07] bg-white/[0.02] p-8 flex flex-col sm:flex-row items-center justify-between gap-4">
-              <div className="space-y-1 text-center sm:text-left">
-                <div className="text-sm font-semibold text-white">还未绑定网易云音乐账号</div>
-              </div>
-              <button
-                onClick={() => setLoginModalOpen(true)}
-                className="px-5 py-2.5 rounded-full bg-white text-black hover:bg-zinc-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
-              >
-                <QrCode className="w-4 h-4" />
-                扫码登录网易云
-              </button>
-            </div>
-          ) : loadingUserPlaylists ? (
-            <div className="py-12 flex justify-center">
-              <Loader2 className="w-6 h-6 animate-spin text-white" />
-            </div>
-          ) : (
-            <div className="anim-stagger grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 gap-4">
-              {userNeteasePlaylists.map((pl) => (
-                <button
-                  key={pl.id}
-                  data-playlist={pl.id}
-                  onClick={() => openNeteasePlaylist(pl.id)}
-                  className="group card-sheen card-elevate text-left rounded-2xl border border-white/[0.08] bg-[#111218]/90 hover:border-white/[0.24] overflow-hidden cursor-pointer"
-                >
-                  <div className="relative aspect-square bg-white/[0.04] overflow-hidden">
-                    {pl.cover && (
-                      <MusicCover
-                        src={pl.cover}
-                        alt={pl.name}
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                      />
-                    )}
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
-                    <span className="absolute bottom-2 left-2 px-1.5 py-0.5 rounded bg-black/60 text-[10px] text-zinc-200">
-                      {pl.trackCount} 首
-                    </span>
-                    {pl.specialType === 5 && (
-                      <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-rose-500/80 text-[10px] text-white">
-                        红心歌单
-                      </span>
-                    )}
-                  </div>
-                  <div className="p-2.5 space-y-0.5">
-                    <div className="text-xs font-semibold text-white line-clamp-2">{pl.name}</div>
-                    <div className="text-[10px] text-zinc-500 truncate">
-                      {pl.subscribed ? `收藏 · ${pl.creator}` : '我创建的'}
-                    </div>
-                  </div>
-                </button>
-              ))}
-            </div>
-          )}
-        </section>
-
-        {/* Local Custom Playlists */}
-        {playlists.length > 0 && (
-          <section className="space-y-3">
-            <h2 className="text-base font-bold text-white">本地自建歌单</h2>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              {playlists.map((pl) => (
-                <div key={pl.id} className="rounded-2xl border border-white/[0.08] bg-[#111218] p-4 flex items-center justify-between">
-                  <div>
-                    <div className="text-sm font-bold text-white">{pl.name}</div>
-                    <div className="text-xs text-zinc-500">{pl.tracks?.length || 0} 首曲目</div>
-                  </div>
-                  <button
-                    onClick={async () => setPlaylists(await window.animeBox.music.editPlaylist({action:'remove', id:pl.id}))}
-                    className="text-zinc-500 hover:text-rose-400 cursor-pointer"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
-
-        {/* Local Liked Tracks */}
-        <section className="space-y-3">
-          <h2 className="text-base font-bold text-white">本地红心曲目 ({likedSongs.length})</h2>
-          {likedSongs.length > 0 ? (
-            <div className="anim-stagger grid grid-cols-1 lg:grid-cols-2 gap-2.5">
-              {likedSongs.map((t, i) => renderTrackRow(t, likedSongs, i, true))}
-            </div>
-          ) : (
-            <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-12 text-center text-sm text-zinc-500">
-              暂无本地红心曲目
-            </div>
-          )}
-        </section>
+        {!!playlists.length && <section className="il-managed-lists">
+          <h2>本地歌单</h2>
+          {playlists.map(pl => <div key={pl.id}>
+            <span className="truncate">{pl.name}</span>
+            <span>{pl.tracks?.length || 0} 首</span>
+            {removeId === pl.id ? <>
+              <button onClick={() => setRemoveId(null)} disabled={editingList}>取消</button>
+              <button onClick={() => editList('remove',pl.id)} disabled={editingList}>确认删除</button>
+            </> : <button onClick={() => setRemoveId(pl.id)} aria-label={'删除 ' + pl.name} disabled={editingList}>
+              <Trash2 size={16}/>
+            </button>}
+          </div>)}
+        </section>}
         {renderLoginModal()}
       </div>
     );

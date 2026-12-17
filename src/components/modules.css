@@ -81,7 +81,7 @@ main[data-section]:not([data-view="detail"],[data-section="welcome"],[data-compa
   display:flex;
   align-items:center;
 }
-.il-sectionhead { justify-content:space-between; gap:1rem; }
+.il-sectionhead { min-height:38px; justify-content:space-between; gap:1rem; }
 .il-paging { gap:12px; }
 .il-paging output { font-variant-numeric:tabular-nums; font-weight:550; font-size:14px; }
 .il-paging button {
@@ -234,6 +234,7 @@ main[data-section]:not([data-view="detail"],[data-section="welcome"],[data-compa
 
 /* Screening room. The adjacent posters are also the slide controls. */
 .il-cinema { max-width:1840px; margin:auto; }
+.il-cinema > .il-empty { min-height:clamp(370px,52vh,610px); }
 .il-cinema-hero {
   position:relative; isolation:isolate;
   display:grid; grid-template-columns:minmax(0,47fr) minmax(0,53fr);
@@ -303,6 +304,18 @@ main[data-section]:not([data-view="detail"],[data-section="welcome"],[data-compa
 }
 /* The platform owns the page. Only its tabs, tools and frame belong to Interlude. */
 main[data-section="platforms"][data-view="webview"] > div { height:100%; }
+main[data-section="platforms"][data-view="webview"], main[data-section="music"][data-view="flow"],
+main[data-section="music"]:has([data-music-flow]) { overflow:clip; }
+main:is([data-view=search],[data-view=library],[data-view=downloads]),
+main:is([data-section=video],[data-section=music])[data-view=discover] { scrollbar-gutter:stable; }
+.il-managed-lists > div:not([hidden]) { display:flex; align-items:center; gap:18px; min-height:50px; border-bottom:1px solid var(--edge); }
+.il-managed-lists > div > :first-child { margin-right:auto; }
+.il-managed-lists button { display:flex; gap:10px; align-items:center; min-height:36px; font-size:14px; }
+.il-managed-lists button:is(:hover,:focus-visible) { background:var(--wash); }
+.il-managed-lists #cloud-lists:not([hidden]) { display:grid; gap:0 24px; grid-template-columns:repeat(auto-fit,minmax(min(260px, 100%),1fr)); }
+.il-managed-lists [data-playlist] { min-width:0; margin:0; justify-content:space-between; min-height:44px; border-top:1px solid var(--edge); }
+.il-managed-lists #cloud-lists button { margin-inline:0; }
+.il-managed-lists > div > span + span { color:var(--dim); white-space:nowrap; }
 .il-browser {padding:0;gap:0;}
 .il-web-area { border-radius:0; background:var(--sheet); }
 .il-web-area webview { background:var(--sheet); }
