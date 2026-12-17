@@ -60,6 +60,18 @@ export default function ComicReader({
   const [widthPx, setWidthPx] = useState(transferred?.widthPx ?? 820);
 
   const prefetchCacheRef = useRef(new Map());
+  const prefetchEnabled = useRef(false);
+  useEffect(() => {
+    const api = window.animeBox.cache;
+    if (!api) { prefetchEnabled.current = true; return; }
+    let initial = true;
+    const off = api.onChanged(({cleared, updated, enabled}) => {
+      if (updated === 'comic') { initial = false; prefetchEnabled.current = enabled; }
+      if (cleared?.includes('comic') || !prefetchEnabled.current) prefetchCacheRef.current = new Map();
+    });
+    api.enabled('comic').then(value => { if (initial) prefetchEnabled.current = value; }).catch(()=>{});
+    return () => { initial = false; off(); };
+  }, []);
   const stripRef = useRef(null);
   const loadedChapter = useRef(null);
   const readerTopRef = useRef(null);
@@ -132,6 +144,7 @@ export default function ComicReader({
       setPageError('');
       const pageSourceId = currentChapter.sourceId || detail?.resolvedSourceId || comicItem.sourceId;
       const cacheKey = `${pageSourceId}::${currentChapter.url}`;
+      const prefetch = prefetchCacheRef.current;
       try {
         let res = !pageAttempt && transferred?.pages && chapterIndex === transferred.context?.chapterIndex
           ? {ok:true, pages:transferred.pages} : prefetchCacheRef.current.get(cacheKey);
@@ -149,14 +162,14 @@ export default function ComicReader({
           setPageIndex(prev => Math.min(prev, res.pages.length - 1));
           // Silently prefetch next chapter pages
           const nextCh = chapters[chapterIndex + 1];
-          if (nextCh) {
+          if (nextCh && prefetchEnabled.current && prefetchCacheRef.current === prefetch) {
             const nextSrcId = nextCh.sourceId || pageSourceId;
             const nextKey = `${nextSrcId}::${nextCh.url}`;
             if (!prefetchCacheRef.current.has(nextKey)) {
               window.animeBox.comic
                 .pages(nextSrcId, nextCh)
                 .then((nres) => {
-                  if (!cancelled && hasCompletePages(nres)) {
+                  if (!cancelled && prefetchCacheRef.current === prefetch && hasCompletePages(nres)) {
                     const cache = prefetchCacheRef.current;
                     cache.set(nextKey, nres);
                     while (cache.size > 3) cache.delete(cache.keys().next().value);

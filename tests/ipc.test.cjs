@@ -97,6 +97,11 @@ test('preload and main expose matching channels, with removable event subscripti
         assert.equal(ipcRenderer.eventNames().length, 1);
         off();
         assert.equal(ipcRenderer.eventNames().length, 0);
+      } else if (name === 'stream') {
+        const task = fn({id:'video',keyword:'test'}, () => {});
+        assert.equal(ipcRenderer.listenerCount('search:result'),1);
+        task.cancel();
+        assert.equal(ipcRenderer.listenerCount('search:result'),0);
       } else fn();
     }
   }
@@ -322,6 +327,15 @@ test('download progress is delivered to a replacement window and skips disposed 
   }};
   broadcast(tasks);
   assert.deepEqual(sent, [['downloads:updated', [{cover:'http://127.0.0.1:9876/proxy-image?url=a'}]]]);
+});
+
+test('late title bar requests do not call into a destroyed native window', async t => {
+  const win = { isDestroyed:()=>true, isMaximized:()=>assert.fail('window already destroyed') };
+  const { api } = fixture(t, { getWindow:()=>win });
+  assert.equal(await api.windowControls.isMaximized(), false);
+  assert.equal(await api.windowControls.toggleMaximize(), false);
+  await api.windowControls.minimize();
+  await api.windowControls.close();
 });
 
 test('host routes resolve the current window and retain audio and preferences payloads', async t => {

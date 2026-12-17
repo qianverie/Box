@@ -102,6 +102,19 @@ async function readingSearch(sources, promise) {
   return groups;
 }
 
+// Stream one group at a time through the same canonical URL mapping used by
+// shelf migration and the non-streaming search API.
+function readingSearchPlan(sources, keyword, streamProxy, searchAll) {
+  return sources.filter(s => s.enabled !== false && s.category !== 'nsfw').map(source => ({
+    sourceId: source.id,
+    sourceName: source.name || source.id,
+    async run(signal) {
+      const [group] = await readingSearch([source], searchAll([source], keyword, { streamProxy, signal }));
+      return group;
+    },
+  }));
+}
+
 async function readingDetails(source, promise) {
   const detail = await promise;
   if (source._readingOrigin) detail.chapters = detail.chapters.map(ch => readingLink(source, ch, 'url', true));
@@ -267,4 +280,4 @@ function registerReadingRules(handle, { store, dialog, getWindow }, domain, defa
   });
 }
 
-module.exports = { registerReadingRules, readingSearch, readingDetails, readingLink, ruleHash };
+module.exports = { registerReadingRules, readingSearch, readingSearchPlan, readingDetails, readingLink, ruleHash };

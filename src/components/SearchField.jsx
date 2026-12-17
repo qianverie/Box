@@ -1,18 +1,47 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
-import { ArrowRight, X } from 'lucide-react';
+import { ArrowRight, Loader2, X } from 'lucide-react';
 import Overlay from './Overlay';
 import { useModules } from '../modules';
-import { searchIssue } from '../core/navigation.mjs';
+import { failedSource, searchIssue } from '../core/navigation.mjs';
 
-export function SearchFeedback({ search, onRetry }) {
+function verificationPage(group) {
+  if (group.issue !== 'verify' || !group.verificationUrl) return;
+  try {
+    const link = new URL(group.verificationUrl);
+    if (/^https?:$/.test(link.protocol) && !link.username && !link.password) return link.href;
+  } catch { /* Do not offer an invalid or non-web destination. */ }
+}
+
+export function SearchFeedback({ search, onRetry, onRetrySource, aggregate = true }) {
+  if (aggregate && search.loading && !search.retrying) {
+    return <div className="il-search-progress" data-search-progress="" role="status">
+      <Loader2 size={16} className="animate-spin" aria-hidden="true"/>
+      {search.total ? `已检查 ${search.results.length} / ${search.total} 个来源` : '正在搜索'}
+    </div>;
+  }
   const issue = searchIssue(search);
   if (!issue) return null;
-  return <section role="status" className="il-retry">
-    {issue.failures.length ? <details>
+  const sources = search.results.filter(failedSource);
+  return <section className="il-retry" aria-label="搜索状态">
+    {issue.failures.length ? <details open={issue.unavailable || undefined}>
       <summary>{issue.label}</summary>
-      {issue.failures.map(({name, reason}, i) => <p key={i}>{name} · {reason}</p>)}
-    </details> : <span>{issue.label}</span>}
-    <button onClick={onRetry}>重新搜索</button>
+      {issue.failures.map(({name, reason}, i) => {
+        const group = sources[i];
+        const site = verificationPage(group);
+        return <div className="il-retry-row" key={group.sourceId || i}>
+          <span>{name}</span><span>{reason}</span>
+          {site && <button aria-label={'打开' + name + '验证页'}
+            onClick={() => window.animeBox.browser.openSiteWindow(site, name + ' · 原站验证')}>原站验证</button>}
+          {onRetrySource && group.sourceId && <button data-retry-source={group.sourceId}
+            aria-label={'重试' + name} disabled={search.loading}
+            onClick={() => onRetrySource(group.sourceId)}>
+            {search.retrying === group.sourceId ? '重试中' : '重试'}
+          </button>}
+        </div>;
+      })}
+    </details> : <span role="status">{issue.label}</span>}
+    {(!onRetrySource || issue.unavailable || search.failed) &&
+      <button disabled={search.loading} onClick={onRetry}>重新搜索</button>}
   </section>;
 }
 

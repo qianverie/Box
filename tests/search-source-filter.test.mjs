@@ -4,16 +4,19 @@ import { JSDOM } from 'jsdom';
 import React, { act, createElement as el } from 'react';
 import { createRoot } from 'react-dom/client';
 import { load } from './music-renderer.mjs';
+import * as navigation from '../src/core/navigation.mjs';
 
 const frame = load('core/ViewFrame.jsx');
 const deps = {
   '../core/ViewFrame.jsx':frame,
+  '../core/navigation.mjs':navigation,
   '../core/useDiscovery':{ useDiscovery:() => ({}) },
   '../utils/animeGrouping.js':load('utils/animeGrouping.js'),
   './AnimeCard.jsx':({title}) => el('article', null, title),
   './BookDiscovery.jsx':{},
   './ReadingRuleUpdates.jsx':() => null,
 };
+deps['./SearchResults.jsx'] = load('components/SearchResults.jsx', deps);
 const groups = ['A','B'].map((id,i) => ({
   sourceId:id, sourceName:'来源'+id,
   items:[{ sourceId:id, title:i ? '故事乙' : '故事甲', detailUrl:'offline:'+id }],
@@ -59,12 +62,17 @@ for (const name of ['NovelView','ComicView','SearchView']) {
     assert.equal(views.search.selectedSourceId, 'A');
     await render(groups.slice(1), true);
     assert.equal(views.search.selectedSourceId, 'A');
+    assert.deepEqual(titles(), [], 'partial results from B must not appear under A');
+    assert.ok(document.querySelector('.il-source-filter button:not(:disabled)'));
     await render([]);
     assert.equal(views.search.selectedSourceId, 'A');
     assert.doesNotMatch(document.body.textContent, /暂无结果|没有找到匹配/);
     await render([{...groups[0], error:'offline', items:[]}, groups[1]]);
     assert.match(document.body.textContent, /该[书漫片]源暂时不可用/);
     assert.deepEqual(titles(), []);
+    assert.match(document.querySelector('.il-source-filter [aria-pressed=true]').textContent, /来源A/);
+    await render(groups);
+    assert.deepEqual(titles(), ['故事甲'], 'a successful retry should keep the selected source');
 
     act(() => root.render(null));
     await render(groups.slice(1));

@@ -24,11 +24,43 @@ if (typeof document !== 'undefined') {
   }, true);
 }
 
+let searchSerial = 0;
 contextBridge.exposeInMainWorld('animeBox', {
+  search: {
+    stream: (request, receive) => {
+      const token = Date.now().toString(36) + '-' + (++searchSerial);
+      let live = true;
+      const handle = (_, event) => {
+        if (live && event.token === token) receive({total:event.total, group:event.group});
+      };
+      const release = () => {
+        live = false;
+        ipcRenderer.removeListener('search:result', handle);
+      };
+      ipcRenderer.on('search:result', handle);
+      const done = (async () => ipcRenderer.invoke('search:run', {...request, token}))().finally(release);
+      return {done, cancel:() => {
+        if (!live) return;
+        release();
+        return ipcRenderer.invoke('search:cancel', token);
+      }};
+    },
+  },
   modules: {
     get: () => ipcRenderer.invoke('modules:get'),
     update: command => ipcRenderer.invoke('modules:update', command),
     install: () => ipcRenderer.invoke('modules:install'),
+  },
+  cache: {
+    enabled: id => ipcRenderer.invoke('cache:enabled',id),
+    status: () => ipcRenderer.invoke('cache:status'),
+    update: options => ipcRenderer.invoke('cache:update',options),
+    clear: id => ipcRenderer.invoke('cache:clear',id),
+    onChanged: callback => {
+      const handle = (_, change) => callback(change);
+      ipcRenderer.on('cache:changed',handle);
+      return () => ipcRenderer.removeListener('cache:changed',handle);
+    },
   },
   windows: {
     command: message => ipcRenderer.invoke('windows:command', message),

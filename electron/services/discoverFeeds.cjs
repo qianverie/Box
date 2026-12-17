@@ -1,9 +1,21 @@
+const { memoryCache } = require('./memoryCache.cjs');
+
 const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 const FEED_CACHE_TTL_MS = 10 * 60 * 1000;
 const feedCache = new Map();
 const indexCache = new Map();
+const videoListingsCache = memoryCache(() => {
+  let bytes = 0;
+  for (const cache of [feedCache, indexCache]) {
+    for (const page of cache.values()) bytes += Buffer.byteLength(JSON.stringify(page));
+  }
+  return bytes;
+}, () => {
+  feedCache.clear();
+  indexCache.clear();
+});
 function rememberPage(cache, key, data) {
   const cutoff = Date.now() - FEED_CACHE_TTL_MS;
   for (const [id, page] of cache) if (page.fetchedAt <= cutoff) cache.delete(id);
@@ -123,6 +135,7 @@ async function fetchDiscoverFeeds({ includeMovies = true, page = 1, force = fals
     return cached;
   }
 
+  const mayStore = videoListingsCache.begin();
   const movieTypeIds = [6, 7, 9, 8, 11];
   const seriesTypeIds = [13, 15, 16, 14, 13];
   const movieTypeId = movieTypeIds[(Math.max(1, page) - 1) % movieTypeIds.length];
@@ -145,7 +158,7 @@ async function fetchDiscoverFeeds({ includeMovies = true, page = 1, force = fals
     movies,
     series,
   };
-  if (anime.length || movies.length || series.length) rememberPage(feedCache, cacheKey, result);
+  if (mayStore() && (anime.length || movies.length || series.length)) rememberPage(feedCache, cacheKey, result);
   return result;
 }
 
@@ -283,6 +296,7 @@ async function fetchIndexCatalog({
     return cached;
   }
 
+  const mayStore = videoListingsCache.begin();
   if (channel === 'anime') {
     const useLzzyAnime = genre === '国产动漫' || genre === '欧美动漫';
     if (!useLzzyAnime) {
@@ -316,7 +330,7 @@ async function fetchIndexCatalog({
             page,
             pageCount: Math.max(1, Math.ceil((j?.total || list.length) / 18)),
           };
-          rememberPage(indexCache, cacheKey, out);
+          if (mayStore()) rememberPage(indexCache, cacheKey, out);
           return out;
         }
       } catch {
@@ -332,7 +346,7 @@ async function fetchIndexCatalog({
       page,
       'anime'
     );
-    if (!out.partial) rememberPage(indexCache, cacheKey, out);
+    if (mayStore() && !out.partial) rememberPage(indexCache, cacheKey, out);
     return out;
   }
 
@@ -348,8 +362,8 @@ async function fetchIndexCatalog({
 
   const provider = useIkun ? providers.ikunzy : providers.lzzy;
   const out = await fetchMacCmsMergedIndex(provider, typeIds, year, page, 'movie');
-  if (!out.partial) rememberPage(indexCache, cacheKey, out);
+  if (mayStore() && !out.partial) rememberPage(indexCache, cacheKey, out);
   return out;
 }
 
-module.exports = { fetchDiscoverFeeds, fetchIndexCatalog };
+module.exports = { fetchDiscoverFeeds, fetchIndexCatalog, videoListingsCache };

@@ -5,7 +5,7 @@ const {
   fetchComicDetails,
   fetchComicPages,
 } = require('../services/comicEngine.cjs');
-const { registerReadingRules, readingSearch, readingDetails, readingLink } = require('../services/readingRules.cjs');
+const { registerReadingRules, readingSearch, readingSearchPlan, readingDetails, readingLink } = require('../services/readingRules.cjs');
 
 function register(handle, context) {
   const { store, streamProxy, downloadManager } = context;
@@ -35,6 +35,8 @@ function register(handle, context) {
     return getComicSourcesFiltered();
   });
   handle('comic:discover', () => fetchComicDiscover({ streamProxy }));
+  context.registerSearch?.('comic', ({ keyword }) =>
+    readingSearchPlan(getComicSourcesFiltered(), keyword, streamProxy, searchComicsAll));
   handle('comic:searchAll', ({ keyword }) => {
     const sources = getComicSourcesFiltered();
     return readingSearch(sources, searchComicsAll(sources, keyword, { streamProxy }));

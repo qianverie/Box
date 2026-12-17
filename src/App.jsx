@@ -55,7 +55,7 @@ function Workspace({ boot }) {
   const musicEnabled = !!registry.get('music');
   const {
     domain, subPage, detail, views, revision, open: handleDomainChange, openDefault, setSubPage,
-    search, runSearchForDomain, resetSearch, setSearchQuery, setSearchScope, clearSearch,
+    search, runSearchForDomain, resetSearch, setSearchQuery, setSearchScope, clearSearch, retrySource,
     detached, detach, busy, recall, notice, notify, handoff,
   } = useWorkspace(boot);
   const home = !popup && domain === 'welcome' && !overview;
@@ -363,7 +363,8 @@ function Workspace({ boot }) {
           {searchPage && <SearchField target={registry.get(domain)}
             value={search.draft} onChange={setSearchQuery} onClear={resetSearch} filled={!!search.query}
             onSubmit={q => runSearchForDomain(domain, q)}/>}
-          {searchPage && <SearchFeedback search={search}
+          {searchPage && <SearchFeedback key={JSON.stringify([domain,search.query,search.scope])} search={search}
+            onRetrySource={retrySource} aggregate={domain !== 'music'}
             onRetry={() => runSearchForDomain(domain,search.query,search.scope)}/>}
           {domain === 'welcome' ? (
             <WelcomeView

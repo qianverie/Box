@@ -1,10 +1,11 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { emptySearch, initialRoute, navigate, searchReducer } from './navigation.mjs';
+import { emptySearch, failedSource, initialRoute, navigate, searchReducer } from './navigation.mjs';
 import { useModules } from '../modules';
 
 export const Handoff = createContext(null);
 export const command = (action, data, id) => window.animeBox.windows.command({ action, id, data });
+const streamed = id => ['video','comic','novel'].includes(id) && window.animeBox.search?.stream;
 
 // Only the mounted view can supply its transient position. Never persist this in window-layout.json.
 export function useHandoff(read) {
@@ -29,6 +30,30 @@ export function useWorkspace(boot) {
   const [route, setRoute] = useState(() => boot
     ? navigate(registry, initialRoute, popup, boot.page, boot.detail) : initialRoute);
   const [searches, dispatch] = useReducer(searchReducer, boot?.search ? { [popup]:boot.search } : {});
+  const running = useRef(new Map());
+  function stopSearch(id) {
+    const request = running.current.get(id);
+    if (!request) return;
+    running.current.delete(id);
+    // A closing popup may already have lost its IPC channel. Tokens still
+    // protect the active search if cancellation cannot be delivered.
+    try { request.cancel()?.catch(() => {}); } catch { /* Sender disposed. */ }
+  }
+  function clearSearch(id, type = 'clear') {
+    stopSearch(id);
+    dispatch({ type, id });
+  }
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      // StrictMode remounts effects synchronously, including popup handoffs.
+      queueMicrotask(() => {
+        if (!mounted.current) for (const id of running.current.keys()) stopSearch(id);
+      });
+    };
+  }, []);
   const [detached, setDetached] = useState([]);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
@@ -54,7 +79,7 @@ export function useWorkspace(boot) {
     }
     if (!registry.get('platforms')) sites.current = null;
     for (const m of registry.all) {
-      if (!m.enabled) dispatch({ type:'forget', id:m.id });
+      if (!m.enabled) clearSearch(m.id, 'forget');
     }
   }, [registry, unavailable]);
   useEffect(() => {
@@ -100,23 +125,40 @@ export function useWorkspace(boot) {
   function resumeSearch(id, pending) {
     const mod = registry.get(id);
     if (mod?.search && pending?.loading && pending.query) {
-      return performSearch(mod, pending.query, pending.scope, true);
+      return performSearch(mod, pending.query, pending.scope, 'resume', pending.retrying);
     }
   }
-  async function performSearch(mod, query, nextScope, resume = false) {
+  function retrySource(sourceId) {
+    if (!target || !search.query || search.loading || running.current.has(target.id) ||
+        !search.results.some(g => g.sourceId === sourceId && failedSource(g))) return;
+    return performSearch(target, search.query, search.scope, 'retry', sourceId);
+  }
+  async function performSearch(mod, query, scope, type = 'start', sourceId) {
     const {id} = mod;
     const token = Symbol(id);
-    dispatch({ type:resume ? 'resume' : 'start', id, token, query, scope:nextScope });
-    let results = [], failed = false;
+    stopSearch(id);
+    dispatch({ type, id, token, query, scope, sourceId });
+    let request, results = [], failed = false;
+    const valid = group => group && typeof group === 'object' && (group.items == null || Array.isArray(group.items));
     try {
-      const provider = window.animeBox[mod.search.provider];
-      results = mod.search.scoped ? await provider.searchAll(query, nextScope) : await provider.searchAll(query);
-      if (!Array.isArray(results) || results.some(g => !g || (g.items != null && !Array.isArray(g.items)))) {
+      const bridge = window.animeBox;
+      if (streamed(id)) {
+        request = bridge.search.stream({id, keyword:query, scope, sourceId}, ({group, total}) => {
+          if (!sourceId && group?.sourceId && valid(group)) dispatch({type:'progress', id, token, group, total});
+        });
+        running.current.set(id, request);
+        results = await request.done;
+      } else {
+        const provider = bridge[mod.search.provider];
+        results = mod.search.scoped ? await provider.searchAll(query, scope) : await provider.searchAll(query);
+      }
+      if (!Array.isArray(results) || !results.every(valid) || (sourceId && !results.some(g => g.sourceId === sourceId))) {
         results = []; failed = true;
       }
     } catch {
       failed = true;
     } finally {
+      if (request && running.current.get(id) === request) running.current.delete(id);
       dispatch({ type: 'finish', id, token, results, failed });
     }
   }
@@ -141,6 +183,7 @@ export function useWorkspace(boot) {
         return;
       }
       data = current.current.snapshot();
+      const transferred = running.current.get(domain);
       if (domain === 'platforms') sites.current = data.state;
       // Release the old player and its stream resolver before starting the new one.
       flushSync(() => {
@@ -149,6 +192,7 @@ export function useWorkspace(boot) {
         setState(undefined);
       });
       if (!await command('commit', data, domain)) throw Error();
+      if (transferred && running.current.get(domain) === transferred) stopSearch(domain);
     } catch {
       command('cancel', null, domain).catch(() => {});
       if (data) {
@@ -170,7 +214,7 @@ export function useWorkspace(boot) {
         const affected = fields[field];
         if (!affected) continue;
         if (affected === 'platforms') sites.current = null;
-        else dispatch({type:'clear', id:affected});
+        else clearSearch(affected);
         memories.current.delete(affected);
         // Leave in-progress playback or reading alone. Reload lists on return.
         if (domain === affected && !detail) {
@@ -197,7 +241,10 @@ export function useWorkspace(boot) {
     if (id === 'platforms') sites.current = back.state;
     setState(back.state);
     setRoute(prev => navigate(registry, prev, id, back.page, back.detail));
-    if (back.search) dispatch({type:'restore', id, value:back.search});
+    if (back.search) {
+      stopSearch(id);
+      dispatch({type:'restore', id, value:back.search});
+    }
     resumeSearch(id,back.search);
   });
   useEffect(() => {
@@ -211,8 +258,8 @@ export function useWorkspace(boot) {
     setSubPage: page => open(domain, page),
     search, setSearchQuery: value => dispatch({ type: 'draft', id: target?.id, value }),
     setSearchScope: value => dispatch({ type: 'scope', id: target?.id, value }),
-    resetSearch: () => dispatch({ type:'reset', id:target?.id }),
-    clearSearch: id => dispatch({ type: 'clear', id }),
+    resetSearch: () => clearSearch(target?.id, 'reset'),
+    clearSearch, retrySource:streamed(target?.id) ? retrySource : undefined,
     detached, detach, busy, recall, notice, notify:setNotice, handoff:{ capture, state },
   };
 }

@@ -18,24 +18,76 @@ const isPage = data => data?.ok === true && typeof data.text === 'string' && !!d
 const MAX_ENTRY = 2 * 1024 * 1024;
 const FRESH = 15 * 60 * 1000;
 
+// Readers, prefetchers and the settings panel must share the same queue.
+const instances = new WeakMap();
+function getNovelCache(store) {
+  if (!store?.dataDir) return createNovelCache();
+  if (!instances.has(store)) instances.set(store, createNovelCache(store.dataDir));
+  return instances.get(store);
+}
+
+async function inspect(file) {
+  try { return await fs.lstat(file); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+}
+
+function regular(info) {
+  return info?.isFile() && !info.isSymbolicLink() && info.nlink === 1;
+}
+
+// A matching filename alone is not proof of ownership. Check just the small
+// prefix the writer emits, without loading whole books into the settings pane.
+async function owned(file, name) {
+  const prefix = Buffer.from('{"key":"' + name + '","at":');
+  const header = Buffer.alloc(prefix.length);
+  const handle = await fs.open(file,'r');
+  try { await handle.read(header); } finally { await handle.close(); }
+  return header.equals(prefix);
+}
+
 function createNovelCache(dataDir, { maxBytes = 64 * 1024 * 1024, maxFiles = 1024, now = Date.now } = {}) {
   const root = dataDir && path.join(dataDir, 'novel-cache-v1');
   const files = new Map();
   const pending = new Map();
-  let initialized = false, tail = Promise.resolve();
+  let enabled = true, initialized = false, tail = Promise.resolve();
+
+  async function checkFolder(create) {
+    if (!root) return false;
+    const parent = await inspect(dataDir);
+    if (!parent?.isDirectory() || parent.isSymbolicLink()) throw Error('小说缓存目录不可用');
+    let folder = await inspect(root);
+    if (!folder && create) {
+      await fs.mkdir(root);
+      folder = await inspect(root);
+    }
+    if (!folder) return false;
+    if (!folder.isDirectory() || folder.isSymbolicLink()) throw Error('小说缓存目录不可用');
+    return true;
+  }
+
   // Serialize only disk operations. A slow site must not hold up another book.
-  function disk(fn) {
+  function disk(fn, {create = false, rescan = false} = {}) {
     const result = tail.then(async () => {
-      if (!initialized) {
-        await fs.mkdir(root, { recursive:true });
+      if (!await checkFolder(create)) {
+        files.clear();
+        initialized = false;
+      } else if (!initialized || rescan) {
+        initialized = false;
+        const index = new Map();
         const names = (await fs.readdir(root, {withFileTypes:true}))
           .filter(d => d.isFile() && entry.test(d.name)).map(d => d.name);
         for (let i = 0; i < names.length; i += 32) {
           await Promise.all(names.slice(i,i+32).map(async name => {
-            const info = await fs.stat(path.join(root,name)).catch(() => null);
-            if (info) files.set(name, { size:info.size, used:info.mtimeMs });
+            const file = path.join(root,name);
+            const info = await inspect(file);
+            if (!regular(info) || info.size <= name.length || info.size > MAX_ENTRY) return;
+            const known = files.get(name);
+            if (known?.size !== info.size && !await owned(file,name)) return;
+            index.set(name, { size:info.size, used:known?.used ?? info.mtimeMs });
           }));
         }
+        files.clear();
+        for (const [name, meta] of index) files.set(name,meta);
         initialized = true;
       }
       return fn();
@@ -45,27 +97,34 @@ function createNovelCache(dataDir, { maxBytes = 64 * 1024 * 1024, maxFiles = 102
   }
 
   async function remove(name) {
-    await fs.rm(path.join(root,name), {force:true});
+    const file = path.join(root,name);
+    const info = await inspect(file);
+    if (regular(info) && info.size <= MAX_ENTRY && await owned(file,name)) await fs.unlink(file);
     files.delete(name);
   }
 
   async function read(name, valid) {
     const meta = files.get(name);
     if (!meta || meta.size > MAX_ENTRY) return;
-    const record = JSON.parse(await fs.readFile(path.join(root,name),'utf8'));
+    const file = path.join(root,name);
+    if (!regular(await inspect(file))) return;
+    const record = JSON.parse(await fs.readFile(file,'utf8'));
     if (record.key !== name || !Number.isFinite(record.at) || !valid(record.value)) return;
     meta.used = now();
     return record;
   }
 
-  async function save(name, value, revision) {
+  async function save(name, value, revision, mayStore) {
     const data = JSON.stringify({key:name, at:now(), value, revision: revision || undefined});
     const size = Buffer.byteLength(data);
     if (size > Math.min(maxBytes,MAX_ENTRY)) return false;
     const file = path.join(root,name);
     const tmp = file + '.' + randomUUID() + '.tmp';
+    const existing = await inspect(file);
+    if (existing && (!regular(existing) || !files.has(name))) return false;
     try {
       await fs.writeFile(tmp, data, {flag:'wx'});
+      if (!mayStore()) return false;
       await fs.rename(tmp, file);
     } finally {
       await fs.rm(tmp,{force:true}).catch(() => {});
@@ -88,6 +147,7 @@ function createNovelCache(dataDir, { maxBytes = 64 * 1024 * 1024, maxFiles = 102
   }
 
   function load(name, valid, fetch, refresh = false, revision = '') {
+    const saving = enabled;
     const flight = name + (refresh ? ':refresh:' : ':normal:') + revision;
     if (pending.has(flight)) return pending.get(flight);
     // A late prefetch from the previous rule must not replace the new response.
@@ -122,8 +182,10 @@ function createNovelCache(dataDir, { maxBytes = 64 * 1024 * 1024, maxFiles = 102
         title:fresh.title, author:fresh.author, description:fresh.description,
         chapters:fresh.chapters.map(({name,url}) => ({name,url})),
       } : {ok:true,text:fresh.text};
-      const saved = await disk(() => pending.get(flight) === task && save(name, value, revision)).catch(() => false);
-      return { ...fresh, cacheState:saved ? 'saved' : 'unsaved' };
+      const mayStore = () => enabled && pending.get(flight) === task;
+      const saved = mayStore() && await disk(() => mayStore() && save(name, value, revision, mayStore),
+        {create:true}).catch(() => false);
+      return { ...fresh, cacheState:saved ? 'saved' : saving && enabled ? 'unsaved' : 'disabled' };
     };
     const task = run().finally(() => {
       if (pending.get(flight) === task) pending.delete(flight);
@@ -133,6 +195,28 @@ function createNovelCache(dataDir, { maxBytes = 64 * 1024 * 1024, maxFiles = 102
   }
 
   return {
+    setEnabled(value) {
+      // The switch only stops new saves. Existing offline books stay readable.
+      if (enabled !== value) pending.clear();
+      enabled = value;
+    },
+    stats() {
+      return disk(() => {
+        let diskBytes = 0;
+        for (const meta of files.values()) diskBytes += meta.size;
+        return {diskBytes};
+      }, {rescan:true});
+    },
+    clearAll() {
+      pending.clear();
+      return disk(async () => {
+        let failed = false;
+        for (const name of files.keys()) {
+          try { await remove(name); } catch { failed = true; }
+        }
+        if (failed) throw Error('部分小说缓存未清理');
+      }, {rescan:true});
+    },
     discovery(fetch, refresh) {
       if (!root) return fetch();
       return load(digest(['quanben', 'home']) + '-discover.json', isDiscovery, fetch, refresh);
@@ -159,4 +243,4 @@ function createNovelCache(dataDir, { maxBytes = 64 * 1024 * 1024, maxFiles = 102
     },
   };
 }
-module.exports = { createNovelCache };
+module.exports = { createNovelCache, getNovelCache };

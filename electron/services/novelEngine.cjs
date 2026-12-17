@@ -1,6 +1,7 @@
 const zlib = require('zlib');
 const { createHash } = require('node:crypto');
 const { JSDOM } = require('jsdom');
+const { searchError, fetchSearch, runSourceSearch, failure } = require('./searchFailure.cjs');
 let iconv = null;
 try {
   iconv = require('iconv-lite');
@@ -64,18 +65,16 @@ const DEFAULT_NOVEL_SOURCES = [
   },
 ];
 
-async function fetchHtml(url, { charset = 'utf-8', headers = {}, timeoutMs = 10000 } = {}) {
+async function fetchHtml(url, { charset = 'utf-8', headers = {}, timeoutMs = 10000, searchSignal } = {}) {
+  const requestHeaders = { 'User-Agent': DEFAULT_UA, 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8', ...headers };
+  if (searchSignal) return (await fetchSearch(url, {signal:searchSignal, charset, headers:requestHeaders})).text;
   let lastErr = null;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), timeoutMs);
     try {
       const resp = await fetch(url, {
-        headers: {
-          'User-Agent': DEFAULT_UA,
-          'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-          ...headers,
-        },
+        headers: requestHeaders,
         redirect: 'follow',
         signal: ac.signal,
       });
@@ -203,16 +202,13 @@ function evalLegadoList(doc, ruleStr) {
   return Array.from(doc.querySelectorAll(css));
 }
 
-async function searchSingleNovelSource(source, keyword, streamProxy) {
+async function searchSingleNovelSource(source, keyword, streamProxy, signal) {
   const kw = String(keyword || '').trim();
-  if (!kw) return { sourceId: source.id, sourceName: source.name, items: [] };
-
-  try {
+  return runSourceSearch(source, signal, 10000, async searchSignal => {
+    if (!kw) return {items:[]};
+    const load = (url, options) => fetchHtml(url, { searchSignal, headers:{ Referer:`${source.baseURL}/` }, ...options });
     if (source.mode === 'quanben') {
-      const html = await fetchHtml(
-        `${source.baseURL}/index.php?c=book&a=search&keywords=${encodeURIComponent(kw)}`,
-        { headers: { Referer: `${source.baseURL}/` } }
-      );
+      const html = await load(`${source.baseURL}/index.php?c=book&a=search&keywords=${encodeURIComponent(kw)}`);
       const doc = new JSDOM(html, { url: source.baseURL }).window.document;
       const items = [];
       const seen = new Set();
@@ -237,13 +233,13 @@ async function searchSingleNovelSource(source, keyword, streamProxy) {
           category: 'novel',
         });
       }
-      return { sourceId: source.id, sourceName: source.name, items: items.slice(0, 24) };
+      return { items: items.slice(0, 24) };
     }
 
     if (source.mode === 'biquge-gbk') {
-      const html = await fetchHtml(
+      const html = await load(
         `${source.baseURL}/modules/article/search.php?searchkey=${encodeGbkPercent(kw)}`,
-        { charset: 'gbk', headers: { Referer: `${source.baseURL}/` } }
+        { charset: 'gbk' }
       );
       const doc = new JSDOM(html, { url: source.baseURL }).window.document;
       const items = [];
@@ -285,16 +281,18 @@ async function searchSingleNovelSource(source, keyword, streamProxy) {
           });
         }
       }
-      return { sourceId: source.id, sourceName: source.name, items: items.slice(0, 24) };
+      return { items: items.slice(0, 24) };
     }
 
     if (source.mode === 'linovelib') {
       // Search endpoint /S6/ enforces visual CAPTCHA, so index public home + popular rank lists without bypassing CAPTCHA
       const pages = await Promise.allSettled([
-        fetchHtml(`${source.baseURL}/`, { headers: { Referer: `${source.baseURL}/` } }),
-        fetchHtml(`${source.baseURL}/top/monthvisit/1.html`, { headers: { Referer: `${source.baseURL}/` } }),
-        fetchHtml(`${source.baseURL}/top/allvisit/1.html`, { headers: { Referer: `${source.baseURL}/` } }),
+        load(`${source.baseURL}/`),
+        load(`${source.baseURL}/top/monthvisit/1.html`),
+        load(`${source.baseURL}/top/allvisit/1.html`),
       ]);
+      // A single slow catalogue must not discard lists already loaded. The
+      // outer request still handles cancellation when the user changes query.
       const items = [];
       const seen = new Set();
       const kwLower = kw.toLowerCase();
@@ -319,14 +317,17 @@ async function searchSingleNovelSource(source, keyword, streamProxy) {
           });
         }
       }
-      return { sourceId: source.id, sourceName: source.name, items: items.slice(0, 20) };
+      const failed = pages.find(page => page.status === 'rejected');
+      const partial = !!failed && pages.some(page => page.status === 'fulfilled' && page.value);
+      return { items:items.slice(0, 20), partial, ...(failed && failure(source, failed.reason)) };
     }
 
     if (source.mode === 'legado' && source.legado) {
       const leg = source.legado;
+      if (!leg.ruleSearch?.bookList || !leg.ruleSearch.name || !leg.ruleSearch.bookUrl) throw searchError('parse');
       const searchUrl = String(leg.searchUrl || '').replace(/\{\{key\}\}|@keyword/gi, encodeURIComponent(kw));
       const fullSearchUrl = resolveUrl(searchUrl, leg.bookSourceUrl || source.baseURL);
-      const html = await fetchHtml(fullSearchUrl, { headers: { Referer: source.baseURL } });
+      const html = await load(fullSearchUrl, { headers: { Referer: source.baseURL } });
       const doc = new JSDOM(html, { url: fullSearchUrl }).window.document;
       const rows = evalLegadoList(doc, leg.ruleSearch?.bookList);
       const items = [];
@@ -348,16 +349,15 @@ async function searchSingleNovelSource(source, keyword, streamProxy) {
           category: source.category || 'novel',
         });
       }
-      return { sourceId: source.id, sourceName: source.name, items: items.slice(0, 24) };
+      if (rows.length && !items.length && source.category !== 'nsfw') throw searchError('parse');
+      return { items: items.slice(0, 24) };
     }
 
-    return { sourceId: source.id, sourceName: source.name, items: [] };
-  } catch (err) {
-    return { sourceId: source.id, sourceName: source.name, items: [], error: err.message };
-  }
+    throw searchError('parse');
+  });
 }
 
-async function searchNovelsAll(sources, keyword, { scope = 'all', includeNsfw = false, streamProxy } = {}) {
+async function searchNovelsAll(sources, keyword, { scope = 'all', includeNsfw = false, streamProxy, signal } = {}) {
   const list = (sources || DEFAULT_NOVEL_SOURCES).filter((s) => {
     if (s.enabled === false) return false;
     const isNsfw = s.category === 'nsfw';
@@ -365,7 +365,7 @@ async function searchNovelsAll(sources, keyword, { scope = 'all', includeNsfw = 
     if (scope === 'nsfw') return false;
     return true;
   });
-  return Promise.all(list.map((s) => searchSingleNovelSource(s, keyword, streamProxy)));
+  return Promise.all(list.map((s) => searchSingleNovelSource(s, keyword, streamProxy, signal)));
 }
 
 const QUANBEN_HOME = 'https://www.quanben.io/';

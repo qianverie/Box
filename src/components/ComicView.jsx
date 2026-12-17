@@ -3,9 +3,9 @@ import { BookDiscovery } from './BookDiscovery.jsx';
 import ReadingRuleUpdates from './ReadingRuleUpdates.jsx';
 import { useDiscovery } from '../core/useDiscovery';
 import React, { useEffect, useState } from 'react';
-import { Loader2, Plus, Trash2, CheckCircle2, XCircle } from 'lucide-react';
+import { Plus, Trash2 } from 'lucide-react';
 import AnimeCard from './AnimeCard.jsx';
-import { sortItemsByRelevance } from '../utils/animeGrouping.js';
+import { ReadingSearchResults } from './SearchResults.jsx';
 
 export default function ComicView({
   subPage, // 'discover' | 'search' | 'library' | 'sources'
@@ -21,12 +21,6 @@ export default function ComicView({
 }) {
   const { items:discoverItems, loading:discoverLoading, retry } = useDiscovery('comic', subPage === 'discover');
   const [sources, setSources] = useState([]);
-  const [savedSourceId, setSelectedSourceId] = usePageState('selectedSourceId', 'ALL');
-  const selectedSourceId = searchResults?.some(g => g.sourceId === savedSourceId) ? savedSourceId : 'ALL';
-  const hasSourceList = subPage === 'search' && !searchLoading && searchResults.length > 0;
-  useEffect(() => {
-    if (hasSourceList && savedSourceId !== selectedSourceId) setSelectedSourceId('ALL');
-  }, [hasSourceList, savedSourceId, selectedSourceId, setSelectedSourceId]);
   const [libTab, setLibTab] = usePageState('libTab', 'history');
 
   const [ruleOpen, setRuleOpen] = useState(false);
@@ -45,87 +39,8 @@ export default function ComicView({
   }
 
   if (subPage === 'search') {
-    const priorityMap = new Map();
-    sources.forEach((s, idx) => priorityMap.set(s.id, s.priority ?? idx + 1));
-    const allItems = sortItemsByRelevance(
-      searchResults.flatMap((g) =>
-        (g.items || []).map((item) => (item.sourceId ? item : { ...item, sourceId: g.sourceId }))
-      ),
-      searchQuery,
-      priorityMap
-    );
-    const visibleItems =
-      selectedSourceId === 'ALL'
-        ? allItems
-        : sortItemsByRelevance(
-            searchResults.find((g) => g.sourceId === selectedSourceId)?.items || [],
-            searchQuery,
-            priorityMap
-          );
-
-    return (
-      <div className="max-w-7xl mx-auto px-6 sm:px-10 py-8 space-y-6 pb-16">
-        {searchResults.length > 0 && (
-          <div className="p-3 rounded-2xl bg-[#111218]/90 border border-white/[0.06] flex flex-wrap gap-1.5">
-            <button
-              onClick={() => setSelectedSourceId('ALL')}
-              className={`px-3 py-1.5 rounded-lg text-xs border cursor-pointer ${
-                selectedSourceId === 'ALL'
-                  ? 'bg-white/[0.13] border-white/20 text-white font-medium'
-                  : 'bg-white/[0.03] border-white/[0.06] text-zinc-400'
-              }`}
-            >
-              全部 ({allItems.length})
-            </button>
-            {searchResults.map((grp) => (
-              <button
-                key={grp.sourceId}
-                onClick={() => setSelectedSourceId(grp.sourceId)}
-                className={`px-3 py-1.5 rounded-lg text-xs border inline-flex items-center gap-1.5 cursor-pointer ${
-                  selectedSourceId === grp.sourceId
-                    ? 'bg-white/[0.13] border-white/20 text-white'
-                    : 'bg-white/[0.03] border-white/[0.06] text-zinc-400'
-                }`}
-              >
-                {grp.error ? (
-                  <XCircle className="w-3.5 h-3.5 text-rose-400" />
-                ) : (
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                )}
-                <span>{grp.sourceName}</span>
-                <span className="opacity-60">({grp.items?.length || 0})</span>
-              </button>
-            ))}
-          </div>
-        )}
-
-        {searchLoading ? (
-          <div className="py-24 flex flex-col items-center gap-3 text-zinc-400">
-            <Loader2 className="w-7 h-7 animate-spin text-white" />
-            <span className="text-xs">正在检索全部启用漫画源...</span>
-          </div>
-        ) : visibleItems.length > 0 ? (
-          <div className="anim-stagger grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
-            {visibleItems.map((item, idx) => (
-              <AnimeCard
-                key={`${item.sourceId}-${item.detailUrl}-${idx}`}
-                viewKey={JSON.stringify([item.sourceId,item.detailUrl])}
-                title={item.title}
-                subtitle={item.remarks || item.sourceName}
-                cover={item.cover}
-                badge={item.sourceName}
-                onClick={() => onOpenComic(item)}
-              />
-            ))}
-          </div>
-        ) : searchQuery && !searchResults.every(r => r.error || r.blocked) ? (
-          <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-14 text-center text-sm text-zinc-500">
-            {searchResults.some(r => r.sourceId === selectedSourceId && (r.error || r.blocked)) ? '该漫源暂时不可用' :
-              searchResults.some(r => r.error || r.blocked) ? '可用漫源中未找到匹配结果' : '没有找到匹配的漫画'}
-          </div>
-        ) : null}
-      </div>
-    );
+    return <ReadingSearchResults kind="漫画" query={searchQuery} loading={searchLoading}
+      results={searchResults} sources={sources} open={onOpenComic}/>;
   }
 
   if (subPage === 'library') {

@@ -9,8 +9,8 @@ const {
 } = require('../services/novelEngine.cjs');
 const { TTS_VOICES, synthesizeTts } = require('../services/ttsEngine.cjs');
 
-const { createNovelCache } = require('../services/novelCache.cjs');
-const { registerReadingRules, readingSearch, readingDetails, readingLink, ruleHash } = require('../services/readingRules.cjs');
+const { getNovelCache } = require('../services/novelCache.cjs');
+const { registerReadingRules, readingSearch, readingSearchPlan, readingDetails, readingLink, ruleHash } = require('../services/readingRules.cjs');
 
 // Derive the same canonical address IDs used for imports, including the original shelf identity.
 function addressIds(source) {
@@ -56,7 +56,7 @@ function validateMoves(sources, staged) {
 
 function register(handle, context) {
   const { store, streamProxy, downloadManager } = context;
-  const cache = createNovelCache(store?.dataDir);
+  const cache = getNovelCache(store);
   const getNovelSourcesFiltered = () => {
     const stored = store.getJsonList('novelSources', []);
     const merged = stored.length ? stored : DEFAULT_NOVEL_SOURCES;
@@ -92,6 +92,8 @@ function register(handle, context) {
     return { importedCount: imported.length, sources: getNovelSourcesFiltered() };
   });
   handle('novel:discover', refresh => fetchNovelDiscover(streamProxy, cache, refresh === true));
+  context.registerSearch?.('novel', ({ keyword }) =>
+    readingSearchPlan(getNovelSourcesFiltered(), keyword, streamProxy, searchNovelsAll));
   handle('novel:searchAll', ({ keyword }) => {
     const sources = getNovelSourcesFiltered();
     return readingSearch(sources, searchNovelsAll(sources, keyword, { streamProxy }));

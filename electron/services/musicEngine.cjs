@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const QRCode = require('qrcode');
+const { memoryCache } = require('./memoryCache.cjs');
 
 const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -534,8 +535,10 @@ let discovery;
 function resetMusicDiscover() {
   discovery = undefined;
 }
+const musicDiscoverCache = memoryCache(() => discovery?.bytes || 0, resetMusicDiscover);
 
 function fetchMusicDiscover(streamProxy, auth = null, force = false) {
+  if (!musicDiscoverCache.enabled) return loadMusicDiscover(streamProxy,auth);
   const now = Date.now();
   const key = auth?.cookie
     ? crypto.createHash('sha256').update(JSON.stringify([auth.profile?.userId,auth.cookie])).digest('hex')
@@ -550,6 +553,7 @@ function fetchMusicDiscover(streamProxy, auth = null, force = false) {
     // A failed personal request must be retried, even if public charts loaded successfully.
     if (discovery === entry && data.dailyStatus !== 'ready' &&
         !(data.dailyStatus === 'guest' && data.sections.length)) resetMusicDiscover();
+    if (discovery === entry) entry.bytes = Buffer.byteLength(JSON.stringify(data));
     return data;
   }, error => {
     if (discovery === entry) resetMusicDiscover();
@@ -642,6 +646,7 @@ module.exports = {
   fetchTrackInfo,
   fetchMusicDiscover,
   resetMusicDiscover,
+  musicDiscoverCache,
   cancelNeteaseQr: key => qrSessionCookies.delete(key),
   createNeteaseQrLogin,
   checkNeteaseQrLogin,

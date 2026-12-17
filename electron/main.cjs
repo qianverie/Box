@@ -2,6 +2,9 @@ const path = require('path');
 const fs = require('fs');
 const { app, nativeTheme, screen, BrowserWindow, webContents, ipcMain, session, shell, dialog, Tray, Menu, nativeImage, globalShortcut } = require('electron');
 const { AppStore } = require('./services/store.cjs');
+const { createImageDisk } = require('./services/imageDisk.cjs');
+const { CacheManager } = require('./services/cacheManager.cjs');
+const { createCacheAdapters } = require('./services/cacheAdapters.cjs');
 const {
   attachAdBlocker,
   setCustomDomainsGetter, setStatsListener,
@@ -342,6 +345,7 @@ async function startHost() {
   });
 
   streamProxy = new StreamProxyServer({
+    imageDisk: createImageDisk(store.dataDir),
     shouldFilterM3u8Ads: () =>
       adBlockEnabled() && store.networkSettings.filterM3u8Ads,
   });
@@ -418,7 +422,12 @@ async function startHost() {
     }
   });
 
+  const cache = new CacheManager({
+    dataDir:store.dataDir, session, adapters:createCacheAdapters({store,streamProxy}),
+    notify:change => windows.broadcast('cache:changed',change),
+  });
   unmountIpc = mountIpc(ipcMain, {
+    cache,
     diagnostics,
     report: () => diagnostics.report({
       metrics:app.getAppMetrics(), store, modules,

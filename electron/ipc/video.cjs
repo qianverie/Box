@@ -13,7 +13,7 @@ const { fetchDiscoverFeeds, fetchIndexCatalog } = require('../services/discoverF
 const { pickBestPlayableSource } = require('../services/bestSource.cjs');
 
 function register(handle, {
-  store, streamProxy, downloadManager, getWindow,
+  store, streamProxy, downloadManager, getWindow, registerSearch,
   dialog, resolveEpisodeStream, cancelActiveSniff, isAdBlockEnabled,
 }) {
   const visibleSources = (list) => list.filter((s) => s.category !== 'nsfw');
@@ -64,7 +64,7 @@ function register(handle, {
   });
 
   // Search & Details & Stream Sniffing
-  handle('anime:searchAll', async (payload) => {
+  const searchPlan = (payload) => {
     const keyword = typeof payload === 'string' ? payload : payload?.keyword || '';
     const scope = typeof payload === 'string' ? 'all' : payload?.scope || 'all';
     const cfg = store.getSettings();
@@ -79,9 +79,14 @@ function register(handle, {
       if (scope === 'movie') return cat === 'movie';
       return cat === 'anime' || (cat === 'movie' && movieOn);
     });
-    const results = await Promise.all(enabled.map((src) => searchSource(src, keyword)));
-    return results;
-  });
+    return enabled.map(src => ({
+      sourceId: src.id,
+      sourceName: src.title || src.name || src.id,
+      run: signal => searchSource(src, keyword, 12000, signal),
+    }));
+  };
+  registerSearch?.('video', searchPlan);
+  handle('anime:searchAll', async payload => Promise.all(searchPlan(payload).map(source => source.run())));
 
   handle('anime:searchOne', async ({ sourceId, keyword }) => {
     const src = store.getSources().find((s) => s.id === sourceId);

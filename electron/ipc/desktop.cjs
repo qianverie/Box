@@ -6,16 +6,21 @@ function register(handle, {
   shell, BrowserWindow, getAppIconPath, isAdBlockEnabled,
 }) {
   handle('windows:command', (message, sender) => windows.command(message, sender));
-  handle('window:minimize', () => getWindow()?.minimize());
-  handle('window:toggleMaximize', () => {
+  // A final title-bar event may still be queued after the native window closes.
+  const liveWindow = () => {
     const win = getWindow();
+    return win?.isDestroyed?.() ? null : win;
+  };
+  handle('window:minimize', () => liveWindow()?.minimize());
+  handle('window:toggleMaximize', () => {
+    const win = liveWindow();
     if (!win) return false;
     if (win.isMaximized()) win.unmaximize();
     else win.maximize();
     return win.isMaximized();
   });
-  handle('window:close', () => getWindow()?.close());
-  handle('window:isMaximized', () => Boolean(getWindow()?.isMaximized()));
+  handle('window:close', () => liveWindow()?.close());
+  handle('window:isMaximized', () => Boolean(liveWindow()?.isMaximized()));
 
   // Proxy helper URLs
   handle('proxy:imageUrl', ({ url, referer }) =>

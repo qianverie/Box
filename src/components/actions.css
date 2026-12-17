@@ -1,13 +1,25 @@
 /* Shared surfaces for the secondary controls. */
-.il-retry {
-  margin: 12px clamp(20px, 4%, 60px);
-  display: flex; align-items: baseline; justify-content: space-between; gap: 20px;
-  padding: 12px 0; color: inherit; font-size: 14px;
-  border-block: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+.il-retry, .il-search-progress {
+  margin-inline:auto; width:min(calc(100% - 2 * var(--gutter)), calc(1600px - 2 * var(--gutter)));
+  display:flex; min-height:38px; align-items:center; gap:12px; color:var(--dim); font-size:14px;
+  font-variant-numeric:tabular-nums;
 }
-.il-retry summary, .il-retry button { cursor:pointer; }
-.il-retry button { font-weight: 650; flex:none; text-decoration:underline; text-underline-offset:4px; }
-.il-retry details p { margin-block:8px; overflow-wrap:anywhere; }
+.il-retry { justify-content:space-between; align-items:baseline; }
+.il-retry details { flex:1; min-width:0; }
+.il-retry summary { width:fit-content; line-height:38px; }
+.il-retry button { min-height:36px; padding-inline:6px; flex:none; font-weight:600; color:var(--ink); }
+.il-retry button:disabled { opacity:.55; }
+.il-retry summary:hover, .il-retry button:enabled:hover { color:var(--ink); text-decoration:underline; text-underline-offset:4px; }
+.il-retry-row { max-width:680px; display:flex; flex-wrap:wrap; align-items:center; gap:0 12px; border-top:1px solid var(--edge); }
+.il-retry-row > span:first-child { flex:1; min-width:5em; overflow-wrap:anywhere; color:var(--ink); }
+.il-source-filter { display:flex; flex-wrap:wrap; gap:6px; }
+.il-source-filter button { min-height:34px; padding-inline:12px; background:var(--wash); color:var(--dim); font-size:13px; }
+.il-source-filter button:hover { color:var(--ink); }
+.il-source-filter button[aria-pressed=true] {
+  color:var(--sheet); background:var(--ink); font-weight:600;
+  clip-path:polygon(0 0,100% 0,100% calc(100% - 6px),calc(100% - 6px) 100%,0 100%);
+}
+.il-source-filter button span { margin-inline-start:4px; font-variant-numeric:tabular-nums; }
 [data-view-item]:focus-visible { outline:2px solid currentColor; outline-offset:3px; }
 .il-overlay, .il-window-options {
   --sheet:#101011; --ink:#f3f2ed; --dim:#a8a8a5; --edge:#ffffff24; --wash:#ffffff0c;
@@ -52,7 +64,7 @@
   width:min(68%,800px); padding-inline:0!important; padding-top:14px!important;
 }
 .il-search-meta, .il-search-meta div { display:flex; align-items:center; gap:24px; color:var(--dim); }
-.il-search-meta { justify-content:space-between; }
+.il-search-meta { justify-content:space-between; flex-wrap:wrap; row-gap:4px; }
 .il-search-meta button { height:32px; font-size:14px; }
 .il-search-meta button[aria-pressed=true] { color:var(--ink); font-weight:650; box-shadow:inset 0 -2px currentColor; }
 .il-search-meta span { font-size:13px; }

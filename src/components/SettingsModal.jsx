@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X, ArrowUpRight, Moon, Sun, EyeOff } from 'lucide-react';
 import DataPreferences from './DataPreferences';
+import CachePreferences from './CachePreferences';
 import ModuleManager from './ModuleManager';
 import BlockRules from './BlockRules';
 import Overlay from './Overlay';
@@ -23,7 +24,7 @@ export default function SettingsModal({ open, ...props }) {
 function Preferences({ settings, stats, onUpdate, onBackupImported, onLaunch, onOpenSourceManager, onClose, onClearStats, warning }) {
   const { sourceManagers, get } = useModules();
   const pages = ['通用', ...(get('video') ? ['播放'] : []), '模块管理',
-    ...(sourceManagers.length ? ['来源'] : []), '拦截', '数据'];
+    ...(sourceManagers.length ? ['来源'] : []), '拦截', '缓存', '数据'];
   const [active, choose] = useState('通用');
   const page = pages.includes(active) ? active : '通用';
   const toggle = (key, label, fallback = true, hint = null) => {
@@ -93,6 +94,7 @@ function Preferences({ settings, stats, onUpdate, onBackupImported, onLaunch, on
         {get('video') && toggle('filterM3u8Ads','跳过 M3U8 贴片广告')}
         <BlockRules stats={stats} settings={settings} onUpdateSettings={onUpdate} onClearStats={onClearStats}/>
       </>}
+      {page === '缓存' && <CachePreferences/>}
       {page === '数据' && <DataPreferences settings={settings} onUpdate={onUpdate} onBackupImported={onBackupImported}/>}
     </section>
   </Overlay>;

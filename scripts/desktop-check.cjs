@@ -70,6 +70,13 @@ if (!process.versions.electron) {
     'anime:resolveStream':{ok:true,format:'hls',playUrl:stream},
   };
   const bind=ipcMain.handle.bind(ipcMain);
+  // Use real coordinator, IPC, preload and UI with deterministic offline providers.
+  const {SearchCoordinator} = require(path.join(root,'electron/services/searchCoordinator.cjs'));
+  const plans = {};
+  const register = SearchCoordinator.prototype.register;
+  SearchCoordinator.prototype.register = function (id) {
+    register.call(this,id,request => plans[id]?.(request) || []);
+  };
   ipcMain.handle=(name,fn)=>bind(name,(e,p)=>Object.hasOwn(fixed,name)?fixed[name]:fn(e,p));
   app.whenReady().then(()=>{
     const {AppStore}=require(path.join(root,'electron/services/store.cjs'));
@@ -205,6 +212,7 @@ if (!process.versions.electron) {
     await capture('preferences-light');
     await click('[aria-label="跳过片头减少一秒"]');
     await check(seconds+'.valueAsNumber==='+String(initial));
+    await cacheCheck();
     await clickLabel('通用');
     await clickLabel('深色');
     await check('document.documentElement.dataset.theme==="dark"');
@@ -242,6 +250,45 @@ if (!process.versions.electron) {
     await click('[aria-label="关闭设置"]');
     await check('!document.querySelector("dialog[open]")');
     log('settings',{theme:true,automatic:true,preview:true,restore:true,undo:true,diagnostics:true});
+  }
+  async function cacheCheck() {
+    await clickLabel('缓存');
+    const ready = () => check('document.querySelectorAll("[data-cache]").length===6 && !document.querySelector(".il-cache [disabled]")');
+    await ready();
+    await check('[...document.querySelectorAll("[data-cache] select")].every(s=>s.value==="0")');
+    await capture('cache-settings');
+    const toggle='[aria-label="保存漫画缓存"]';
+    await click(toggle);
+    await check(q(toggle)+'.getAttribute("aria-checked")==="false"');
+    await check(q('.il-cache-status')+'.innerText.includes("漫画")');
+    await click(toggle);
+    await ready();
+    const novel=q('[data-cache=novel] select');
+    await js('(()=>{const el='+novel+';el.value="7";el.dispatchEvent(new Event("change",{bubbles:true}));})()');
+    await ready();
+    await clickLabel('通用');
+    await clickLabel('缓存');
+    await ready();
+    assert.equal(await js(novel+'.value'),'7');
+    await click('[aria-label="清理小说缓存"]');
+    await check(q('.il-cache-confirm[open]'));
+    await capture('cache-confirm');
+    await click('.il-cache-confirm [data-first-focus]');
+    assert.equal(await js('window.animeBox.cache.status().then(r=>r.find(x=>x.id==="novel").lastClear)'),0);
+    await click('[aria-label="清理小说缓存"]');
+    await click('.il-cache-accept');
+    await ready();
+    assert.deepEqual(await js('window.animeBox.cache.status().then(r=>r.filter(x=>x.lastClear).map(x=>x.id))'),['novel']);
+    // Real Electron session cookies must survive a full HTTP cache clear.
+    const browser=session.fromPartition('persist:media-platforms');
+    const url='https://site.invalid/';
+    await browser.cookies.set({url,name:'fixture',value:'intact'});
+    await clickLabel('清理全部');
+    await click('.il-cache-accept');
+    await ready();
+    assert.equal(await js('window.animeBox.cache.status().then(r=>r.every(x=>x.lastClear>0 && !x.failed && !x.partial))'),true);
+    assert.equal((await browser.cookies.get({url,name:'fixture'}))[0]?.value,'intact');
+    log('cache',{modules:5,shared:true,settings:true,cancel:true,manual:true,cookies:true});
   }
   const target={video:'main[data-section=video] .il-empty, main[data-section=video] .il-film-art',comic:'.il-comic .il-lead',novel:'.il-novel .il-lead',music:'[data-music-flow]',platforms:'.il-web-area webview'};
   async function open(id) {
@@ -311,12 +358,38 @@ if (!process.versions.electron) {
   }
   async function searchAndReturn() {
     const query='同步测试';
-    fixed['novel:searchAll']=[{sourceId:'sample',sourceName:'本地',error:'timeout'}];
+    for (const id of ['video','comic','novel']) {
+      let release, fastCalls=0, slowCalls=0;
+      const slow = new Promise(resolve=>{release=resolve});
+      const first = {...(id==='video'?film:books[0]),sourceId:'fast',title:'快速来源'+id};
+      plans[id]=()=>[
+        {sourceId:'slow',sourceName:'等待中',run:async()=>{
+          if (++slowCalls===1) {await slow;return {items:[],issue:'forbidden',error:'403'};}
+          return {items:[{...first,title:'恢复来源'+id,sourceId:'slow',detailUrl:first.detailUrl+'more'}]};
+        }},
+        {sourceId:'fast',sourceName:'本地',run:async()=>{fastCalls++;return {items:[first]};}},
+      ];
+      main.webContents.send('windows:event',{type:'navigate',data:{id,query}});
+      await check(q('[data-search-progress]')+' && document.body.innerText.includes("快速来源'+id+'")');
+      release();
+      await check(q('.il-retry details:not([open])'));
+      await click('.il-retry summary');
+      await check('document.body.innerText.includes("拒绝访问")');
+      assert.equal(await js('document.body.innerText.includes("原站验证")'),false);
+      if (id==='video') await capture('search-partial');
+      await click('[data-retry-source="slow"]');
+      await check('document.body.innerText.includes("恢复来源'+id+'") && document.body.innerText.includes("快速来源'+id+'")');
+      assert.deepEqual([fastCalls,slowCalls],[1,2]);
+      await click('.il-top nav button');
+      await check(q(target[id]));
+    }
+    log('searchProgress',{domains:3,retry:true,partial:true});
+    plans.novel=()=>[{sourceId:'sample',sourceName:'本地',run:async()=>({items:[],error:'timeout',issue:'timeout'})}];
     main.webContents.send('windows:event',{type:'navigate',data:{id:'novel',query}});
     await check(q('.il-retry summary'));
     assert.equal(await js('document.body.innerText.includes("没有找到匹配")'),false);
-    fixed['novel:searchAll']=[{sourceId:'sample',sourceName:'本地',items:books.concat(books.map((b,i)=>({...b,title:'第二组'+i,detailUrl:b.detailUrl+'more'})))}];
-    await click('.il-retry button');
+    plans.novel=()=>[{sourceId:'sample',sourceName:'本地',run:async()=>({items:books.concat(books.map((b,i)=>({...b,title:'第二组'+i,detailUrl:b.detailUrl+'more'})))})}];
+    await click('[data-retry-source="sample"]');
     await check('document.querySelectorAll("[data-view-item]").length===36');
     const position=await js(`(()=>{
       const node=document.querySelectorAll('[data-view-item]')[23];

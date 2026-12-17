@@ -1,6 +1,8 @@
 const vm = require('vm');
 const crypto = require('crypto');
 const { JSDOM } = require('jsdom');
+const { searchError, fetchSearch, parseSearchJson, runSourceSearch } = require('./searchFailure.cjs');
+const { memoryCache } = require('./memoryCache.cjs');
 
 function normalizeComicTitle(raw = '') {
   const trad = '蓮國龍劍滅宮飯進級獨電鋸隸與樂隊記時畫話傳邊萬門風雲戀愛學園書聖將開關無為個們來裡說見動實體戰術師義頭顏氣長飛機車點變雙發過這還對題錯總結線網紅藍綠黃歲終';
@@ -38,7 +40,11 @@ const COPYMANGA_WEB_HOSTS = [
   'https://www.copy20.com',
   'https://www.manga2026.xyz',
 ];
-let dynamicCopyHostsCache = { at: 0, apiHosts: [], webHosts: [] };
+let dynamicCopyHostsCache;
+const comicHostCache = memoryCache(
+  () => dynamicCopyHostsCache ? Buffer.byteLength(JSON.stringify(dynamicCopyHostsCache)) : 0,
+  () => { dynamicCopyHostsCache = undefined; }
+);
 const COPYMANGA_AUTH_SECRET = Buffer.from('M2FmMDg1OTAzMTEwMzJlZmUwNjYwNTUwYTA1NjNhNTM=', 'base64').toString('utf8');
 
 let copyDeviceProfile = null;
@@ -83,15 +89,17 @@ function getCopyMangaHeaders(region = '0', resetDevice = false) {
   };
 }
 
-async function getLiveCopyHosts() {
-  if (Date.now() - dynamicCopyHostsCache.at < 30 * 60 * 1000 && dynamicCopyHostsCache.apiHosts.length > 0) {
+async function getLiveCopyHosts(searchSignal) {
+  if (dynamicCopyHostsCache && Date.now() - dynamicCopyHostsCache.at < 30 * 60 * 1000) {
     return dynamicCopyHostsCache;
   }
+  const mayStore = comicHostCache.begin();
   try {
     const j = await fetchJson(
       'https://api.copy-manga.com/api/v3/system/network2?platform=3',
       getCopyMangaHeaders('0', false),
-      5000
+      5000,
+      searchSignal && AbortSignal.any([searchSignal, AbortSignal.timeout(5000)])
     );
     const apiList = (j?.results?.api || [])
       .flat()
@@ -101,21 +109,24 @@ async function getLiveCopyHosts() {
       .filter(Boolean)
       .map((h) => (/^https?:\/\//i.test(h) ? h.replace(/\/+$/, '') : `https://${h.replace(/\/+$/, '')}`));
     if (apiList.length > 0) {
-      dynamicCopyHostsCache = {
+      const hosts = {
         at: Date.now(),
         apiHosts: Array.from(new Set([...apiList, ...COPYMANGA_API_HOSTS])),
         webHosts: Array.from(new Set([...COPYMANGA_WEB_HOSTS, ...shareList])),
       };
-      return dynamicCopyHostsCache;
+      if (mayStore()) dynamicCopyHostsCache = hosts;
+      return hosts;
     }
-  } catch {
-    // fallback to static hosts
+  } catch (error) {
+    searchSignal?.throwIfAborted();
+    if (searchSignal && ['verify', 'forbidden', 'rateLimit'].includes(error.issue)) throw error;
+    // Host discovery can fail independently of the search endpoint.
   }
   return { apiHosts: COPYMANGA_API_HOSTS, webHosts: COPYMANGA_WEB_HOSTS };
 }
 
-async function copyMangaFetchJson(apiPath, { baseUrl = '', timeoutMs = 10000 } = {}) {
-  const { apiHosts } = await getLiveCopyHosts();
+async function copyMangaFetchJson(apiPath, { baseUrl = '', timeoutMs = 10000, searchSignal } = {}) {
+  const { apiHosts } = await getLiveCopyHosts(searchSignal);
   const cleanBase = String(baseUrl || '').replace(/\/+$/, '');
   const hosts = [...apiHosts];
   if (cleanBase && /^https?:\/\//i.test(cleanBase) && cleanBase.includes('copy') && !hosts.includes(cleanBase)) {
@@ -126,7 +137,7 @@ async function copyMangaFetchJson(apiPath, { baseUrl = '', timeoutMs = 10000 } =
   for (let i = 0; i < hosts.length; i++) {
     const host = hosts[i];
     try {
-      const j = await fetchJson(`${host}${apiPath}`, getCopyMangaHeaders('0', i > 0), timeoutMs);
+      const j = await fetchJson(`${host}${apiPath}`, getCopyMangaHeaders('0', !searchSignal && i > 0), timeoutMs, searchSignal);
       if (j?.code === 210 || j?.code === 429) {
         lastErr = new Error(j?.message || `CopyManga rate limit (${j.code})`);
         copyDeviceProfile = generateCopyDeviceProfile();
@@ -135,7 +146,12 @@ async function copyMangaFetchJson(apiPath, { baseUrl = '', timeoutMs = 10000 } =
       return j;
     } catch (err) {
       lastErr = err;
-      copyDeviceProfile = generateCopyDeviceProfile();
+      if (searchSignal) {
+        searchSignal.throwIfAborted();
+        if (!['network', 'timeout', 'unavailable'].includes(err.issue)) throw err;
+      } else {
+        copyDeviceProfile = generateCopyDeviceProfile();
+      }
     }
   }
   throw lastErr || new Error('CopyManga API unavailable');
@@ -187,18 +203,16 @@ const DEFAULT_COMIC_SOURCES = [
   },
 ];
 
-async function fetchText(url, headers = {}, timeoutMs = 10000) {
+async function fetchText(url, headers = {}, timeoutMs = 10000, searchSignal) {
+  const requestHeaders = { 'User-Agent': DEFAULT_UA, 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8', ...headers };
+  if (searchSignal) return (await fetchSearch(url, {signal:searchSignal, headers:requestHeaders})).text;
   let lastErr = null;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), timeoutMs);
     try {
       const resp = await fetch(url, {
-        headers: {
-          'User-Agent': DEFAULT_UA,
-          'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-          ...headers,
-        },
+        headers: requestHeaders,
         redirect: 'follow',
         signal: ac.signal,
       });
@@ -222,9 +236,12 @@ async function fetchText(url, headers = {}, timeoutMs = 10000) {
   throw lastErr || new Error('Fetch failed');
 }
 
-async function fetchJson(url, headers = {}, timeoutMs = 10000) {
-  const txt = await fetchText(url, { Accept: 'application/json', ...headers }, timeoutMs);
-  return JSON.parse(txt);
+async function fetchJson(url, headers = {}, timeoutMs = 10000, searchSignal) {
+  const txt = await fetchText(url, { Accept: 'application/json', ...headers }, timeoutMs, searchSignal);
+  if (!searchSignal) return JSON.parse(txt);
+  const json = parseSearchJson(txt);
+  if (Number(json?.code) === 210) throw searchError('rateLimit');
+  return json;
 }
 
 function resolveAbsUrl(raw, base) {
@@ -258,14 +275,14 @@ function unpackPackerCode(html) {
   }
 }
 
-async function searchSingleComicSource(source, keyword, streamProxy) {
+async function searchSingleComicSource(source, keyword, streamProxy, signal) {
   const kw = String(keyword || '').trim();
-  if (!kw) return { sourceId: source.id, sourceName: source.name, items: [] };
-
-  try {
+  return runSourceSearch(source, signal, 10000, async searchSignal => {
+    if (!kw) return {items:[]};
+    const load = (url, referer) => fetchText(url, { Referer:referer }, 10000, searchSignal);
     if (source.mode === 'xmanhua') {
       const base = source.baseURL.replace(/\/+$/, '');
-      const html = await fetchText(`${base}/search?title=${encodeURIComponent(kw)}`, { Referer: `${base}/` });
+      const html = await load(`${base}/search?title=${encodeURIComponent(kw)}`, `${base}/`);
       const doc = new JSDOM(html, { url: base }).window.document;
       const items = [];
       const seen = new Set();
@@ -298,12 +315,12 @@ async function searchSingleComicSource(source, keyword, streamProxy) {
           category: 'comic',
         });
       }
-      return { sourceId: source.id, sourceName: source.name, items: items.slice(0, 24) };
+      return { items: items.slice(0, 24) };
     }
 
     if (source.mode === 'manhuaren' || source.mode === 'dm5') {
       const base = source.baseURL.replace(/\/+$/, '');
-      const html = await fetchText(`${base}/search?title=${encodeURIComponent(kw)}`, { Referer: `${base}/` });
+      const html = await load(`${base}/search?title=${encodeURIComponent(kw)}`, `${base}/`);
       const doc = new JSDOM(html, { url: base }).window.document;
       const items = [];
       const seen = new Set();
@@ -370,18 +387,17 @@ async function searchSingleComicSource(source, keyword, streamProxy) {
           });
         }
       }
-      return { sourceId: source.id, sourceName: source.name, items: items.slice(0, 24) };
+      return { items: items.slice(0, 24) };
     }
 
     if (source.mode === 'copymanga') {
       const j = await copyMangaFetchJson(
         `/api/v3/search/comic?format=json&limit=24&offset=0&q=${encodeURIComponent(kw)}`,
-        { baseUrl: source.baseURL }
+        { baseUrl: source.baseURL, searchSignal }
       );
-      const list = j?.results?.list || [];
+      const list = j?.results?.list;
+      if (!Array.isArray(list) || list.some(row => !row?.name || !row.path_word)) throw searchError('parse');
       return {
-        sourceId: source.id,
-        sourceName: source.name,
         items: list.map((row) => ({
           title: row.name,
           cover: wrapCover(row.cover || '', 'https://www.mangacopy.com/', streamProxy),
@@ -396,7 +412,7 @@ async function searchSingleComicSource(source, keyword, streamProxy) {
 
     if (source.mode === 'custom' && source.searchURL) {
       const url = source.searchURL.replace('@keyword', encodeURIComponent(kw));
-      const html = await fetchText(url, { Referer: source.baseURL });
+      const html = await load(url, source.baseURL);
       const doc = new JSDOM(html, { url: source.baseURL }).window.document;
       const nodes = doc.querySelectorAll(source.searchList || '.item, li');
       const items = [];
@@ -417,20 +433,19 @@ async function searchSingleComicSource(source, keyword, streamProxy) {
           category: source.category || 'comic',
         });
       }
-      return { sourceId: source.id, sourceName: source.name, items: items.slice(0, 24) };
+      if (nodes.length && !items.length && source.searchList) throw searchError('parse');
+      return { items: items.slice(0, 24) };
     }
 
-    return { sourceId: source.id, sourceName: source.name, items: [] };
-  } catch (err) {
-    return { sourceId: source.id, sourceName: source.name, items: [], error: err.message };
-  }
+    throw searchError('parse');
+  });
 }
 
-async function searchComicsAll(sources, keyword, { streamProxy } = {}) {
+async function searchComicsAll(sources, keyword, { streamProxy, signal } = {}) {
   const list = (sources || DEFAULT_COMIC_SOURCES).filter(
     (s) => s.enabled !== false && s.category !== 'nsfw'
   );
-  return Promise.all(list.map((s) => searchSingleComicSource(s, keyword, streamProxy)));
+  return Promise.all(list.map((s) => searchSingleComicSource(s, keyword, streamProxy, signal)));
 }
 
 async function fetchComicDiscover({ streamProxy } = {}) {
@@ -882,6 +897,7 @@ async function fetchComicPages(source, chapter, streamProxy) {
 }
 
 module.exports = {
+  comicHostCache,
   DEFAULT_COMIC_SOURCES,
   searchComicsAll,
   fetchComicDiscover,

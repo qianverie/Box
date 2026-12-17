@@ -94,6 +94,28 @@ export default function NovelReader({
   const finishSegment = useRef(null);
   const ttsAudioRef = useRef(null);
   const prefetchRef = useRef(new Map());
+  const prefetchEnabled = useRef(false);
+  useEffect(() => {
+    const api = window.animeBox.cache;
+    if (!api) { prefetchEnabled.current = true; return; }
+    let initial = true;
+    const off = api.onChanged(({cleared, updated, enabled}) => {
+      if (updated === 'novel') { initial = false; prefetchEnabled.current = enabled; }
+      const reset = cleared?.includes('novel');
+      if (!reset && !(updated === 'novel' && !enabled)) return;
+      cacheGeneration.current++;
+      prefetchRef.current.clear();
+      if (!reset) return;
+      setAvailable(new Set());
+      setConfirmClear(false);
+      setCacheNote('');
+      setCacheState('');
+      setDetail(prev => prev ? {...prev,cacheState:''} : prev);
+      setCacheTick(n => n + 1);
+    });
+    api.enabled('novel').then(value => { if (initial) prefetchEnabled.current = value; }).catch(()=>{});
+    return () => { initial = false; off(); };
+  }, []);
   const [loaded, setLoaded] = useState(null);
   const articleRef = useRef(null);
   const historyWriter = useRef(onSaveHistory);
@@ -125,12 +147,13 @@ export default function NovelReader({
     setChapterText('');
     setCacheState('');
     firstLoad.current = true;
+    const generation = cacheGeneration.current;
     (!attempt && transferred?.detail ? Promise.resolve(transferred.detail)
       : window.animeBox.novel.details(novelItem.sourceId, novelItem, !!attempt))
       .then((res) => {
         if (cancelled) return;
         if (!res?.chapters?.length) throw Error('书源没有返回有效目录');
-        setDetail(res);
+        setDetail(generation === cacheGeneration.current ? res : {...res,cacheState:''});
         const index = locateChapter(res.chapters, attempt?.context || initialContext);
         setChapterIndex(index);
         if (index < 0) setDetailError('目录已变化，请在目录中重新选择章节或换源');
@@ -211,7 +234,7 @@ export default function NovelReader({
           setTextError('章节正文抓取为空，请切换其他书源重试');
         } else {
           setChapterText(res.text);
-          setCacheState(res.cacheState);
+          setCacheState(generation === cacheGeneration.current ? res.cacheState : '');
           setCacheTick(n => n + 1);
           const record = {
             key: novelKey,
@@ -232,7 +255,7 @@ export default function NovelReader({
           setLoaded(record);
           // Prefetch next chapter
           const nextCh = chapters[chapterIndex + 1];
-          if (nextCh) {
+          if (nextCh && prefetchEnabled.current && generation === cacheGeneration.current) {
             const nextKey = `${novelItem.sourceId}::${nextCh.url}::${nextCh.name}`;
             if (!prefetchRef.current.has(nextKey)) {
               window.animeBox.novel

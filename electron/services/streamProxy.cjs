@@ -2,13 +2,40 @@ const http = require('http');
 const {mediaUrl,fetchMedia} = require('./neteaseMedia.cjs');
 const { Readable } = require('stream');
 const { recordBlocked } = require('./adBlocker.cjs');
+const { memoryCache } = require('./memoryCache.cjs');
 
 const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const IMAGE_FETCH_TIMEOUT_MS = 8500;
 const NEGATIVE_CACHE_TTL_MS = 20000;
+const IMAGE_MODULES = ['video', 'comic', 'novel', 'music', 'shared'];
+const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
 
-function sniffImageMime(buf, rawHeaderCt = '') {
+function publicImageUrl(raw) {
+  if (!raw) return true;
+  try {
+    const url = new URL(raw);
+    if (url.username || url.password || !/^https?:$/.test(url.protocol)) return false;
+    const secret = /token|passw|secret|signature|cookie|auth|session|(?:api|access)[_-]?key|(?:^|[_-])(?:key|sig|sid|pwd|ticket|jwt|expires|policy)(?:$|[_-])/i;
+    if (url.pathname.split('/').some(part => secret.test(decodeURIComponent(part)))) return false;
+    return ![...url.searchParams.keys()].some(name => secret.test(name));
+  } catch { return false; }
+}
+
+// A zero lifetime excludes the response. Undefined defers to the disk cache's
+// own expiry policy. Never persist headers, request URLs or private responses.
+function imageLifetime(headers) {
+  const control = headers.get('cache-control') || '';
+  if (/no-cache|no-store|private/i.test(control) || /no-cache/i.test(headers.get('pragma')) ||
+      /\*|cookie|authorization/i.test(headers.get('vary')) || headers.get('set-cookie')) return 0;
+  const age = Number(headers.get('age')) || 0;
+  const limits = [...control.matchAll(/\b(?:s-)?max-age\s*=\s*"?(\d+)/gi)].map(m => Number(m[1]) - age);
+  if (limits.length) return Math.max(0,Math.min(...limits));
+  const expires = headers.get('expires');
+  if (expires) return Math.max(0, Math.floor((Date.parse(expires) - Date.now()) / 1000)) || 0;
+}
+
+function sniffImageMime(buf, rawHeaderCt = '', strict = false) {
   const headerCt = String(rawHeaderCt || '').split(';')[0].trim().toLowerCase();
   if (buf && buf.length >= 12) {
     if (buf[0] === 0xff && buf[1] === 0xd8) return 'image/jpeg';
@@ -27,6 +54,7 @@ function sniffImageMime(buf, rawHeaderCt = '') {
       return 'text/html';
     }
   }
+  if (strict) return '';
   if (
     headerCt &&
     headerCt.startsWith('image/') &&
@@ -49,6 +77,36 @@ class StreamProxyServer {
     this.maxImageCacheEntries = 600;
     this.maxImageCacheBytes = 64 * 1024 * 1024;
     this.imageCacheBytes = 0;
+    this.imageDisk = options.imageDisk;
+    this.imageCaches = new Map(IMAGE_MODULES.map(id => [id, this._imageCacheFor(id)]));
+  }
+
+  forModule(id) {
+    if (!this.imageCaches.has(id)) throw Error('未知图片缓存模块');
+    return {
+      buildImageProxyUrl:(url, referer, ua) => this.buildImageProxyUrl(url, referer, ua, id),
+      buildAudioProxyUrl:this.buildAudioProxyUrl.bind(this),
+    };
+  }
+
+  _imageCacheFor(id) {
+    // Keep the global LRU budget, but give every module its own keys, policy
+    // and pending writes. Unscoped legacy image requests belong to shared.
+    const owns = key => id === 'shared' ? !/^(video|comic|novel|music)\|/.test(key) : key.startsWith(id + '|');
+    return memoryCache(() => {
+      let bytes = 0;
+      for (const [key, item] of this.imageCache) if (owns(key)) bytes += item.buf.length;
+      return bytes;
+    }, () => {
+      for (const [key, item] of this.imageCache) {
+        if (!owns(key)) continue;
+        this.imageCache.delete(key);
+        this.imageCacheBytes -= item.buf.length;
+      }
+      for (const map of [this.negativeImageCache,this.inFlightImages]) {
+        for (const key of map.keys()) if (owns(key)) map.delete(key);
+      }
+    });
   }
 
   async start() {
@@ -80,8 +138,8 @@ class StreamProxyServer {
     return this.port;
   }
 
-  _cacheImage(key, buf, contentType) {
-    if (buf.length > Math.min(6 * 1024 * 1024, this.maxImageCacheBytes)) return;
+  _cacheImage(key, buf, contentType, maxAgeSeconds) {
+    if (buf.length > Math.min(MAX_IMAGE_BYTES, this.maxImageCacheBytes)) return;
     // Hits move their entry to the end of the map. Evict the least recently read images first.
     const old = this.imageCache.get(key);
     if (old) {
@@ -94,7 +152,8 @@ class StreamProxyServer {
       this.imageCacheBytes -= this.imageCache.get(first).buf.length;
       this.imageCache.delete(first);
     }
-    this.imageCache.set(key, {buf, contentType});
+    const expiresAt = maxAgeSeconds == null ? Infinity : Date.now() + maxAgeSeconds * 1000;
+    this.imageCache.set(key, {buf, contentType, expiresAt});
     this.imageCacheBytes += buf.length;
   }
 
@@ -106,9 +165,7 @@ class StreamProxyServer {
   }
 
   stop() {
-    this.imageCache.clear();
-    this.negativeImageCache.clear();
-    this.imageCacheBytes = 0;
+    for (const cache of this.imageCaches.values()) cache.clear();
     if (this.server) {
       this.server.close();
       this.server = null;
@@ -125,13 +182,14 @@ class StreamProxyServer {
     return `http://127.0.0.1:${this.port}/proxy?${params.toString()}`;
   }
 
-  buildImageProxyUrl(targetUrl, referer = '', ua = '') {
+  buildImageProxyUrl(targetUrl, referer = '', ua = '', owner = 'shared') {
     if (!this.port || !targetUrl) return targetUrl;
     if (targetUrl.startsWith('data:') || targetUrl.startsWith(`http://127.0.0.1:${this.port}`)) {
       return targetUrl;
     }
     const params = new URLSearchParams();
     params.set('url', targetUrl);
+    if (owner !== 'shared') params.set('module',owner);
     if (referer) params.set('referer', referer);
     if (ua) params.set('ua', ua);
     return `http://127.0.0.1:${this.port}/proxy-image?${params.toString()}`;
@@ -152,21 +210,29 @@ class StreamProxyServer {
     const referer = reqUrl.searchParams.get('referer') || '';
     const ua = reqUrl.searchParams.get('ua') || DEFAULT_UA;
     if (!target || !/^https?:\/\//i.test(target)) {
-      res.writeHead(400, { 'Access-Control-Allow-Origin': '*' });
+      res.writeHead(400, { 'Access-Control-Allow-Origin': '*', 'Cache-Control':'no-store' });
       res.end('Invalid image URL');
       return;
     }
 
-    const cacheKey = `${target}::${referer}`;
+    const preferred = reqUrl.searchParams.get('module');
+    const official = referer === 'https://music.163.com/' || mediaUrl(target);
+    const owner = this.imageCaches.has(preferred) ? preferred : official ? 'music' : 'shared';
+    const cache = this.imageCaches.get(owner);
+    const cacheKey = owner === 'shared' && !referer && ua === DEFAULT_UA
+      ? target + '::' : (owner === 'shared' ? '' : owner + '|') + JSON.stringify([target,referer,ua]);
     const cached = this.imageCache.get(cacheKey);
-    if (cached) {
+    if (cached && cached.expiresAt <= Date.now()) {
+      this.imageCache.delete(cacheKey);
+      this.imageCacheBytes -= cached.buf.length;
+    } else if (cached) {
       this.imageCache.delete(cacheKey);
       this.imageCache.set(cacheKey, cached);
       res.writeHead(200, {
         'Content-Type': cached.contentType,
         'Content-Length': cached.buf.length,
         'Access-Control-Allow-Origin': '*',
-        'Cache-Control': 'public, max-age=86400, immutable',
+        'Cache-Control': 'no-store',
       });
       res.end(cached.buf);
       return;
@@ -174,7 +240,7 @@ class StreamProxyServer {
 
     const neg = this.negativeImageCache.get(cacheKey);
     if (neg && Date.now() - neg.at < NEGATIVE_CACHE_TTL_MS) {
-      res.writeHead(neg.status, { 'Access-Control-Allow-Origin': '*' });
+      res.writeHead(neg.status, { 'Access-Control-Allow-Origin': '*', 'Cache-Control':'no-store' });
       res.end(neg.message);
       return;
     }
@@ -182,7 +248,22 @@ class StreamProxyServer {
 
     let pending = this.inFlightImages.get(cacheKey);
     if (!pending) {
+      const mayStore = cache.begin();
+      const failure = (status, message, reusable = true) => {
+        if (reusable && mayStore()) this._cacheFailure(cacheKey, {status, message, at:Date.now()});
+        return {ok:false, status, message};
+      };
       pending = (async () => {
+        const disk = this.imageDisk && publicImageUrl(target) && publicImageUrl(referer) ? this.imageDisk : null;
+        if (disk) {
+          try {
+            const hit = await disk.read(owner,cacheKey);
+            if (hit) {
+              if (mayStore()) this._cacheImage(cacheKey,hit.buf,hit.contentType,hit.maxAgeSeconds);
+              return {ok:true, buf:hit.buf, contentType:hit.contentType};
+            }
+          } catch { /* Cache failure must not prevent a network request. */ }
+        }
         let refUrl = referer;
         if (!refUrl) {
           try {
@@ -204,7 +285,6 @@ class StreamProxyServer {
         const timer = setTimeout(() => controller.abort(new Error('Image fetch timeout')), IMAGE_FETCH_TIMEOUT_MS);
 
         try {
-          const official = referer === 'https://music.163.com/' || mediaUrl(target);
           let upstream = await (official ? fetchMedia : fetch)(target, {
             headers,
             redirect: 'follow',
@@ -221,11 +301,8 @@ class StreamProxyServer {
             });
           }
 
-          if (!upstream.ok) {
-            const errResult = { ok: false, status: upstream.status, message: `Image HTTP ${upstream.status}` };
-            this._cacheFailure(cacheKey, { status: errResult.status, message: errResult.message, at: Date.now() });
-            return errResult;
-          }
+          const maxAgeSeconds = imageLifetime(upstream.headers);
+          if (!upstream.ok) return failure(upstream.status, `Image HTTP ${upstream.status}`, maxAgeSeconds !== 0);
 
           const ab = await upstream.arrayBuffer();
           const buf = Buffer.from(ab);
@@ -233,20 +310,26 @@ class StreamProxyServer {
           const contentType = sniffImageMime(buf, rawCt);
 
           if (buf.length === 0 || contentType === 'text/html') {
-            const errResult = { ok: false, status: 502, message: 'Invalid image payload' };
-            this._cacheFailure(cacheKey, { status: 502, message: errResult.message, at: Date.now() });
-            return errResult;
+            return failure(502, 'Invalid image payload', maxAgeSeconds !== 0);
           }
 
-          this._cacheImage(cacheKey, buf, contentType);
+          if (mayStore() && maxAgeSeconds !== 0 && buf.length <= MAX_IMAGE_BYTES) {
+            this._cacheImage(cacheKey, buf, contentType, maxAgeSeconds);
+            if (disk && upstream.status === 200 && publicImageUrl(upstream.url) &&
+                contentType !== 'image/svg+xml' && sniffImageMime(buf, '', true) === contentType) {
+              // Disk I/O must not delay or interrupt the loaded image.
+              try {
+                disk.write(owner,cacheKey,{buf,contentType,maxAgeSeconds}).catch(() => {});
+              } catch { /* Disposable cache. */ }
+            }
+          }
 
           return { ok: true, buf, contentType };
         } catch (err) {
           const isAbort = err?.name === 'AbortError' || String(err?.message || '').includes('timeout');
           const status = isAbort ? 504 : 502;
           const message = isAbort ? 'Image timeout' : `Image error: ${err?.message || 'fetch failed'}`;
-          this._cacheFailure(cacheKey, { status, message, at: Date.now() });
-          return { ok: false, status, message };
+          return failure(status, message);
         } finally {
           clearTimeout(timer);
         }
@@ -263,7 +346,7 @@ class StreamProxyServer {
     const result = await pending;
     if (res.writableEnded || res.destroyed) return;
     if (!result.ok) {
-      res.writeHead(result.status, { 'Access-Control-Allow-Origin': '*' });
+      res.writeHead(result.status, { 'Access-Control-Allow-Origin': '*', 'Cache-Control':'no-store' });
       res.end(result.message);
       return;
     }
@@ -272,7 +355,9 @@ class StreamProxyServer {
       'Content-Type': result.contentType,
       'Content-Length': result.buf.length,
       'Access-Control-Allow-Origin': '*',
-      'Cache-Control': 'public, max-age=86400, immutable',
+      // The local port changes on restart. Keep the only reusable copy under
+      // the app's per-module policy instead of a second Chromium cache.
+      'Cache-Control': 'no-store',
     });
     res.end(result.buf);
   }
@@ -518,4 +603,4 @@ class StreamProxyServer {
   }
 }
 
-module.exports = { StreamProxyServer };
+module.exports = { StreamProxyServer, sniffImageMime };

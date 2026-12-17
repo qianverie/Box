@@ -289,6 +289,7 @@ test('settings data panel previews before modifying, supports cancel, and restor
     return mod.exports.default;
   }
   const SettingsModal = component('SettingsModal', {
+    './CachePreferences': component('CachePreferences',{'./cachePreferences.css':{},'./Overlay':({children})=>children}),
     './SecondsField':component('SecondsField'),
     './DataPreferences': component('DataPreferences',{'../../package.json':require('../package.json')}),
     './Overlay': ({ children }) => children, './ModuleManager': () => null, './BlockRules': () => null,

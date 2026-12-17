@@ -1,9 +1,14 @@
 const { writeAtomic } = require('../services/backups.cjs');
 
 function register(handle, {
-  store, backups, getWindow, dialog, nativeTheme, report,
+  store, backups, cache, getWindow, dialog, nativeTheme, report,
   refreshTrayMenu, registerBossShortcut, refreshPlatformFilters,
 }) {
+  handle('cache:status', () => cache.status());
+  handle('cache:enabled', id => cache.enabled(id));
+  handle('cache:update', options => cache.update(options));
+  handle('cache:clear', id => cache.clear(id));
+
   // Backup Export / Import
   handle('backup:status', () => backups.status());
   handle('backup:automatic', enabled => backups.automatic(enabled));

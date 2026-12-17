@@ -1,10 +1,12 @@
 const { BackupService } = require('../services/backups.cjs');
+const { SearchCoordinator } = require('../services/searchCoordinator.cjs');
 
 // Only built-in providers may expose handlers. Renderer manifests never select executable code.
 const providers = [
   require('./modules.cjs'),
   require('./desktop.cjs'),
   require('./settings.cjs'),
+  require('./search.cjs'),
   require('./library.cjs'),
   require('./downloads.cjs'),
   require('./video.cjs'),
@@ -17,17 +19,25 @@ const providers = [
 function mountIpc(ipc, context, modules = providers) {
   const routes = new Map();
   const ids = new Set();
+  const searches = new SearchCoordinator(context.modules);
   const backups = context.store?.dataDir && modules.some(m => m.id === 'settings')
     ? new BackupService(context.store) : null;
   for (const { id, register } of modules) {
     if (!id || ids.has(id)) throw new Error('重复或无效的后台模块 ' + id);
     ids.add(id);
+    const proxy = ['comic','novel','music'].includes(id) && context.streamProxy?.forModule?.(id);
+    const provider = { ...context, backups, searches, streamProxy:proxy || context.streamProxy,
+      registerSearch:(domain, plan) => {
+        if (id !== domain) throw Error('搜索模块不匹配');
+        searches.register(id, plan);
+      },
+    };
     register((channel, handler) => {
       if (!/^[a-zA-Z]+:[a-zA-Z]+$/.test(channel) || typeof handler !== 'function')
         throw new Error('无效接口 ' + id + ' ' + channel);
       if (routes.has(channel)) throw new Error('重复接口 ' + channel + ' (' + routes.get(channel).id + ', ' + id + ')');
       routes.set(channel, { id, handler });
-    }, id === 'settings' ? { ...context, backups } : context, (channel, payload) => {
+    }, provider, (channel, payload) => {
       const route = routes.get(channel);
       if (!route) throw new Error('服务不可用 ' + channel);
       return dispatch(channel, payload);
@@ -43,6 +53,16 @@ function mountIpc(ipc, context, modules = providers) {
     if (!sender || !context.windows) return result;
     return Promise.resolve(result).then(value => {
       const windows = context.windows;
+      if (/^(sources:(save|updateBaseUrl|reset|kazumiInstall)|rules:(apply|rollback))$/.test(channel)) searches.reset('video');
+      if (/^(comic|novel):(sourcesSave|rulesApply|rulesRollback|importLegado)$/.test(channel)) searches.reset(id);
+      if (channel === 'backup:restore' && value?.ok) {
+        for (const [key, domain] of [['sources','video'], ['novelSources','novel'], ['comicSources','comic']]) {
+          if (value.changed?.includes(key)) searches.reset(domain);
+        }
+      }
+      if (channel === 'modules:update') {
+        for (const domain of searches.plans.keys()) if (!context.modules.enabled(domain)) searches.reset(domain);
+      }
       if (channel === 'modules:update' || channel === 'modules:install') windows.reconcile();
       if ((channel === 'music:neteaseQrCheck' && value?.status === 'authorized') ||
           (['music:neteaseLogout','music:neteaseLoginCookie','music:neteaseOpenWebLogin'].includes(channel) && value?.ok)) {
@@ -65,6 +85,8 @@ function mountIpc(ipc, context, modules = providers) {
   // Validate the whole set before binding. Roll back only channels bound by this mount.
   const installed = [];
   const unmount = () => {
+    searches.reset();
+    context.cache?.stop();
     backups?.stop();
     while (installed.length) ipc.removeHandler(installed.pop());
   };
@@ -83,6 +105,7 @@ function mountIpc(ipc, context, modules = providers) {
       installed.push(channel);
     }
     backups?.start();
+    context.cache?.start();
   } catch (error) {
     unmount();
     throw error;
