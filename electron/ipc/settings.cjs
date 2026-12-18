@@ -24,7 +24,7 @@ function register(handle, {
   handle('backup:export', async (_, sender) => {
     const res = await dialog.showSaveDialog(getWindow(sender), {
       title: '导出 Interlude 备份',
-      defaultPath: `anime-box-backup-${new Date().toISOString().slice(0, 10)}.json`,
+      defaultPath: `Interlude-backup-${new Date().toISOString().slice(0, 10)}.json`,
       filters: [{ name: 'JSON 备份文件', extensions: ['json'] }],
     });
     if (res.canceled || !res.filePath) return { ok: false, canceled: true };

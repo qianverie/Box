@@ -145,7 +145,7 @@ async function downloadPack(fetchImpl = fetch) {
     try {
       const res = await fetchImpl(url, {
         signal: controller.signal, redirect: 'error', credentials: 'omit',
-        headers: { Accept: 'application/vnd.github.raw+json', 'User-Agent': 'AnimeBox-rules/1' },
+        headers: { Accept: 'application/vnd.github.raw+json', 'User-Agent': 'Interlude-rules/1' },
       });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       let size = 0;

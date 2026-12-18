@@ -30,7 +30,7 @@ const DEFAULT_SETTINGS = {
   comicDoublePage: false,
   ttsVoice: 'zh-CN-XiaoxiaoNeural',
   ttsRate: '+0%',
-  downloadDir: path.join(os.homedir(), 'Downloads', 'AnimeBox'),
+  downloadDir: path.join(os.homedir(), 'Downloads', 'Interlude'),
 };
 
 class AppStore {

@@ -6,11 +6,15 @@ const os = require('node:os');
 const {spawnSync} = require('node:child_process');
 const {createHash} = require('node:crypto');
 const assert = require('node:assert/strict');
+const {brandWindows,verifyWindowsBrand} = require('./windows-brand.cjs');
 const root = path.resolve(__dirname,'..');
 const meta = require('../package.json');
 const lock = require('../package-lock.json');
 const runtime = path.dirname(require('electron'));
 const version = meta.version;
+assert.equal(meta.productName,'Interlude');
+assert.equal(meta.name,lock.name);
+assert.equal(meta.name,lock.packages[''].name);
 const name = 'Interlude-' + version + '-win-x64';
 assert.equal(process.platform,'win32');
 assert.equal(process.arch,'x64');
@@ -43,6 +47,9 @@ fs.mkdirSync(stage);
 for (const file of fs.readdirSync(runtime)) {
   cp(path.join(runtime,file),path.join(stage,file==='electron.exe'?'Interlude.exe':file));
 }
+const stagedExe=path.join(stage,'Interlude.exe');
+const iconPath=path.join(root,'build','icon.ico');
+brandWindows(stagedExe,iconPath);
 fs.mkdirSync(target,{recursive:true});
 for(const file of ['dist','electron','build']) cp(path.join(root,file),path.join(target,file));
 for(const file of ['MAINTENANCE.md','RELEASE_NOTES.md','VIDEO_RULES.md','READING_RULES.md','SOURCE_SUBSCRIPTIONS.md']) {
@@ -55,7 +62,7 @@ for(const library of ['react','react-dom','scheduler','lucide-react','hls.js','t
   cp(path.join(root,'node_modules',library,'LICENSE'),path.join(stage,'licenses',library+'.txt'));
 }
 fs.writeFileSync(path.join(target,'package.json'),JSON.stringify({
-  name:meta.name,version,main:meta.main,description:meta.description,dependencies:meta.dependencies
+  name:meta.name,productName:meta.productName,version,main:meta.main,description:meta.description,dependencies:meta.dependencies
 },null,2));
 let count=0;
 for(const [p,dep] of Object.entries(lock.packages)) {
@@ -80,7 +87,8 @@ try {
   const env={...process.env,NODE_ENV:'production'};
   delete env.ELECTRON_RUN_AS_NODE;
   const exe=path.join(unpack,'Interlude.exe');
-  assert.equal(sha256(exe),sha256(path.join(runtime,'electron.exe')));
+  assert.equal(sha256(exe),sha256(stagedExe));
+  console.log(JSON.stringify({event:'BRAND_PASS',...verifyWindowsBrand(exe,iconPath)}));
   // Start the actual packaged executable with the same entry point as the user.
   run(exe,['--user-data-dir='+temp,'--smoke-test'],env);
   assert.ok(fs.readdirSync(temp).some(p=>p.startsWith('interlude-smoke-')),'No isolated smoke profile was created');

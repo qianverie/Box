@@ -12,7 +12,7 @@
 
 ## 保护个人数据
 
-Windows 继续使用 `%APPDATA%\anime-box\anime-box-data` 存放应用记录，网页分区在其父目录。默认下载目录仍是用户目录下的 `Downloads\AnimeBox`。安装位置和数据位置相互独立。大版本升级前先在「设置 → 数据」导出备份，再完全退出程序并另存整个 `%APPDATA%\anime-box`。下载的媒体另存。备份、规则和网页分区可能包含个人信息，请妥善保存。
+旧版升级会沿用 `%APPDATA%\anime-box` 及已设置的下载位置。首次安装的 Windows 用户默认使用 `%APPDATA%\Interlude` 和 `Downloads\Interlude`。应用记录位于数据目录的 `anime-box-data` 子目录，网页分区与其同级。大版本升级前先在「设置 → 数据」导出备份，再完全退出并另存整个数据目录。下载的媒体另存。备份、规则和网页分区可能包含个人信息，请妥善保存。
 
 - 每日自动备份默认关闭。开启时立即检查，之后在启动约 15 秒时和运行期间每 30 分钟按本地日期检查。每天已有有效备份时不重复保存。应用退出期间不运行。
 - 本地还原点位于 `backup-points`，最多保留每日 7 份、恢复前 3 份，单份上限 16 MiB，保留总量上限 64 MiB。超限时可能少于上述数量。清理只操作索引已登记且校验通过的文件。自动备份与本地还原点为明文 JSON，会过滤能识别的凭据。手动导出沿用原格式，自定义源中的请求头和链接可能含敏感信息。
@@ -38,7 +38,7 @@ npm run package:win -- --stress
 
 ## 版本交付与回退
 
-1. 对齐 `package.json`、`package-lock.json` 顶层和根包版本，保持 `name` 为 `anime-box`、应用 ID 为 `com.animebox.app`。更新 [版本说明](RELEASE_NOTES.md)，记录限制和人工检查项。
+1. 对齐 `package.json`、`package-lock.json` 顶层和根包版本。包名使用 `interlude`，产品名使用 `Interlude`。保留应用 ID `com.animebox.app` 和旧备份格式标识，以便升级。导航图形改动后执行 `npm run icons` 生成桌面与托盘图标。打包时会写入 Windows 图标和产品属性并校验解压后的文件。更新 [版本说明](RELEASE_NOTES.md)，记录限制和人工检查项。
 2. 校对 ZIP 与同名校验文件中的 SHA-256。用隔离数据检查搜索、进度恢复、切换、托盘、来源、备份预览及撤销。候选包保持本机存放，正式签名与分发单独处理。
 3. 如需切回旧版，先完全退出候选版，保存最新数据副本，再打开之前的程序。若需要完整恢复升级前数据，保留新目录副本，使用升级前另存的用户目录。应用程序回退和个人数据回退分别进行。
 4. 源码回溯使用独立目录。用 `git bundle verify <文件名>` 校验备份，用 `git clone -b interlude/stabilize-v1 <文件名> <新目录>` 取出源码。初始快照标签为 `interlude-before-stabilization`。Git 备份只包含版本控制内的内容，运行时依赖和个人数据需另行准备。

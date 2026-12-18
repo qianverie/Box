@@ -38,6 +38,9 @@ let cleanupFinished = false;
 let audioStatus = { hasTrack: false, playing: false, title: '', artist: '' };
 
 const isSmokeTest = process.argv.includes('--smoke-test');
+const { productName } = require('../package.json');
+app.setName(productName);
+if (!isSmokeTest) require('./services/appProfile.cjs').useExistingProfile(app,productName);
 if (isSmokeTest) {
   // A release check must not trigger the installed profile, shortcuts or sites.
   const temp = require('node:os').tmpdir();
@@ -75,6 +78,11 @@ function getAppIconPath() {
 }
 
 function getTrayImage() {
+  const small = path.join(__dirname, '..', 'build', 'tray.png');
+  if (process.platform === 'win32' && fs.existsSync(small)) {
+    const icon = nativeImage.createFromPath(small);
+    if (!icon.isEmpty()) return icon;
+  }
   const png = path.join(__dirname, '..', 'build', 'icon.png');
   const ico = path.join(__dirname, '..', 'build', 'icon.ico');
   const target = fs.existsSync(png) ? png : ico;
@@ -477,8 +485,9 @@ async function startHost() {
         })()`);
         const info = { ...result, packaged:app.isPackaged, name:app.getName(), version:app.getVersion() };
         console.log('SMOKE_UI:', JSON.stringify(info));
-        const pass = info.title === 'Interlude' && info.modules && info.data &&
-          (!app.isPackaged || (info.version === require('../package.json').version && info.name === 'anime-box'));
+        const pass = info.title === 'Interlude' && info.modules && info.data && info.name === productName &&
+          !getTrayImage().isEmpty() && !nativeImage.createFromPath(getAppIconPath()).isEmpty() &&
+          (!app.isPackaged || info.version === require('../package.json').version);
         app.exit(pass ? 0 : 1);
       } catch {
         console.error('Installation check failed');

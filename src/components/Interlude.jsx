@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { ExternalLink, LayoutGrid } from 'lucide-react';
 import { useModules } from '../modules';
-import { partitionModules, playDeparture, projectPlanes } from '../core/entrance.mjs';
+import { interludeMark, partitionModules, playDeparture, projectPlanes } from '../core/entrance.mjs';
 import wordmark from './interlude.svg';
 import './interlude.css';
 
@@ -16,7 +16,7 @@ const icons = {
 
 function Glyph({ item }) {
   if (!item) return <svg aria-hidden="true" className="il-sign" viewBox="0 0 38 40" fill="currentColor">
-    <path d="M0 0H38C28 5 25 12 24 18.8H14C13 11 8 4 0 0ZM0 40H38C28 35 25 28 24 21.2H14C13 29 8 36 0 40Z"/>
+    <path d={interludeMark}/>
   </svg>;
   if (!icons[item.id]) return <item.icon aria-hidden="true"/>;
   return <svg aria-hidden="true" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.65" fill="none">

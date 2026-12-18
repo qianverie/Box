@@ -1,3 +1,6 @@
+// The navigation glyph and the Windows icon use the same two 38 × 40 planes.
+export const interludeMark = 'M0 0H38C28 5 25 12 24 18.8H14C13 11 8 4 0 0ZM0 40H38C28 35 25 28 24 21.2H14C13 29 8 36 0 40Z';
+
 // One projection per visible shortcut. Overflow entries keep their configured order.
 export function partitionModules(visible) {
   return { primary: visible.slice(0, 5), overflow: visible.slice(5) };

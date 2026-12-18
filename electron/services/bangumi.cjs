@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const BGM_USER_AGENT = 'AnimeBox/1.0';
+const BGM_USER_AGENT = 'Interlude/' + require('../../package.json').version;
 const CACHE_TTL_MS = 60 * 60 * 1000;
 const calendars = new WeakMap();
 
