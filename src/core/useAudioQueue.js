@@ -33,26 +33,27 @@ export function useAudioQueue(showProgress, enabled, owner, showArtwork = true) 
   const [audioPauseSignal] = useState(() => new EventTarget());
   const [history] = useState(createPlayHistory);
   const starting = useRef(null);
-  const covered = useRef(null);
+  const coverJob = useRef(null);
+  useEffect(() => () => { coverJob.current = null; }, []);
   useEffect(() => {
     if (!enabled || !owner || !showArtwork) {
-      covered.current = null;
+      coverJob.current = null;
       return;
     }
-    if (covered.current === audioQueue) return;
-    const pending = requestCovers(audioQueue);
-    if (!pending) return;
-    let live = true;
-    pending.then(covers => {
+    if (coverJob.current?.songs === audioQueue) return;
+    // A partial local result also changes the queue reference. Keep the same
+    // job alive through that update, but reject results after any real edit.
+    const job = coverJob.current = {songs:audioQueue};
+    const apply = covers => {
       const current = queueRef.current;
-      if (!live || current.songs !== audioQueue) return;
-      const songs = applyCovers(audioQueue,covers);
-      covered.current = songs;
-      if (songs === audioQueue) return;
-      if (starting.current && starting.current.track === audioQueue[current.index]) starting.current.track = songs[current.index];
+      if (coverJob.current !== job || current.songs !== job.songs) return;
+      const songs = applyCovers(job.songs,covers);
+      if (songs === job.songs) return;
+      if (starting.current && starting.current.track === job.songs[current.index]) starting.current.track = songs[current.index];
+      job.songs = songs;
       setQueue({songs,index:current.index});
-    });
-    return () => {live = false};
+    };
+    requestCovers(audioQueue, apply)?.then(apply);
   }, [audioQueue,enabled,owner,showArtwork,queueRef,setQueue]);
 
   const active = useRef(enabled && owner);

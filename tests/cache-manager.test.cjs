@@ -130,6 +130,23 @@ test('public images survive restart within quota and expire; disabling stops new
   assert.equal(fs.readdirSync(folder).length,2);
 });
 
+test('a late thumbnail cannot downgrade a large cover or evict an unrelated file',async t=>{
+  const dir=directory(t);
+  const create=()=>createImageDisk(dir,{maxFiles:2,limitBytes:2*(16+image.buf.length)});
+  const disk=create();
+  await disk.write('music','B',{...image,pixels:320});
+  await disk.write('music','A',{...image,pixels:160});
+  const large={...image, pixels:1024};
+  await Promise.all([disk.write('music','A',large),disk.write('music','A',{...image,pixels:400})]);
+  const cold=create();
+  assert.ok(await cold.read('music','A',1024));
+  assert.ok(await cold.read('music','B',160));
+  assert.equal(await cold.read('music','B',800),null);
+  assert.equal((await cold.forModule('music').stats()).diskBytes,2*(image.buf.length+16));
+  await Promise.all([cold.write('music','C',large),cold.forModule('music').clear()]);
+  assert.equal((await create().forModule('music').stats()).diskBytes,0);
+});
+
 test('scoped clear invalidates pending writes and ignores unrelated files, links and foreign headers',async t=>{
   const dir=directory(t),disk=createImageDisk(dir);
   const comic=disk.forModule('comic');

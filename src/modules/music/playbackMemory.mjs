@@ -36,7 +36,7 @@ function coverReference(song) {
 
 // Share in-flight reads only. A failed response is retryable on the next visit.
 const batches = new Map();
-export function requestCovers(songs) {
+export function requestCovers(songs, onKnown) {
   const api = window.animeBox?.music;
   if (!api?.trackCovers) return null;
   const missing = new Map();
@@ -50,10 +50,23 @@ export function requestCovers(songs) {
   }
   if (!missing.size) return null;
   const entries=[...missing.values()];
+  const known=entries.filter(entry=>entry.coverRef);
+  if (known.length && known.length!==entries.length) {
+    // A restored image reference only needs the current loopback port. Never
+    // put it behind a remote lookup for another song with incomplete metadata.
+    const local=coverBatch(api, known).then(covers=>{onKnown?.(covers);return covers;});
+    const remote=coverBatch(api, entries.filter(entry=>!entry.coverRef));
+    return Promise.all([local,remote]).then(([a,b])=>new Map([...a,...b]));
+  }
+  return coverBatch(api,entries);
+}
+
+function coverBatch(api, entries) {
   const key=JSON.stringify(entries);
   if (!batches.has(key)) {
+    const requested=new Set(entries.map(entry=>entry.id));
     const pending=Promise.resolve().then(()=>api.trackCovers(entries))
-      .then(rows=>new Map(rows.filter(row=>row?.cover && missing.has(row.id)).map(row=>[row.id,row])))
+      .then(rows=>new Map(rows.filter(row=>row?.cover && requested.has(row.id)).map(row=>[row.id,row])))
       .catch(()=>new Map()).finally(()=>batches.delete(key));
     batches.set(key,pending);
   }

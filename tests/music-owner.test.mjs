@@ -106,6 +106,26 @@ test('late artwork preserves playback ownership, playhead, history and replaceme
   assert.deepEqual(box.player.audioQueue,[]);
 });
 
+test('a missing cover never holds up known artwork or loses the late result',async t=>{
+  const box=mount(t);
+  let release;
+  const known='p3.music.126.net/abcd==/211.jpg';
+  const rows=[{id:'211',title:'甲',coverRef:known},{id:'212',title:'乙'}];
+  const calls=[];
+  box.music.trackCovers=entries=>{
+    calls.push(entries.map(e=>e.id));
+    if (entries[0].coverRef) return [{id:'211',cover:'https://'+known}];
+    return new Promise(done=>{release=done});
+  };
+  await act(async()=>box.player.playMusicTrack(rows[0],rows,0));
+  assert.equal(box.player.audioQueue[0].cover,'https://'+known);
+  assert.equal(box.player.audioQueue[1].cover,undefined);
+  await act(async()=>release([{id:'212',cover:'https://p3.music.126.net/xyz==/212.jpg'}]));
+  assert.equal(box.player.audioQueue[1].cover,'https://p3.music.126.net/xyz==/212.jpg');
+  assert.deepEqual(calls,[['211'],['212']]);
+  assert.equal(box.plays.length,1);
+});
+
 test('a remote pause cancels lookup and metadata autoplay, retaining the chosen song and seek', async t => {
   const box = mount(t);
   let release;

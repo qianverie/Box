@@ -87,6 +87,57 @@ test('scoped image entries survive restarts, clear independently and do not leav
   assert.deepEqual(await restarted.caches.comic.stats(),empty);
 });
 
+test('public NetEase artwork survives a cold start, CDN rotation and smaller resizes',async t=>{
+  let now=Date.now();
+  t.mock.method(Date,'now',()=>now);
+  const {store,image,caches}=fixture(t);
+  const cdn='https://p3.music.126.net/IgEk93D5NgesQbxl3Zlo9g==/109951165808911480.jpg';
+  const calls=t.mock.method(globalThis,'fetch',async()=>new Response(png,{headers:{'Cache-Control':'max-age=31536000'}}));
+  await image('music',cdn+'?param=400y400');
+  const one=(await caches.music.stats()).diskBytes;
+  assert.ok(one>png.length);
+  await image('music',cdn+'?param=1024y1024');
+  assert.equal((await caches.music.stats()).diskBytes,one,'a better rendition replaces the smaller file');
+  assert.equal(calls.mock.callCount(),2);
+  now+=29*86400000;
+  const cold=runtime(store);
+  cold.caches.music.setEnabled(false);
+  const small=await cold.image('music',cdn.replace('p3.','p4.')+'?param=160y160');
+  assert.deepEqual(small.body,png);
+  assert.equal(calls.mock.callCount(),2,'a saved cover should not need upstream access');
+  assert.equal((await cold.caches.music.stats()).memoryBytes,0);
+  now+=86400001;
+  const expired=runtime(store);
+  await expired.image('music',cdn+'?param=320y320');
+  assert.equal(calls.mock.callCount(),3);
+  // Writes and clears are serialized by the current app instance.
+  await expired.caches.music.clear();
+  assert.deepEqual(await expired.caches.music.stats(),empty);
+});
+
+test('private, transformed, expired or short-lived music images cannot seed shared cover variants',async t=>{
+  let now=Date.now();
+  t.mock.method(Date,'now',()=>now);
+  const {store,image,caches}=fixture(t);
+  const cdn='https://p1.music.126.net/abc_9==/112.jpg';
+  let headers={'Cache-Control':'public, max-age=999999'};
+  const calls=t.mock.method(globalThis,'fetch',async()=>new Response(png,{headers}));
+  await image('music',cdn+'?param=800y800&token=secret');
+  await image('music',cdn+'?param=800y800&crop=1');
+  await image('music',cdn+'?param=800y400');
+  headers={'Cache-Control':'private'};
+  await image('music',cdn+'?param=1024y1024');
+  headers={'Cache-Control':'max-age=10',Age:'5'};
+  await image('music',cdn+'?param=540y540');
+  assert.equal(calls.mock.callCount(),5);
+  await caches.music.stats();
+  now+=6000;
+  const expired=runtime(store);
+  await expired.image('music',cdn+'?param=320y320');
+  await expired.caches.music.stats();
+  assert.equal(calls.mock.callCount(),6);
+});
+
 test('proxy excludes sensitive links and non-reusable responses and obeys explicit TTLs',async t=>{
   let now = Date.now();
   t.mock.method(Date,'now',()=>now);

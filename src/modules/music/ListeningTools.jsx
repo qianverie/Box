@@ -57,9 +57,10 @@ export function PlaybackLists({ctx,initial}) {
   useEffect(()=>{
     if (kind!=='recent') return;
     let current=true;
-    requestCovers(history)?.then(covers=>{
+    const show=covers=>{
       if (current) setArt({history,tracks:applyCovers(history,covers)});
-    });
+    };
+    requestCovers(history,show)?.then(show);
     return ()=>{current=false};
   },[history,kind]);
   const live=kind==='queue', tracks=live?queue:art?.history===history?art.tracks:history;

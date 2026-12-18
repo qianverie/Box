@@ -22,6 +22,21 @@ function publicImageUrl(raw) {
   } catch { return false; }
 }
 
+// NetEase serves the same immutable artwork path on several numbered CDN
+// hosts. Only merge standard square resizes of public, content-named files.
+// Keep arbitrary image transforms, signed URLs and non-music sources isolated.
+function publicCover(target, referer, ua) {
+  if (ua !== DEFAULT_UA || (referer && referer !== 'https://music.163.com/')) return;
+  let url;
+  try { url = new URL(target); } catch { return; }
+  if (url.protocol !== 'https:' || url.port || url.username || url.password || url.hash ||
+      !/^p\d+[a-z]?\.music\.126\.net$/i.test(url.hostname) ||
+      !/^\/[\w-]+={0,2}\/\d+\.(?:jpg|jpeg|png|webp)$/i.test(url.pathname)) return;
+  const resize = /^\?param=([1-9]\d{0,3})y\1$/.exec(url.search);
+  if (url.search && !resize) return;
+  return {key:'music|cover-v1|' + url.pathname, pixels:resize ? Number(resize[1]) : 65535};
+}
+
 // A zero lifetime excludes the response. Undefined defers to the disk cache's
 // own expiry policy. Never persist headers, request URLs or private responses.
 function imageLifetime(headers) {
@@ -255,9 +270,12 @@ class StreamProxyServer {
       };
       pending = (async () => {
         const disk = this.imageDisk && publicImageUrl(target) && publicImageUrl(referer) ? this.imageDisk : null;
+        const cover = disk && owner === 'music' && publicCover(target,referer,ua);
         if (disk) {
           try {
-            const hit = await disk.read(owner,cacheKey);
+            // Also read the previous build's exact-size files until they expire.
+            const hit = (cover && await disk.read(owner,cover.key,cover.pixels)) ||
+              await disk.read(owner,cacheKey);
             if (hit) {
               if (mayStore()) this._cacheImage(cacheKey,hit.buf,hit.contentType,hit.maxAgeSeconds);
               return {ok:true, buf:hit.buf, contentType:hit.contentType};
@@ -309,7 +327,7 @@ class StreamProxyServer {
           const rawCt = upstream.headers.get('content-type') || '';
           const contentType = sniffImageMime(buf, rawCt);
 
-          if (buf.length === 0 || contentType === 'text/html') {
+          if (buf.length === 0 || contentType === 'text/html' || (cover && !sniffImageMime(buf,'',true))) {
             return failure(502, 'Invalid image payload', maxAgeSeconds !== 0);
           }
 
@@ -319,7 +337,9 @@ class StreamProxyServer {
                 contentType !== 'image/svg+xml' && sniffImageMime(buf, '', true) === contentType) {
               // Disk I/O must not delay or interrupt the loaded image.
               try {
-                disk.write(owner,cacheKey,{buf,contentType,maxAgeSeconds}).catch(() => {});
+                disk.write(owner,cover?.key || cacheKey,{
+                  buf, contentType, maxAgeSeconds, pixels:cover?.pixels,
+                }).catch(() => {});
               } catch { /* Disposable cache. */ }
             }
           }

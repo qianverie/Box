@@ -1863,6 +1863,9 @@ export function mountFlow(host, initial, place = {}) {
         : '') +
       '</div>';
     const img = b.querySelector('img');
+    // A find-by-number operation can replace the whole search grid before
+    // the first paint. Do not start downloads for those discarded rows.
+    if (mode === 'search') img.loading='lazy';
     img.onload = () => {
       if (destroyed || suspended || !img.isConnected || !t.art || img.src === placeholder) return;
       if (surfaces.get(t.art)?.fallback && targets().some(item=>item.id===t.art)) project();
