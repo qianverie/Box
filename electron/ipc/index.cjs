@@ -78,6 +78,10 @@ function mountIpc(ipc, context, modules = providers) {
       if (channel === 'music:editPlaylist' || channel === 'music:playlistsSave') {
         windows.broadcast('windows:event', {type:'playlists-changed'}, sender);
       }
+      if (['localMusic:pick','localMusic:rescan','localMusic:remove'].includes(channel) &&
+          value && !value.cancelled && value.ok !== false) {
+        windows.broadcast('windows:event', {type:'local-music-changed'});
+      }
       if (channel === 'music:cloud' && payload?.action !== 'likes' && value?.ok) {
         windows.broadcast('windows:event', {type:'music-cloud-changed'}, sender);
       }

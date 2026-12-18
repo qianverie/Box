@@ -1,6 +1,6 @@
 const { songId,mediaUrl } = require('../services/neteaseMedia.cjs');
-const { fetchTrackCovers } = require('../services/musicCatalog.cjs');
-const { editLocalPlaylist, presentPlaylists } = require('../services/musicPlaylists.cjs');
+const { fetchTrackCovers, fetchSavedMusic } = require('../services/musicCatalog.cjs');
+const { editLocalPlaylist, presentPlaylists, saveLocalPlaylists } = require('../services/musicPlaylists.cjs');
 const {
   DEFAULT_MUSIC_SOURCES,
   searchMusicAll,
@@ -17,9 +17,10 @@ const {
 } = require('../services/musicEngine.cjs');
 
 function register(handle, {
-  store, streamProxy, shell, session, modules,
+  store, streamProxy, shell, session, modules, localMusic, dialog,
   BrowserWindow, getWindow, getAppIconPath,
 }) {
+  require('./localMusic.cjs').register(handle, {localMusic, getWindow, dialog});
   // The latest login attempt or logout supersedes all outstanding account requests.
   let revision = 0, qrKey, expiry;
   function endQr() {
@@ -66,6 +67,7 @@ function register(handle, {
   handle('music:searchAll', keyword => withAccount(auth =>
     searchMusicAll(DEFAULT_MUSIC_SOURCES, keyword, streamProxy, auth)));
   handle('music:catalog', params => withAccount(auth => fetchMusicCatalog(params, streamProxy, auth)));
+  handle('music:saved', params => withAccount((auth, check) => fetchSavedMusic(params, streamProxy, auth, check)));
   handle('music:trackCovers', entries => fetchTrackCovers(entries,streamProxy));
   handle('music:artistDetail', id => withAccount(auth => fetchNeteaseArtistDetail(id, streamProxy, auth)));
   handle('music:artistAlbums', params => withAccount(auth => fetchNeteaseArtistAlbums(params, streamProxy, auth)));
@@ -99,15 +101,10 @@ function register(handle, {
     }
     return result;
   });
-  handle('music:playlistsList', () => presentPlaylists(store.getJsonList('musicPlaylists', []), streamProxy));
-  handle('music:playlistsSave', lists => {
-    if (!Array.isArray(lists) || !lists.every(list => list && typeof list === 'object' &&
-        !Array.isArray(list) && (list.tracks == null || Array.isArray(list.tracks)))) {
-      throw Error('本地歌单列表无效');
-    }
-    return presentPlaylists(store.saveJsonList('musicPlaylists', lists), streamProxy);
-  });
-  handle('music:editPlaylist', change => presentPlaylists(editLocalPlaylist(store, change), streamProxy));
+  const present = lists => presentPlaylists(lists, streamProxy, localMusic);
+  handle('music:playlistsList', () => present(store.getJsonList('musicPlaylists', [])));
+  handle('music:playlistsSave', lists => present(saveLocalPlaylists(store, lists, localMusic)));
+  handle('music:editPlaylist', change => present(editLocalPlaylist(store, change, localMusic)));
   const safeProfile = profile => profile ? {...profile,avatarUrl:mediaUrl(profile.avatarUrl)} : null;
   handle('music:neteaseStatus', async ({ forceRefresh = false } = {}) => {
     const auth = store.getNeteaseAuth();

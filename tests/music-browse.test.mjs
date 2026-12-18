@@ -30,19 +30,26 @@ const controller = load('modules/music/flow/controller.js', {
 const Flow = load('modules/music/flow/FlowPlayer.jsx', {
   '../../../core/useWorkspace':{useHandoff(){}}, './controller':controller,
 });
+const selection=load('modules/music/Selection.jsx',{'./flow/library.mjs':library});
 const catalogue=load('modules/music/Catalogue.jsx',{
+  './Selection.jsx':selection,
   '../../core/ViewFrame.jsx':frame, './flow/library.mjs':library, './MusicCover.jsx':()=>null,
 });
+const assets=load('modules/music/MusicAssets.jsx',{
+  './Catalogue.jsx':catalogue, './firstScreen.mjs':firstScreen,'../../core/ViewFrame.jsx':frame,
+});
 const desk=load('modules/music/MusicDesk.jsx',{
+  './MusicAssets.jsx':assets,
   './flow/library.mjs':library,
   '../../components/Overlay.jsx':load('components/Overlay.jsx').default,
-  './MusicCover.jsx':()=>null, './Collections.jsx':load('modules/music/Collections.jsx').default,
+  './MusicCover.jsx':()=>null, './Collections.jsx':load('modules/music/Collections.jsx',{'./Selection.jsx':selection}).default,
   './ListeningTools.jsx':load('modules/music/ListeningTools.jsx',{
     './equalizer.mjs':equalizer, './playbackMemory.mjs':memory, './Catalogue.jsx':catalogue,
   }),
   './Catalogue.jsx':catalogue, './firstScreen.mjs':firstScreen,
 });
 const Music = load('components/MusicView.jsx', {
+  '../modules/music/MusicAssets.jsx':assets,
   '../modules/music/MusicDesk.jsx':desk, '../modules/music/Catalogue.jsx':catalogue,
   '../core/ViewFrame.jsx':frame, '../modules/music/flow/FlowPlayer.jsx':Flow,
   '../modules/music/firstScreen.mjs':firstScreen,
@@ -396,6 +403,51 @@ test('hiding flow closes its login portal and stops the QR session', async t => 
   ui.props.active = true;
   await ui.show('flow');
   assert.equal(ui.document.querySelector('.anim-modal'),null);
+});
+
+test('Play All skips missing files and stale unverified sources, leaving only playable rows',async t=>{
+  const ui=mount(t);
+  const rows=[{id:'gone',title:'已移除',unavailable:true},{id:'legacy',requiresSearch:true},ui.tracks[2]];
+  const div=ui.document.createElement('div');
+  const stage=createRoot(div);
+  const calls=[];
+  const draw=items=>act(()=>stage.render(el(catalogue.StartList,{ctx:{play:(...args)=>calls.push(args)},tracks:items})));
+  draw(rows);
+  act(()=>div.querySelector('button').click());
+  assert.deepEqual(calls,[[rows[2],[rows[2]],0]]);
+  draw(rows.slice(0,2));
+  assert.equal(div.querySelector('button').disabled,true);
+  act(()=>stage.unmount());
+});
+
+test('an account change invalidates a pending saved album page',async t=>{
+  const ui=mount(t);
+  let release;
+  ui.music.saved=({kind,userId})=>{
+    assert.equal(kind,'album');
+    assert.equal(userId,'private-user');
+    return new Promise(done=>{release=done});
+  };
+  await ui.show('library');
+  await act(async()=>[...ui.main.querySelectorAll('.mp-tabs button')].find(b=>b.textContent==='收藏专辑').click());
+  assert.equal(typeof release,'function');
+  act(()=>ui.resetAccount());
+  await act(async()=>release({items:[{id:'15',name:'不可见'}],total:1,more:false}));
+  assert.doesNotMatch(ui.main.textContent,/不可见/);
+  assert.match(ui.main.textContent,/登录网易云音乐/);
+});
+
+test('local songs offer playback and local management but no cloud actions or requests',async t=>{
+  const ui=mount(t);
+  const song={id:'local-'+'7'.repeat(64),title:'测试音轨',artist:'演唱者',provider:'local',sourceId:'local'};
+  ui.props.audioQueue=[song];
+  ui.props.activeTrack=song;
+  ui.music.trackInfo=()=>assert.fail('no NetEase metadata lookup for local tracks');
+  ui.music.cloud=()=>assert.fail('no cloud actions for local tracks');
+  await ui.show('flow');
+  await act(async()=>ui.$('#trackMore').click());
+  assert.match(ui.main.textContent,/本地音乐/);
+  assert.doesNotMatch(ui.main.textContent,/网易云|收录歌单|心动模式/);
 });
 
 test('a cancelled login draft does not survive in a retained music page', async t => {

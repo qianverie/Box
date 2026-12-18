@@ -15,13 +15,17 @@ export function artwork(src) {
       (u.hostname === 'music.163.com' || u.hostname.endsWith('.music.126.net'))
     )
       return src;
-    if (u.hostname === '127.0.0.1' && u.protocol === 'http:' && u.pathname === '/proxy-image')
+    if (u.hostname === '127.0.0.1' && u.protocol === 'http:' &&
+        (u.pathname === '/proxy-image' || /^\/local-art\/[0-9a-f]{48}$/.test(u.pathname)))
       return src;
   } catch {}
   return '';
 }
 export const trackKey = (t) =>
   t.raw?.key || t.key || 'music::' + (t.sourceId || 'netease-web') + '::' + t.id;
+export function isLocalSong(track) {
+  return track?.provider==='local' && track.sourceId==='local' && /^local-[a-f0-9]{64}$/.test(track.id);
+}
 export function isCloudSong(track) {
   return !!track && !track.requiresSearch &&
     (!track.provider || ['netease','netease-direct'].includes(track.provider)) &&
@@ -38,8 +42,8 @@ export function credits(track) {
     .filter(name => name && name !== '未知歌手').map(name => ({name, id:''}));
 }
 export function asTrack(raw) {
-  if (raw.requiresSearch || (raw.provider && !['netease','netease-direct'].includes(raw.provider)) ||
-      (raw.sourceId && !['netease-web','netease','gd-netease'].includes(raw.sourceId))) {
+  if (!isLocalSong(raw) && (raw.requiresSearch || (raw.provider && !['netease','netease-direct'].includes(raw.provider)) ||
+      (raw.sourceId && !['netease-web','netease','gd-netease'].includes(raw.sourceId)))) {
     raw={...raw,requiresSearch:true,artists:[],albumId:'',mvId:''};
   }
   return {

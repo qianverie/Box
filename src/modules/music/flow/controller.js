@@ -12,7 +12,7 @@ import styles from './view.css?raw';
 import template from './view.html?raw';
 import { coverThumbnail } from '../discovery.mjs';
 import { parseLrc, lyricIndex } from '../lyrics.mjs';
-import { asTrack, trackKey, indexLibrary, placeholder, artwork, credits } from './library.mjs';
+import { asTrack, trackKey, indexLibrary, placeholder, artwork, credits, isLocalSong } from './library.mjs';
 import { dialRadius, findPositions, shelfGrid, savePosition, findPosition } from './browse.mjs';
 
 // The shell is static. All track metadata is inserted as text or escaped.
@@ -2130,11 +2130,12 @@ export function mountFlow(host, initial, place = {}) {
   function playFrom(p, j) {
     const t = p.tracks[j];
     if (!t) return;
+    if (t.raw.unavailable) return notice('本地文件不可用，请重新导入');
     if (t.raw.requiresSearch) return props.onSearch([t.title, t.artist].join(' '));
     if (queue.tracks.length && queue.id === p.id && j === index && trackKey(song()) === trackKey(t)) {
       command('toggle');
     } else {
-      const playable = p.tracks.filter((s) => !s.raw.requiresSearch);
+      const playable = p.tracks.filter((s) => !s.raw.requiresSearch && !s.raw.unavailable);
       const at = playable.indexOf(t);
       prepareLift(t, j);
       requested = { id: p.id, key: trackKey(t), t };
@@ -2161,6 +2162,7 @@ export function mountFlow(host, initial, place = {}) {
   function addNext(j) {
     const t = content[j];
     if (!t?.raw) return;
+    if (t.raw.unavailable) return notice('本地文件不可用，请重新导入');
     if (t.raw.requiresSearch) return props.onSearch(t.title + ' ' + t.artist);
     props.onNext(t.raw);
     notice('已加入下一首', 1200);
@@ -2188,7 +2190,7 @@ export function mountFlow(host, initial, place = {}) {
       title,
       artist,
       album,
-      cover,
+      cover:isLocalSong(t.raw) ? '' : cover,
       id,
       vipOnly,
       provider,
@@ -2207,8 +2209,10 @@ export function mountFlow(host, initial, place = {}) {
       !window.animeBox.music.trackInfo
     )
       return;
-    t.infoRequest = window.animeBox.music
-      .trackInfo({ id: t.id, provider: t.raw.provider, sourceId: t.sourceId })
+    const read = isLocalSong(t.raw)
+      ? window.animeBox.localMusic.resolve(t.id)
+      : window.animeBox.music.trackInfo({ id: t.id, provider: t.raw.provider, sourceId: t.sourceId });
+    t.infoRequest = read
       .then((info) => {
         if (destroyed || !info || song() !== t || !props.resolved?.awaitingPlay) return;
         t.info = info;
@@ -2252,7 +2256,7 @@ export function mountFlow(host, initial, place = {}) {
     }
     score.load(lyricData, currentLine());
   }
-  let lyricOffset = 0;
+  let lyricOffset = 0, roaming = false, radioError = '';
   function currentLine() {
     return lyricIndex(lyricData, elapsed, lyricOffset);
   }
@@ -2260,7 +2264,13 @@ export function mountFlow(host, initial, place = {}) {
     if (!state || destroyed) return;
     lyricOffset = state.lyricOffset || 0;
     const nextOrder = ['list', 'one', 'shuffle'].indexOf(state.loopMode);
-    if (nextOrder >= 0 && order !== nextOrder) setOrder(nextOrder, false);
+    const activeRadio = !!state.radioActive;
+    if (state.radioError && state.radioError!==radioError) notice(state.radioError,3500);
+    if ((nextOrder>=0 && order!==nextOrder) || roaming!==activeRadio || radioError!==(state.radioError||'')) {
+      roaming=activeRadio;
+      radioError=state.radioError||'';
+      setOrder(nextOrder>=0?nextOrder:order,false);
+    }
     const level = state.muted ? 0 : Math.round(state.volume * 100);
     if (state.volume > 0) lastGain = Math.max(1, Math.round(state.volume * 100));
     if (Number.isFinite(level) && level !== volume) {
@@ -2291,9 +2301,10 @@ export function mountFlow(host, initial, place = {}) {
   function setOrder(i, announce = true) {
     order = i;
     const b = $('#order');
-    b.innerHTML = svg(['Repeat', 'Repeat1', 'Shuffle'][order]);
-    b.title = ['列表循环', '单曲循环', '随机播放'][order];
-    b.setAttribute('aria-pressed', String(i !== 0));
+    b.innerHTML = roaming ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="2"/><path d="M8 7a6.5 6.5 0 0 0 0 10m8-10a6.5 6.5 0 0 1 0 10M5 4a10 10 0 0 0 0 16m14-16a10 10 0 0 1 0 16"/></svg>' : svg(['Repeat', 'Repeat1', 'Shuffle'][order]);
+    b.title = roaming ? (radioError || '私人漫游 · 管理') : ['列表循环', '单曲循环', '随机播放'][order];
+    b.setAttribute('aria-label', b.title);
+    b.setAttribute('aria-pressed', String(roaming || i !== 0));
     if (announce) notice(b.title, 1100);
   }
   function drawVolume() {
@@ -2402,7 +2413,7 @@ export function mountFlow(host, initial, place = {}) {
     focus: () => focusMode(!immersed),
     lyrics: toggleLines,
     sync: () => score.sync(),
-    order: () => command('order'),
+    order: () => roaming ? props.onExplore?.({kind:'radio'}) : command('order'),
     toggle: () => setPlay(!running),
     prev: () => next(-1),
     next: () => next(1),
@@ -2438,7 +2449,7 @@ export function mountFlow(host, initial, place = {}) {
     refresh: () => props.refresh(),
     discover: () => props.onPage('discover'),
     online: () => props.onSearch(input.value),
-    official: () => props.onOfficial(song().raw),
+    official: () => isLocalSong(song().raw) ? props.onExplore?.({kind:'local'}) : props.onOfficial(song().raw),
   };
   app.addEventListener('click', (e) => {
     if (e.detail && performance.now() < didDrag && e.target.closest('.item')) return;
@@ -2594,6 +2605,19 @@ export function mountFlow(host, initial, place = {}) {
       !target.closest?.('header')
     )
       return;
+    if (!e.altKey && !e.shiftKey && !e.isComposing && (e.ctrlKey || e.metaKey)) {
+      const key=e.key.toLowerCase();
+      const panel={j:'queue',e:'sound',o:'local'}[key];
+      if (panel || ['arrowup','arrowdown','arrowleft','arrowright'].includes(key)) {
+        e.preventDefault();
+        if (panel) {
+          if(!e.repeat) props.onExplore?.({kind:panel});
+        } else if (key==='arrowup' || key==='arrowdown') {
+          setVolume(clip(volume+(key==='arrowup'?5:-5),0,100));
+        } else if (!e.repeat) next(key==='arrowright'?1:-1);
+        return;
+      }
+    }
     if (!e.altKey && !e.isComposing && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
       pendingPlace = null;
       e.preventDefault();
@@ -2760,7 +2784,7 @@ export function mountFlow(host, initial, place = {}) {
       failure.hidden = props.resolved?.ok !== false;
       failure.textContent = failure.hidden
         ? ''
-        : (props.resolved.reason || '播放失败') + '　·　在网易云打开';
+        : (props.resolved.reason || '播放失败') + (isLocalSong(song().raw) ? '　·　本地音乐' : '　·　在网易云打开');
       updateCover();
       restoreInfo();
       project();

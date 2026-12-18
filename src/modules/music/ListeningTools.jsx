@@ -9,14 +9,14 @@ const levels={auto:'自动',standard:'标准',higher:'较高',exhigh:'极高',lo
 export function Sound({ctx}) {
   const {transport,resolved}=ctx;
   const state=useSyncExternalStore(transport.subscribe,transport.snapshot) || {};
-  const {eqBands=[],quality='auto',eqPreset='flat',lyricOffset=0}=state;
+  const {eqBands=[],quality='auto',eqPreset='flat',lyricOffset=0,isLocal}=state;
   const actual=resolved?.ok && [resolved.format,resolved.br>0 && resolved.br+' kbps'].filter(Boolean).join(' · ');
   return <div className="mp-sound">
-    <div className="mp-strip"><h3>音质</h3><output>{actual}</output></div>
-    <div className="mp-tabs">
+    <div className="mp-strip"><h3>{isLocal?'本地原文件':'音质'}</h3><output>{actual || (isLocal?'原始音质':'')}</output></div>
+    {!isLocal && <div className="mp-tabs">
       {Object.entries(levels).map(([id,name])=>
         <button key={id} aria-pressed={quality===id} onClick={()=>transport.dispatch('quality',id)}>{name}</button>)}
-    </div>
+    </div>}
     {resolved?.ok===false && <div className="mp-status" role="alert">{resolved.reason}</div>}
     <div className="mp-strip"><h3>均衡器</h3><select aria-label="均衡器预设" value={eqPreset}
       onChange={e=>transport.dispatch('eqPreset',e.target.value)}>
@@ -50,7 +50,8 @@ export function Sound({ctx}) {
 export function PlaybackLists({ctx,initial}) {
   const {transport,queue}=ctx;
   const [kind,set]=useState(initial);
-  const [confirm,ask]=useState(false);
+  const [selecting,setSelecting]=useState(false);
+  const [clearing,ask]=useState(null);
   const version=useSyncExternalStore(transport.subscribe,()=>transport.snapshot()?.recentVersion);
   const history=useMemo(()=>loadRecent(),[version]);
   const [art,setArt]=useState(null);
@@ -64,30 +65,34 @@ export function PlaybackLists({ctx,initial}) {
     return ()=>{current=false};
   },[history,kind]);
   const live=kind==='queue', tracks=live?queue:art?.history===history?art.tracks:history;
+  const confirm=clearing && clearing.length===tracks.length && clearing.every((song,i)=>song.id===tracks[i].id);
   return <>
     <div className="mp-strip">
       <div className="mp-tabs">{['queue','recent'].map(tab=>
-        <button key={tab} aria-pressed={kind===tab} onClick={()=>{set(tab);ask(false)}}>
+        <button key={tab} aria-pressed={kind===tab} onClick={()=>{set(tab);ask(null);if (kind!==tab) setSelecting(false)}}>
           {tab==='queue'?'播放队列':'最近播放'}</button>)}</div>
-      {tracks.length>0 && <div className="mp-actions">
-        {confirm && <button onClick={()=>ask(false)}>取消</button>}
+      {tracks.length>0 && !selecting && <div className="mp-actions">
+        {confirm && <button onClick={()=>ask(null)}>取消</button>}
         <button onClick={()=>{
-          if (!confirm) return ask(true);
+          if (!confirm) return ask(tracks);
           transport.dispatch(live?'queueClear':'recentClear');
-          ask(false);
+          ask(null);
         }}>{confirm?(live?'清空并停止播放':'确认清空记录'):'清空'}</button>
       </div>}
     </div>
     {!tracks.length ? <div className="mp-status">{live?'播放队列为空':'暂无本机播放记录'}</div> :
-      live ? <TrackList key="queue" tracks={tracks} ctx={ctx}>
-        {(track,i)=><div className="mp-actions">
-          <button title="上移" disabled={!i} onClick={()=>transport.dispatch('queueMove',{from:i,to:i-1})}><ArrowUp size={16}/></button>
-          <button title="下移" disabled={i===queue.length-1} onClick={()=>transport.dispatch('queueMove',{from:i,to:i+1})}><ArrowDown size={16}/></button>
-          <button title="移出队列" onClick={()=>transport.dispatch('queueRemove',i)}><X size={16}/></button>
+      live ? <TrackList key="queue" tracks={tracks} ctx={ctx} onSelecting={setSelecting} locked={confirm}
+        onMove={(from,to)=>transport.dispatch('queueMove',{from,to})}
+        onRemoveMany={(_,indices)=>transport.dispatch('queueRemoveMany',indices)}>
+        {(track,i,move)=><div className="mp-actions">
+          <button title="上移" aria-label={'上移 '+track.title} disabled={confirm || !i} onClick={()=>move(i,i-1)}><ArrowUp size={16}/></button>
+          <button title="下移" aria-label={'下移 '+track.title} disabled={confirm || i===queue.length-1} onClick={()=>move(i,i+1)}><ArrowDown size={16}/></button>
+          <button title="移出队列" aria-label={'移出队列 '+track.title} disabled={confirm}
+            onClick={()=>transport.dispatch('queueRemove',i)}><X size={16}/></button>
         </div>}
       </TrackList> : <>
         <StartList tracks={tracks} ctx={ctx}/>
-        <TrackList key="recent" tracks={tracks} ctx={ctx}/>
+        <TrackList key="recent" tracks={tracks} ctx={ctx} onSelecting={setSelecting} locked={confirm}/>
       </>}
   </>;
 }

@@ -30,6 +30,7 @@ export function usePlaybackBridge(popup, connected, local) {
     if (type === 'music-control' && data) transport.dispatch(data.action, data.value);
     if (type === 'ready' && id === 'music') sync();
     if (type === 'refresh-audio-access') local.invalidateAudio();
+    if (type === 'local-music-changed') void local.refreshLocalQueue();
     if (type === 'play' && Array.isArray(data)) local.playMusicTrack(...data);
     if (type === 'enqueueNext') local.enqueueNext(data);
     if (type === 'pause') local.pauseGlobalAudio();

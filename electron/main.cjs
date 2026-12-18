@@ -13,6 +13,7 @@ const { attachWebContentsSanitizer } = require('./services/domSanitizer.cjs');
 const { configurePlatformWindows } = require('./services/platformWindows.cjs');
 const { createPlatformFilter } = require('./services/platformFilter.cjs');
 const { StreamProxyServer } = require('./services/streamProxy.cjs');
+const { LocalMusic } = require('./services/localMusic.cjs');
 const { resolveEpisodeStream, cancelActiveSniff } = require('./services/sniffer.cjs');
 const { DownloadManager } = require('./services/downloader.cjs');
 const { mountIpc } = require('./ipc/index.cjs');
@@ -344,7 +345,9 @@ async function startHost() {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('windows:event', {type:'stats', stats});
   });
 
+  const localMusic = new LocalMusic(store.dataDir, () => streamProxy.port, () => modules.enabled('music'));
   streamProxy = new StreamProxyServer({
+    localMusic,
     imageDisk: createImageDisk(store.dataDir),
     shouldFilterM3u8Ads: () =>
       adBlockEnabled() && store.networkSettings.filterM3u8Ads,
@@ -376,7 +379,7 @@ async function startHost() {
     }
   });
 
-  const filterClean = createListFilter(streamProxy);
+  const filterClean = createListFilter(streamProxy,localMusic);
   const getWindow = sender => windows?.owner(sender) || mainWindow;
   windows = new ModuleWindows({
     store, modules, screen, getWindow, create:createAppWindow, load:loadApp, showMain: showMainWindow,
@@ -443,7 +446,7 @@ async function startHost() {
       windows:BrowserWindow.getAllWindows().length,
       guests:webContents.getAllWebContents().filter(w=>w.getType()==='webview').length,
     }),
-    store, modules, windows, streamProxy, downloadManager, filterClean,
+    store, modules, windows, streamProxy, localMusic, downloadManager, filterClean,
     BrowserWindow, session, dialog, shell, nativeTheme, getWindow,
     getAppIconPath, refreshTrayMenu, registerBossShortcut, triggerBossKey, syncAudio,
     resolveEpisodeStream, cancelActiveSniff,

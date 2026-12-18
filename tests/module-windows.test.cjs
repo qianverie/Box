@@ -235,3 +235,34 @@ test('music queue, EQ, quality and offset commands validate popup data and disca
     cookie:'secret',artists:[{id:'6',name:'artist',cookie:'secret'}]}});
   assert.deepEqual(main.messages.at(-1)[1].data.value,{id:'5',title:'song',artists:[{id:'6',name:'artist'}]});
 });
+
+test('radio and bulk queue commands validate the sender, local IDs and batch boundaries',async t => {
+  const {main,launch} = setup(t);
+  const {child} = await launch('music');
+  const other = await launch('comic');
+  const local = {id:'local-'+'a'.repeat(64),provider:'local',sourceId:'local',title:'本地歌曲'};
+  const track = {id:'102',title:'在线歌曲'};
+  const dirty = {...local,cookie:'secret',path:'C:\\secret\\song.mp3',playUrl:'secret',cover:'file:///secret'};
+  const before = main.messages.length;
+  const start = {action:'startRadio',value:{userId:'42',tracks:[track],index:0}};
+  other.child('music-control',start);
+  for (const [action,value] of [
+    ['queueRemoveMany',[]],['queueRemoveMany',[0,1.1]],['queueRemoveMany',[-1]],
+    ['queueAppend',{...local,id:'local-a'}],['queueAppend',{...local,provider:'netease'}],
+    ['startRadio',{userId:'42',tracks:[local]}],['startRadio',{userId:'42',tracks:[track],index:1}],
+    ['startRadio',{userId:'0',tracks:[track]}],['startRadio',{userId:'wrong',tracks:[track]}],
+  ]) child('music-control',{action,value});
+  child('play',[{...local,id:'local-../secret'}]);
+  assert.equal(main.messages.length,before);
+  for (const data of [start,{action:'queueRemoveMany',value:[3,0,1]},
+    {action:'stopRadio',value:undefined},{action:'retryRadio',value:undefined}]) {
+    child('music-control',data);
+    assert.deepEqual(main.messages.at(-1)[1].data,data);
+  }
+  child('music-control',{action:'queueAppend',value:[dirty,track]});
+  assert.deepEqual(main.messages.at(-1)[1].data.value,[local,track]);
+  child('play',[dirty,[track,dirty],1]);
+  assert.deepEqual(main.messages.at(-1)[1].data,[local,[track,local],1]);
+  child('enqueueNext',dirty);
+  assert.deepEqual(main.messages.at(-1)[1].data,local);
+});

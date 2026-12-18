@@ -1,6 +1,6 @@
 // Adapted from Nemu Music's slimSong / saveResume / restoreResume and playNext.
 // The main window alone owns playback. Never persist a resolved stream, cookie or local proxy URL.
-import { EQ_FREQUENCIES, EQ_PRESETS, validGain } from './equalizer.mjs';
+import { EQ_FREQUENCIES, EQ_PRESETS, validGain, localMusicUrl } from './equalizer.mjs';
 
 export const SESSION_KEY = 'interlude.music.session.v1';
 const PREFS_KEY = 'interlude.music.controls.v1';
@@ -14,6 +14,44 @@ const identifier = value => {
   return s && s.length === String(value).length && !/[\s/?#&:]/.test(s) ? s : '';
 };
 const position = value => Number.isFinite(value) && value > 0 && value < 86400 ? Math.floor(value) : 0;
+
+export const isLocalTrack = track => track?.provider === 'local' && track.sourceId === 'local' &&
+  typeof track.id === 'string' && /^local-[0-9a-f]{64}$/.test(track.id);
+export const localCandidate = track => track?.provider === 'local' || track?.sourceId === 'local' ||
+  (typeof track?.id === 'string' && track.id.startsWith('local-'));
+
+// Keep even old or malformed imports from putting filesystem paths in the
+// session, listening history or window messages. The ID alone selects a file.
+function localText(value) {
+  const label = text(value).trim();
+  return /(?:\\|[a-z]:\/|^(?:\/|~\/)|(?:https?|file):\/\/|(?:^|\/)\.\.\/)/i.test(label) ? '' : label;
+}
+
+const localArt = url => typeof url === 'string' && /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/local-art\/[a-f0-9]{48}$/.test(url) ? url : '';
+
+export function localTrack(track, runtime = true) {
+  if (!isLocalTrack(track)) return null;
+  return {
+    id:track.id, sourceId:'local', provider:'local', sourceName:'本地音乐',
+    title:localText(track.title) || '本地音乐', artist:localText(track.artist), album:localText(track.album),
+    ...(runtime && track.cover !== undefined && {cover:localArt(track.cover)}),
+    ...(runtime && track.unavailable && {unavailable:true}),
+    durationSec:position(track.durationSec), queuedNext:track.queuedNext === true,
+  };
+}
+
+export async function resolveLocalTrack(track) {
+  if (!isLocalTrack(track)) return {ok:false,reason:'本地歌曲编号无效，请重新导入'};
+  try {
+    const result = await window.animeBox.localMusic.resolve(track.id);
+    if (result?.ok && localMusicUrl(result.playUrl)) {
+      const {playUrl,cover,lyric,tlyric,format,br,level} = result;
+      return {ok:true,playUrl,cover:localArt(cover),lyric,tlyric,format,br,level,resolvedVia:'local'};
+    }
+    if (result?.ok === false && localText(result.reason)) return {ok:false,reason:localText(result.reason)};
+  } catch { /* Filesystem exceptions can contain the original path. */ }
+  return {ok:false,reason:'本地歌曲无法播放，请检查文件后重试'};
+}
 
 // Persist only the public CDN image name. The loopback port, query strings,
 // playback URLs and login data must never become part of a saved cover.
@@ -36,12 +74,55 @@ function coverReference(song) {
 
 // Share in-flight reads only. A failed response is retryable on the next visit.
 const batches = new Map();
+let pendingIndex;
+export function readLocalIndex(refresh = false) {
+  const local = window.animeBox?.localMusic;
+  if (!local?.list) return null;
+  if (pendingIndex && !refresh) return pendingIndex;
+  const job = Promise.resolve().then(() => local.list())
+    .then(data => new Map(data.tracks.filter(isLocalTrack).map(row => [row.id,localTrack(row)])))
+    .catch(() => null).finally(() => { if (pendingIndex === job) pendingIndex = null; });
+  pendingIndex = job;
+  return job;
+}
+
+function localRow(song, entry) {
+  const next = entry ? {...entry,cover:entry.cover || '',queuedNext:song.queuedNext === true}
+    : {...song,cover:'',unavailable:true};
+  return ['title','artist','album','durationSec','cover','unavailable'].some(key => song[key] !== next[key]) ? next : song;
+}
+
+export function refreshLocalRows(songs, index, requested) {
+  let changed = false;
+  const next = songs.map(song => {
+    if (!isLocalTrack(song) || !requested.has(song.id)) return song;
+    const row = localRow(song,index.get(song.id));
+    if (row !== song) changed = true;
+    return row;
+  });
+  return changed ? next : songs;
+}
+
 export function requestCovers(songs, onKnown) {
+  const remote = requestOnlineCovers(songs,onKnown);
+  if (!songs.some(song => isLocalTrack(song) && song.cover === undefined)) return remote;
+  // Only restored songs lack an explicit cover field. Never send file IDs
+  // to a cloud endpoint or resolve an audio stream just to restore artwork.
+  const pending = readLocalIndex();
+  if (!pending) return remote;
+  const known = pending.then(rows => rows ? new Map(songs
+    .filter(isLocalTrack).map(song => [song.id,rows.get(song.id)])) : new Map());
+  if (!remote) return known;
+  return Promise.all([known.then(rows => { onKnown?.(rows); return rows; }),remote])
+    .then(([a,b]) => new Map([...a,...b]));
+}
+
+function requestOnlineCovers(songs, onKnown) {
   const api = window.animeBox?.music;
   if (!api?.trackCovers) return null;
   const missing = new Map();
   for (const song of songs) {
-    if (song?.cover || song?.requiresSearch || !/^[1-9]\d*$/.test(String(song?.id))) continue;
+    if (song?.cover || song?.requiresSearch || localCandidate(song) || !/^[1-9]\d*$/.test(String(song?.id))) continue;
     const item = slimSong(song);
     if (!item || !Number.isSafeInteger(Number(item.id))) continue;
     const {id,coverRef} = item;
@@ -77,6 +158,12 @@ export function applyCovers(songs,covers) {
   if (!covers.size) return songs;
   let changed=false;
   const updated=songs.map(song=>{
+    if (isLocalTrack(song)) {
+      if (song.cover !== undefined || !covers.has(song.id)) return song;
+      const row = localRow(song,covers.get(song.id));
+      if (row !== song) changed = true;
+      return row;
+    }
     if (song.cover || song.requiresSearch) return song;
     const art=covers.get(String(song.id));
     if (!art || !slimSong(song)) return song;
@@ -87,6 +174,7 @@ export function applyCovers(songs,covers) {
 }
 
 function slimSong(song) {
+  if (localCandidate(song)) return localTrack(song,false);
   const id = identifier(song?.id);
   if (!id || !text(song.title)) return null;
   if (song.provider && !['netease','netease-direct'].includes(song.provider)) return null;
@@ -107,6 +195,12 @@ function slimSong(song) {
 // Legacy entries may gain their first artist and album identifiers from the
 // metadata lookup. Only copy the public credits from a resolved stream.
 export function fillCredits(track, resolved) {
+  if (isLocalTrack(track)) {
+    const cover = localArt(resolved.cover);
+    if (!track.unavailable && cover === track.cover) return track;
+    const {unavailable,...available} = track;
+    return {...available,cover};
+  }
   const updates = {};
   if (!track.cover && resolved.cover && coverReference(resolved)) updates.cover=resolved.cover;
   if (!track.artists?.length && resolved.artists?.length) {
@@ -277,7 +371,7 @@ export function createPlayHistory() {
       while (heard.length) {
         const last = heard.pop();
         if (same(last, songs[index])) continue;
-        const at = songs.findIndex(song => same(song, last));
+        const at = songs.findIndex(song => same(song, last) && queuePlayable(song));
         if (at >= 0) return at;
       }
       return null;
@@ -300,18 +394,24 @@ export function editQueue(queue, action, value) {
   if (action === 'queueClear') return {songs:[], index:0};
   if (action === 'queueAppend') {
     const incoming = Array.isArray(value) ? value : [value];
+    if (incoming.length > 10000) return queue;
     const items = [];
     for (const item of incoming) {
       const song = slimSong(item);
       if (!song) continue;
-      items.push({...song, queuedNext:false, cover:text(item.cover, 2048), rawCover:text(item.rawCover, 2048)});
+      const row = isLocalTrack(song) ? localTrack(item)
+        : {...song,cover:text(item.cover, 2048),rawCover:text(item.rawCover, 2048)};
+      items.push({...row, queuedNext:false});
     }
     if (items.length) return {songs:songs.concat(items), index};
   }
-  if (action === 'queueRemove' && valid(value)) {
-    const next = songs.slice();
-    next.splice(value, 1);
-    return {songs:next, index:Math.max(0, Math.min(index - Number(value < index), next.length - 1))};
+  if (action === 'queueRemove' || action === 'queueRemoveMany') {
+    const indices = action === 'queueRemove' ? [value] : value;
+    if (!Array.isArray(indices) || !indices.length || indices.length > 10000 || !Array.from(indices).every(valid)) return queue;
+    const removed = new Set(indices);
+    const next = songs.filter((_,i) => !removed.has(i));
+    const before = [...removed].filter(i => i < index).length;
+    return {songs:next, index:Math.max(0, Math.min(index - before, next.length - 1))};
   }
   if (action === 'queueMove' && valid(value?.from) && valid(value.to) && value.from !== value.to) {
     const {from, to} = value;
@@ -324,11 +424,41 @@ export function editQueue(queue, action, value) {
   return queue;
 }
 
-export function stepIndex(songs,index,delta,mode,random = Math.random) {
-  if (delta === 1 && songs[index+1]?.queuedNext) return index+1;
-  if (mode === 'shuffle' && delta === 1 && songs.length > 1) {
-    const n = Math.floor(random() * (songs.length-1));
-    return n >= index ? n+1 : n;
+// An FM feed only grows at its forward edge. Evict old rows, never the
+// current or upcoming rows, and remember a longer bounded window of IDs.
+export function extendRadio(queue, rows, seen) {
+  const capacity = MAX_TRACKS - (queue.songs.length - queue.index);
+  if (!Array.isArray(rows) || capacity <= 0) return null;
+  const blocked = new Set([...seen,...queue.songs.map(song => String(song.id))]);
+  const accepted = [];
+  for (const row of rows) {
+    const id = String(row?.id);
+    if (!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id)) || blocked.has(id) ||
+        row.requiresSearch || localCandidate(row) || !slimSong(row)) continue;
+    accepted.push(row);
+    blocked.add(id);
+    if (accepted.length >= capacity) break;
   }
-  return (index+delta+songs.length) % songs.length;
+  if (!accepted.length) return null;
+  const next = editQueue(queue,'queueAppend',accepted);
+  const discard = Math.max(0,next.songs.length - MAX_TRACKS);
+  for (const row of accepted) seen.add(String(row.id));
+  while (seen.size > MAX_TRACKS * 4) seen.delete(seen.values().next().value);
+  return {songs:next.songs.slice(discard),index:next.index - discard};
+}
+
+export const queuePlayable = song => !!song && !(isLocalTrack(song) && song.unavailable);
+
+export function stepIndex(songs,index,delta,mode,random = Math.random) {
+  if (delta === 1 && songs[index+1]?.queuedNext && queuePlayable(songs[index+1])) return index+1;
+  if (mode === 'shuffle' && delta === 1 && songs.length > 1) {
+    const eligible = [];
+    songs.forEach((song,i) => { if (i !== index && queuePlayable(song)) eligible.push(i); });
+    if (eligible.length) return eligible[Math.floor(random() * eligible.length)];
+  }
+  for (let offset=1;offset<=songs.length;offset++) {
+    const at = (index+delta*offset+songs.length) % songs.length;
+    if (queuePlayable(songs[at])) return at;
+  }
+  return -1;
 }

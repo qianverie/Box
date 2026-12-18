@@ -1,7 +1,7 @@
 const { songId, mediaUrl, coverUrl } = require('./neteaseMedia.cjs');
 const {
   NETEASE_BASE, fetchJson, buildCookieHeader, neteaseRequest, neteaseError,
-  wrapImg, neteaseId, requireId, verifyMusicAccount,
+  wrapImg, neteaseId, requireId, requireAccountOwner, verifyMusicAccount,
 } = require('./musicNetease.cjs');
 
 const text = value => typeof value === 'string' ? value.trim() : '';
@@ -79,6 +79,7 @@ function artistItem(raw, proxy) {
     cover:wrapImg(raw.picUrl || raw.img1v1Url || raw.cover, proxy),
     description:text(raw.briefDesc) || text(raw.description),
     albumSize:count(raw.albumSize), musicSize:count(raw.musicSize),
+    ...(typeof raw.followed === 'boolean' && {saved:raw.followed}),
   };
 }
 
@@ -90,6 +91,7 @@ function albumItem(raw, proxy) {
     cover:wrapImg(raw.picUrl || raw.blurPicUrl, proxy),
     publishTime:count(raw.publishTime), description:text(raw.description) || text(raw.briefDesc),
     trackCount:count(raw.size),
+    ...(typeof raw.isSub === 'boolean' && {saved:raw.isSub}),
   };
 }
 
@@ -145,6 +147,35 @@ async function fetchMusicCatalog(params, proxy, auth) {
   return {items, total, more};
 }
 
+// A single-item status request must distinguish "unknown" from "not saved".
+async function fetchSavedMusic(params, proxy, auth, checkCurrent) {
+  const {kind, userId, id, offset = 0, limit = 20} = params || {};
+  requireAccountOwner(auth, userId);
+  if (!['artist','album'].includes(kind)) throw Error('请选择收藏专辑或关注歌手');
+  const isAlbum = kind === 'album';
+  const target = id === undefined ? '' : requireId(id, isAlbum ? '专辑' : '歌手');
+  if (!target) checkPage(offset, limit);
+  await verifyMusicAccount(auth, checkCurrent);
+  if (target) {
+    const path = isAlbum ? '/weapi/album/detail/dynamic' : '/weapi/artist/detail/dynamic';
+    const data = await neteaseRequest(path, {id:Number(target)}, auth.cookie);
+    checkCurrent?.();
+    const saved = isAlbum ? data.isSub : data.followed;
+    if (typeof saved !== 'boolean') throw Error('网易云未返回收藏或关注状态，请刷新重试');
+    return {saved};
+  }
+  const path = isAlbum ? '/weapi/album/sublist' : '/weapi/artist/sublist';
+  const result = await neteaseRequest(path, {offset, limit, total:true}, auth.cookie);
+  checkCurrent?.();
+  if (!Array.isArray(result.data)) throw Error('未能读取网易云收藏列表，请稍后重试');
+  const map = isAlbum ? albumItem : artistItem;
+  const items = result.data.filter(named).map(raw => ({...map(raw, proxy), saved:true}));
+  const end = offset + result.data.length;
+  const total = result.count == null ? end : count(result.count);
+  const more = result.hasMore ?? result.more ?? (result.count == null ? result.data.length === limit : end < total);
+  return {items, total, more:more === true && result.data.length > 0};
+}
+
 async function fetchNeteaseArtistAlbums(params, proxy, auth) {
   const {offset = 0, limit = 100} = params || {};
   const id = requireId(params?.id, '歌手');
@@ -194,7 +225,7 @@ async function fetchNeteaseAlbumDetail(input, proxy, auth) {
   return {album, tracks};
 }
 
-async function fetchNeteaseUserPlaylists(uid, cookie, proxy, checkCurrent) {
+async function readUserPlaylists(uid, cookie, checkCurrent, {forOrdering = false, includeVideo = forOrdering} = {}) {
   if (!uid) return [];
   const userId = requireId(uid, '用户');
   const limit = 60;
@@ -202,20 +233,27 @@ async function fetchNeteaseUserPlaylists(uid, cookie, proxy, checkCurrent) {
   for (let offset = 0; ; ) {
     checkCurrent?.();
     const result = await neteaseRequest('/weapi/user/playlist', {
-      uid:Number(userId), limit, offset, includeVideo:false,
+      uid:Number(userId), limit, offset, includeVideo,
     }, cookie);
     checkCurrent?.();
     if (!Array.isArray(result.playlist)) throw Error('无法读取网易云歌单列表');
     const before = lists.size;
     for (const raw of result.playlist) {
       const id = neteaseId(raw?.id);
-      if (id && !lists.has(id)) lists.set(id, playlistItem(raw, proxy));
+      if (!id || (forOrdering && lists.has(id))) throw Error('网易云歌单编号缺失或重复，请刷新后重试');
+      if (!lists.has(id)) lists.set(id, raw);
     }
     const size = result.playlist.length;
-    if (!size || lists.size === before || result.more === false || (!result.more && size < limit)) break;
+    if (result.more === false || (!result.more && size < limit)) break;
+    if (!size || lists.size === before) throw Error('网易云歌单未完整载入，请刷新后重试');
     offset += size;
   }
   return [...lists.values()];
+}
+
+async function fetchNeteaseUserPlaylists(uid, cookie, proxy, checkCurrent) {
+  const lists = await readUserPlaylists(uid, cookie, checkCurrent);
+  return lists.map(raw => playlistItem(raw, proxy));
 }
 
 function parseNeteasePlaylistId(idOrUrl) {
@@ -324,7 +362,7 @@ async function fetchMusicRelated(params, proxy, auth, checkCurrent) {
 }
 
 module.exports = {
-  fetchTrackCovers,
+  fetchTrackCovers, fetchSavedMusic, readUserPlaylists,
   normalizeTrack, playlistItem, requestPlaylist, playlistIds,
   fetchMusicCatalog, fetchNeteaseArtistDetail, fetchNeteaseArtistAlbums, fetchNeteaseAlbumDetail, fetchMusicRelated,
   fetchNeteaseUserPlaylists, fetchNeteasePlaylistDetail, parseNeteasePlaylistId,

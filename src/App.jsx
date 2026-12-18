@@ -146,6 +146,7 @@ function Workspace({ boot }) {
 
   useWindowEvent(({type, section, stats}) => {
     if (type === 'stats') setAdblockStats(stats);
+    if (type === 'local-music-changed') data.reload(['favorites']);
     if (type !== 'refresh') return;
     if (section === 'history' || section === 'favorites') data.reload([section]);
     else if (section === 'catalogues') data.reload(['sources']);

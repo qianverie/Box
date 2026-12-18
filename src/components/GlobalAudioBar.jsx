@@ -1,4 +1,4 @@
-import { restoreControls, saveControls, saveSession, resumeSecond } from '../modules/music/playbackMemory.mjs';
+import { restoreControls, saveControls, saveSession, resumeSecond, isLocalTrack } from '../modules/music/playbackMemory.mjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -56,8 +56,10 @@ export default function GlobalAudioBar({
   const [controls] = useState(restoreControls);
   const [volume, setVolume] = useState(controls.volume);
   const [muted, setMuted] = useState(controls.muted);
-  const [loopMode, setLoopMode] = useState(controls.mode);
-  useEffect(() => saveControls(loopMode,volume,muted), [loopMode,volume,muted]);
+  const [savedMode, setLoopMode] = useState(controls.mode);
+  const radioActive = React.useSyncExternalStore(transport.subscribe, () => !!transport.snapshot()?.radioActive);
+  const loopMode = radioActive ? 'list' : savedMode;
+  useEffect(() => saveControls(savedMode,volume,muted), [savedMode,volume,muted]);
   const [collapsed, setCollapsed] = useState(false);
   const [queueOpen, setQueueOpen] = useState(false);
   const [sleepMin, setSleepMin] = useState(0);
@@ -138,6 +140,7 @@ export default function GlobalAudioBar({
   }, [useFloatingMode, hideControls, !!queue[currentIndex]]);
 
   const track = queue[currentIndex] || null;
+  const isLocal = isLocalTrack(track);
   const playUrl = resolvedTrack?.playUrl || '';
   const routable = !playUrl || transport?.spectrum.canEqualize(playUrl);
 
@@ -176,6 +179,15 @@ export default function GlobalAudioBar({
     notifyLine.current?.(audioRef.current?.currentTime || 0);
   }, [line, lyrics, lyricOffset]);
 
+  const play = audio => {
+    audio.play().catch(error => {
+      if (error?.name === 'AbortError' || audio !== audioRef.current ||
+          !audio.paused || audio.getAttribute('src') !== playUrl) return;
+      setPlaying(false);
+      onPlaybackFailure?.(playUrl,audio.currentTime,'blocked');
+    });
+  };
+
   React.useLayoutEffect(() => {
     const audio = audioRef.current;
     if (!audio) {
@@ -199,9 +211,7 @@ export default function GlobalAudioBar({
     setCurrentTime(resumeAt);
     const start = () => {
       if (resolvedTrack.autoPlay === false || document.documentElement.hasAttribute('data-boss-hidden')) return;
-      audio.play().catch(() => {
-        if (audio === audioRef.current && audio.paused) setPlaying(false);
-      });
+      play(audio);
     };
     const ready = () => {
       const seek = resolvedTrack.switching && Number.isFinite(audio.duration)
@@ -242,7 +252,10 @@ export default function GlobalAudioBar({
     if (resolvedTrack?.loading) return transport?.pauseGlobalAudio?.();
     if (!playUrl) return onResume?.();
     if (!audio) return;
-    if (audio.paused) audio.play().catch(() => {});
+    if (audio.paused) {
+      if (transport.snapshot()?.radioWaiting) transport.pauseGlobalAudio?.();
+      play(audio);
+    } else if (transport.pauseGlobalAudio) transport.pauseGlobalAudio();
     else audio.pause();
   };
 
@@ -290,6 +303,11 @@ export default function GlobalAudioBar({
 
 
   const cycleLoop = () => {
+    if (radioActive) {
+      transport.dispatch('stopRadio');
+      setLoopMode('one');
+      return;
+    }
     setLoopMode((m) => (m === 'list' ? 'one' : m === 'one' ? 'shuffle' : 'list'));
   };
 
@@ -331,9 +349,9 @@ export default function GlobalAudioBar({
     }
   }));
   React.useLayoutEffect(() => {
-    transport?.publish({ id:track?.id, playing, time:!playUrl ? resumeAt : currentTime,
+    transport?.publish({ id:track?.id, isLocal, playing, time:!playUrl ? resumeAt : currentTime,
       duration:playUrl && Number.isFinite(duration) ? duration : 0, volume, muted, loopMode, sleepRemainingSec });
-  }, [transport,track?.id,playing,currentTime,duration,playUrl,resumeAt,volume,muted,loopMode,sleepRemainingSec]);
+  }, [transport,track?.id,isLocal,playing,currentTime,duration,playUrl,resumeAt,volume,muted,loopMode,sleepRemainingSec]);
 
   if (!track || (dormant && !isMusicDomain)) return null;
 
@@ -384,7 +402,7 @@ export default function GlobalAudioBar({
           const audio = e.currentTarget;
           if (playUrl && audio.error && audio.getAttribute('src') === playUrl) {
             setPlaying(false);
-            onPlaybackFailure(playUrl, audio.currentTime);
+            onPlaybackFailure(playUrl, audio.currentTime, audio.error.code === 2 ? 'network' : 'media');
           }
         }}
         onPlay={() => setPlaying(true)}
@@ -404,9 +422,11 @@ export default function GlobalAudioBar({
           if (Date.now() - lastWrite.current >= 5000) persist();
         }}
         onEnded={() => {
-          if (loopMode === 'one' && !queue[currentIndex+1]?.queuedNext && audioRef.current) {
+          const next = queue[currentIndex+1];
+          if (loopMode === 'one' && !transport.snapshot()?.radioActive && !track.unavailable &&
+              !(next?.queuedNext && !next.unavailable) && audioRef.current) {
             audioRef.current.currentTime = 0;
-            audioRef.current.play().catch(() => {});
+            play(audioRef.current);
           } else {
             onNext?.(loopMode);
           }

@@ -15,7 +15,26 @@ function validRect(r) {
 }
 
 // Queue edits never need a playable URL, authorization, or arbitrary provider data.
+const localCandidate = track => track?.provider === 'local' || track?.sourceId === 'local' ||
+  (typeof track?.id === 'string' && track.id.startsWith('local-'));
 function queueTrack(track) {
+  if (localCandidate(track)) {
+    if (track.provider !== 'local' || track.sourceId !== 'local' || typeof track.id !== 'string' ||
+        !/^local-[0-9a-f]{64}$/.test(track.id)) return null;
+    const song = {id:track.id,provider:'local',sourceId:'local'};
+    for (const key of ['title','artist','album']) {
+      const label = typeof track[key] === 'string' ? track[key].trim().slice(0,180) : '';
+      if (label && !/(?:\\|[a-z]:\/|^(?:\/|~\/)|(?:https?|file):\/\/|(?:^|\/)\.\.\/)/i.test(label)) song[key] = label;
+    }
+    song.title ||= '本地音乐';
+    if (typeof track.cover === 'string' && /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/local-art\/[a-f0-9]{48}$/.test(track.cover)) {
+      song.cover = track.cover;
+    }
+    if (Number.isFinite(track.durationSec)) song.durationSec = track.durationSec;
+    if (track.queuedNext === true) song.queuedNext = true;
+    if (track.unavailable === true) song.unavailable = true;
+    return song;
+  }
   const id = songId(track);
   if (!id || typeof track.title !== 'string' || !track.title.trim()) return null;
   const song = {id, title:track.title.slice(0,180)};
@@ -43,8 +62,17 @@ function queueTrack(track) {
 
 function musicControl({action, value}) {
   const index = n => Number.isSafeInteger(n) && n >= 0;
-  if (['toggle','prev','next','order','mute','sleep','queueClear','recentClear'].includes(action)) {
+  if (['toggle','prev','next','order','mute','sleep','queueClear','recentClear','stopRadio','retryRadio'].includes(action)) {
     return {action, value:undefined};
+  }
+  if (action === 'startRadio') {
+    if (!Array.isArray(value?.tracks) || value.tracks.length > 200 ||
+        !['number','string'].includes(typeof value.userId) || !/^[1-9]\d*$/.test(value.userId) ||
+        !Number.isSafeInteger(Number(value.userId))) return;
+    const tracks = Array.from(value.tracks,queueTrack);
+    if (!tracks.every(track => track && !localCandidate(track))) return;
+    if (value.index !== undefined && (!index(value.index) || value.index >= Math.max(1,tracks.length))) return;
+    return {action,value:{tracks,userId:value.userId,...(value.index !== undefined && {index:value.index})}};
   }
   if ((action === 'volume' || action === 'seek') &&
       Number.isFinite(value) && value >= 0 && value <= (action === 'volume' ? 1 : 86400)) return {action,value};
@@ -56,6 +84,8 @@ function musicControl({action, value}) {
     return {action, value:{index:value.index, gain:value.gain}};
   }
   if (action === 'queueRemove' && index(value)) return {action,value};
+  if (action === 'queueRemoveMany' && Array.isArray(value) && value.length && value.length <= 10000 &&
+      Array.from(value).every(index)) return {action,value};
   if (action === 'queueMove' && index(value?.from) && index(value.to)) {
     return {action, value:{from:value.from, to:value.to}};
   }
@@ -339,10 +369,24 @@ class ModuleWindows {
       case 'minimize': win.minimize(); break;
       case 'maximize': win.isMaximized() ? win.unmaximize() : win.maximize(); break;
       case 'pause': this.send(main, 'windows:event', { type:'pause' }); break;
-      case 'play':
-      case 'enqueueNext':
-        if (entry.id === 'music') this.send(main, 'windows:event', { type:action, data });
+      case 'play': {
+        if (entry.id !== 'music' || !Array.isArray(data)) return false;
+        const args = data.slice(0,4);
+        if (localCandidate(args[0])) args[0] = queueTrack(args[0]);
+        if (!args[0]) return false;
+        if (Array.isArray(args[1]) && args[1].some(localCandidate)) {
+          args[1] = args[1].map(item => localCandidate(item) ? queueTrack(item) : item);
+          if (args[1].includes(null)) return false;
+        }
+        this.send(main, 'windows:event', {type:action,data:args});
         break;
+      }
+      case 'enqueueNext': {
+        if (entry.id !== 'music') return false;
+        const row = localCandidate(data) ? queueTrack(data) : data;
+        if (row) this.send(main, 'windows:event', {type:action,data:row});
+        break;
+      }
       case 'music-control': {
         if (entry.id !== 'music' || !data || typeof data.action !== 'string') return false;
         const control = musicControl(data);

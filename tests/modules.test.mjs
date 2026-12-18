@@ -16,10 +16,11 @@ const loaders = Object.fromEntries(manifests.map(m => [m.id, () => assert.fail('
 const registry = createRegistry(manifests, loaders);
 const go = (state, ...args) => navigate(registry, state, ...args);
 
-test('playlist management remains reachable inside playback without a duplicate tab', () => {
+test('the music library owns the download centre without duplicating the playback shelf', () => {
   const music = registry.list.find(mod => mod.id === 'music');
-  assert.deepEqual(music.tabs.map(tab=>tab.id), ['flow','discover','search','downloads']);
-  assert.deepEqual(music.tabs[0].subpages, ['library']);
+  assert.deepEqual(music.tabs.map(tab=>tab.id), ['flow','discover','search','library']);
+  assert.deepEqual(music.tabs[3].subpages, ['downloads']);
+  assert.equal(go(initialRoute,'music','downloads').pages.music,'downloads');
   assert.equal(go(initialRoute, 'music', 'library').pages.music, 'library');
 });
 

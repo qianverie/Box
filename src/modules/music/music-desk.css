@@ -127,3 +127,25 @@ button.mp-primary:hover {opacity:.84;}
 }
 @keyframes mp-enter {from{clip-path:polygon(100% 0,100% 0,100% 100%,85% 100%)}to{clip-path:polygon(0 0,100% 0,100% 100%,0 100%)}}
 @keyframes mp-fade {from{opacity:.4}}
+.mp-assets,.mp-asset-view,.mp-local {display:grid;gap:24px;min-width:0;grid-template-columns:minmax(0,1fr)}
+.mp-assets {color:var(--mp-fg)}
+.mp-assets > .mp-strip:first-child {padding-bottom:10px;border-bottom:1px solid var(--mp-line)}
+.mp-assets .mp-tabs {border-bottom:0}
+.mp-assets .mp-tabs button {height:46px}
+.mp-assets .mp-tabs button[aria-pressed=true] {box-shadow:none;background:var(--mp-fg);color:var(--mp-bg);
+  clip-path:polygon(0 0,100% 0,100% calc(100% - 9px),calc(100% - 9px) 100%,0 100%)}
+.mp-local-filter,.mp-radio,.mp-keys>div {display:flex;align-items:center;gap:16px;border-bottom:1px solid var(--mp-line);min-height:52px}
+.mp-radio {background:var(--mp-soft);padding-inline:17px;color:var(--mp-fg);flex-wrap:wrap}
+.mp-radio strong,.mp-keys dt {flex:1}
+.mp-radio button,.mp-local-filter input,.mp-local-filter select {color:inherit;background:none;padding:9px 4px}
+.mp-radio button {font-weight:600;cursor:pointer}
+.mp-radio button:hover {text-decoration:underline;text-underline-offset:5px}
+.mp-local-filter input {min-width:0;flex:1;user-select:text}
+.mp-local-filter label {position:relative}
+.mp-local-filter select {cursor:pointer;}
+.mp-local-filter option {background:var(--mp-bg);color:var(--mp-fg)}
+.mp-local-filter span {color:var(--mp-muted);font-variant-numeric:tabular-nums}
+.mp-local-note {color:var(--mp-muted);font-size:14px;line-height:1.4}
+.mp-local {gap:14px}
+.mp-keys kbd {font-family:inherit;background:var(--mp-soft);padding:5px 12px;font-weight:650}
+@media (max-width:820px){.mp-assets .mp-tabs button {font-size:14px;padding-inline:9px;gap:6px}}

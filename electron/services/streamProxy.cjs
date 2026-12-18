@@ -93,6 +93,7 @@ class StreamProxyServer {
     this.maxImageCacheBytes = 64 * 1024 * 1024;
     this.imageCacheBytes = 0;
     this.imageDisk = options.imageDisk;
+    this.localMusic = options.localMusic;
     this.imageCaches = new Map(IMAGE_MODULES.map(id => [id, this._imageCacheFor(id)]));
   }
 
@@ -394,6 +395,9 @@ class StreamProxyServer {
     }
 
     const reqUrl = new URL(req.url, `http://127.0.0.1:${this.port}`);
+    if (this.localMusic && reqUrl.pathname.startsWith('/local-')) {
+      return this.localMusic.serve(req,res,reqUrl.pathname);
+    }
     if (reqUrl.pathname === '/proxy-image') {
       return this._handleImageProxy(req, res, reqUrl);
     }

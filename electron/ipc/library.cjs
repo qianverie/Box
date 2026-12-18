@@ -1,7 +1,7 @@
 const { createProgress } = require('../services/progress.cjs');
 const { acknowledgeVideoEpisode, checkFavoritesUpdates } = require('../services/updater.cjs');
 
-function register(handle, { store, filterClean }, invoke) {
+function register(handle, { store, filterClean, localMusic }, invoke) {
   const progress = createProgress(store, invoke);
   const library = () => ({ favorites: filterClean(store.getFavorites()), history: filterClean(store.getHistory()) });
   handle('progress:canUndo', progress.canUndo);
@@ -17,9 +17,16 @@ function register(handle, { store, filterClean }, invoke) {
   });
 
   handle('favorites:list', () => filterClean(store.getFavorites()));
-  handle('favorites:upsert', (item) => filterClean(
-    item?.watchedEpisode ? acknowledgeVideoEpisode(store, item) : store.upsertFavorite(item)
-  ));
+  handle('favorites:upsert', (item) => {
+    if (item?.mediaType==='music' && (item.sourceId==='local' || item.provider==='local')) {
+      const track=localMusic?.lookup(item.id);
+      if (!track) throw Error('本地歌曲已移除，请重新导入');
+      const {id,title,artist,album,durationSec}=track;
+      item={id,title,artist,album,durationSec,provider:'local',sourceId:'local',
+        mediaType:'music',category:'music',key:'music::local::'+id};
+    }
+    return filterClean(item?.watchedEpisode ? acknowledgeVideoEpisode(store, item) : store.upsertFavorite(item));
+  });
   handle('favorites:remove', (key) => filterClean(store.removeFavorite(key)));
   handle('favorites:checkUpdates', async () => {
     const res = await checkFavoritesUpdates(store);

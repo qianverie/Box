@@ -517,3 +517,211 @@ test('metadata timeout retries only the missing batch and mobile share links kee
   assert.equal(invalid.code,'quality');
   assert.equal(calls.length,3);
 });
+
+test('saved albums and followed artists expose cards, pagination and explicit per-item state only to their owner', async t => {
+  const {api, calls} = musicApi(t, path => {
+    switch (path) {
+      case '/weapi/nuser/account/get': return {code:200, profile:{userId:13}};
+      case '/weapi/album/sublist': return {code:200, data:[album], count:2, hasMore:false};
+      case '/weapi/artist/sublist': return {code:200, data:[artist], count:3, hasMore:true};
+      case '/weapi/album/detail/dynamic': return {code:200, isSub:false};
+      case '/weapi/artist/detail/dynamic': return {code:200, followed:true};
+      default: throw Error('unexpected request');
+    }
+  },account);
+  const read = (kind, params) => api.saved({kind,userId:13,...params});
+  for (const invalid of [{userId:98}, {kind:'song'}, {id:0}, {offset:-2}, {limit:101}]) {
+    await assert.rejects(read('album', invalid),/切换|选择|编号|分页/);
+  }
+  assert.equal(calls.length,0);
+  const albums = await read('album');
+  assert.deepEqual([albums.items[0].id,albums.items[0].artist,albums.items[0].cover,albums.items[0].saved],
+    ['56',artist.name,cover,true]);
+  assert.deepEqual([albums.total,albums.more],[2,false]);
+  const artists = await read('artist',{limit:1});
+  assert.deepEqual([artists.items[0].id,artists.items[0].saved,artists.more,artists.total],['34',true,true,3]);
+  assert.deepEqual(await read('artist',{id:'34'}),{saved:true});
+  assert.deepEqual(await read('album',{id:56}),{saved:false});
+  assert.doesNotMatch(JSON.stringify([albums,artists]),/fixture-only/);
+  await api.neteaseLogout();
+  await assert.rejects(read('artist'), /登录/);
+});
+
+test('unavailable subscription state stays unknown and late pages are discarded on logout', async t => {
+  let release, started;
+  const waiting = new Promise(done => {started=done;});
+  const {api} = musicApi(t, path => {
+    if (path.endsWith('/nuser/account/get')) return {code:200,profile:{userId:13}};
+    if (path.endsWith('/detail/dynamic')) return {code:200};
+    started();
+    return new Promise(done => {release=done;});
+  },account);
+  await assert.rejects(api.saved({kind:'album',userId:'13',id:56}),/状态/);
+  const pending = api.saved({kind:'album',userId:'13'});
+  await waiting;
+  await api.neteaseLogout();
+  release({code:200,data:[album],count:1});
+  await assert.rejects(pending,/切换/);
+});
+
+test('artist and album mutations require exact booleans and never target playlists', async () => {
+  const calls = [];
+  const engine = service('musicPlaylists', {
+    verifyMusicAccount:async auth => assert.equal(auth,account),
+    neteaseRequest:async (path, params, cookie, options) => {
+      assert.equal(cookie,account.cookie);
+      assert.equal(options?.write,true);
+      calls.push([path,params]);
+      return {code:200};
+    },
+  });
+  const apply = (action,id,liked,userId=13) => engine.manageMusicCloud({action,id,liked,userId},account);
+  for (const action of ['artist','album']) {
+    await assert.rejects(apply(action,56,'false'),/选择/);
+    await assert.rejects(apply(action,'1&extra',true),/编号/);
+    await assert.rejects(apply(action,34,true,14),/切换/);
+    for (const liked of [true,false]) assert.deepEqual(await apply(action,action === 'artist' ? 34 : 56,liked), {ok:true});
+  }
+  assert.deepEqual(calls,[
+    ['/weapi/artist/sub',{artistId:34,artistIds:'[34]'}],
+    ['/weapi/artist/unsub',{artistId:34,artistIds:'[34]'}],
+    ['/weapi/album/sub',{id:56}],
+    ['/weapi/album/unsub',{id:56}],
+  ]);
+});
+
+test('playlist ordering protects special, subscribed and foreign slots, verifies the saved order and never replays', async () => {
+  const own = {userId:13,creator:{userId:13},subscribed:false,specialType:0};
+  const initial = [
+    {...own,id:1,specialType:5}, {...own,id:2}, {...own,id:3,subscribed:true},
+    {...own,id:4}, {...own,id:5,creator:{userId:99},userId:99},
+  ];
+  let lists = initial, persist = true, deny = false;
+  const writes = [];
+  const engine = service('musicPlaylists', {
+    verifyMusicAccount:async () => {},
+    neteaseRequest:async (path, data, cookie, opts) => {
+      assert.equal(cookie, account.cookie);
+      if (path === '/weapi/user/playlist') {
+        assert.equal(data.uid,13);
+        assert.equal(typeof data.includeVideo,'boolean');
+        return {playlist:lists.slice(data.offset,data.offset+3),more:data.offset === 0};
+      }
+      assert.equal(path,'/weapi/playlist/order/update');
+      assert.equal(opts?.write,true);
+      writes.push(data);
+      if (deny) throw Object.assign(Error('denied'),{status:403});
+      if (persist) lists = JSON.parse(data.ids).map(id => lists.find(row => row.id === id));
+      return {code:200};
+    },
+  });
+  const before = [1,2,3,4,5], after = [1,4,3,2,5];
+  const apply = (ids,baseIds=before) => engine.manageMusicCloud({action:'orderLists',userId:'13',ids,baseIds},account);
+  for (const invalid of [[1,2,3,4], [1,2,2,4,5], [1,2,7,4,5]]) await assert.rejects(apply(invalid), /歌单/);
+  for (const locked of [[2,1,3,4,5], [1,3,2,4,5], [1,5,3,4,2]]) await assert.rejects(apply(locked),/普通歌单/);
+  await assert.rejects(apply(before,after),/刷新/);
+  assert.equal(writes.length,0);
+  assert.deepEqual(await apply(after),{ok:true});
+  assert.deepEqual(writes,[{ids:'[1,4,3,2,5]'}]);
+  await assert.rejects(apply(after),/刷新/);
+  persist = false;
+  await assert.rejects(apply(before,after), /未确认/);
+  deny = true;
+  await assert.rejects(apply(before,after), /不支持/);
+  assert.equal(writes.length,3);
+});
+
+test('visible playlist order is projected onto the full sequence with hidden video slots preserved', async () => {
+  const own = {userId:13, specialType:0, subscribed:false};
+  const video = id => ({...own, id, playlistType:'VIDEO'});
+  let full = [video(90), {...own,id:1,specialType:5}, {...own,id:2}, video(91),
+    {...own,id:3,subscribed:true}, {...own,id:4}, video(92)];
+  const writes = [];
+  const engine = service('musicPlaylists', {
+    verifyMusicAccount:async () => {},
+    neteaseRequest:async (path, data) => {
+      if (path === '/weapi/user/playlist') {
+        const rows = data.includeVideo ? full : full.filter(row => row.playlistType !== 'VIDEO');
+        const end = data.offset + 2;
+        return {playlist:rows.slice(data.offset,end), more:end < rows.length};
+      }
+      assert.equal(path,'/weapi/playlist/order/update');
+      const ids = JSON.parse(data.ids);
+      writes.push(ids);
+      full = ids.map(id => full.find(row=>row.id === id));
+      return {code:200};
+    },
+  });
+  const apply = (ids, baseIds = [1,2,3,4]) =>
+    engine.manageMusicCloud({action:'orderLists',userId:13,ids,baseIds},account);
+  await assert.rejects(apply([2,1,3,4]), /普通歌单/);
+  await assert.rejects(apply([1,3,2,4]), /普通歌单/);
+  await assert.rejects(apply([1,4,2],[1,2,4]), /刷新/);
+  await assert.rejects(apply([1,90,3,4],[1,90,3,4]), /刷新/);
+  assert.deepEqual(await apply([1,4,3,2]),{ok:true});
+  assert.deepEqual(writes,[[90,1,4,91,3,2,92]]);
+  await assert.rejects(apply([1,4,3,2]), /刷新/);
+  assert.equal(writes.length,1);
+});
+
+test('a changed sequence between complete and visible reads or a moved video on confirmation is never accepted', async () => {
+  const own = {userId:13,specialType:0,subscribed:false};
+  const a = {...own,id:1}, b = {...own,id:2}, hidden = {...own,id:9,playlistType:'VIDEO'};
+  let full = [b,hidden,a], writes = 0;
+  const engine = service('musicPlaylists', {
+    verifyMusicAccount:async () => {},
+    neteaseRequest:async (path,data) => {
+      if (path.endsWith('/user/playlist')) {
+        return {playlist:data.includeVideo ? full : [a,b], more:false};
+      }
+      writes++;
+      full = [hidden,b,a]; // Different from the requested [b,hidden,a].
+      return {code:200};
+    },
+  });
+  const apply = () => engine.manageMusicCloud({action:'orderLists',userId:13,baseIds:[1,2],ids:[2,1]},account);
+  await assert.rejects(apply(),/刷新/);
+  full = [a,hidden];
+  await assert.rejects(apply(),/刷新/);
+  full = [a,hidden,{...b,subscribed:true}];
+  await assert.rejects(apply(),/普通歌单/);
+  assert.equal(writes,0);
+  full = [a,hidden,b];
+  await assert.rejects(apply(),/未确认/);
+  assert.equal(writes,1);
+});
+
+test('truncated playlists, mixed local selections and stale batch removals are rejected before any mutation', async t => {
+  let playlist = {...list,trackCount:3,trackIds:[{id:1},{id:2},{id:3}]};
+  const {api,calls} = musicApi(t, path => {
+    if (path.endsWith('/nuser/account/get')) return {code:200,profile:{userId:13}};
+    if (path.endsWith('/user/playlist')) return {code:200,playlist:[],more:true};
+    return {code:200,playlist};
+  },account);
+  const change = fields => api.cloud({userId:13,id:1234,...fields});
+  await assert.rejects(change({action:'add',trackIds:[2,'local-'+'a'.repeat(64)]}),/编号/);
+  assert.equal(calls.length,0);
+  await assert.rejects(change({action:'add',trackIds:[2,4]}), /已在/);
+  await assert.rejects(change({action:'remove',trackIds:[2,3],baseIds:[1,3,2]}),/更改/);
+  playlist = {...playlist,trackCount:7};
+  await assert.rejects(change({action:'remove',trackIds:[1,2]}),/完整/);
+  await assert.rejects(change({action:'orderLists',baseIds:[1,2],ids:[2,1]}),/完整/);
+  await assert.rejects(api.neteaseUserPlaylists(),/完整/);
+  assert.ok(calls.every(c => /account\/get|user\/playlist|playlist\/detail/.test(c.url.pathname)));
+});
+
+test('changing accounts while reading the playlist order prevents any write', async t => {
+  let release, notify;
+  const pending = new Promise(resolve => {notify=resolve;});
+  const {api,calls} = musicApi(t, path => {
+    if (path.endsWith('/nuser/account/get')) return {code:200,profile:{userId:13}};
+    notify();
+    return new Promise(resolve => {release=resolve;});
+  },account);
+  const request = api.cloud({action:'orderLists',userId:13,baseIds:[1,2],ids:[2,1]});
+  await pending;
+  await api.neteaseLogout();
+  release({code:200,playlist:[1,2].map(id => ({id,userId:13,specialType:0})),more:false});
+  await assert.rejects(request,/切换/);
+  assert.deepEqual(calls.map(c=>c.url.pathname),['/weapi/nuser/account/get','/weapi/user/playlist']);
+});

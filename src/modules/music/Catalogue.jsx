@@ -1,59 +1,82 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { ArrowLeft, ArrowRight, Heart, ListPlus, MoreHorizontal, Play, Check, Music2 } from 'lucide-react';
 import { credits, trackKey } from './flow/library.mjs';
+import { SelectionBar, SelectionRow, useReorder, useSelection } from './Selection.jsx';
 import MusicCover from './MusicCover.jsx';
 import { usePageState } from '../../core/ViewFrame.jsx';
 
 const categories = {song:'单曲',artist:'歌手',album:'专辑',playlist:'歌单'};
 
 export function Credits({track, open}) {
+  const local = track.provider === 'local' || track.sourceId === 'local';
   return <div className="mp-credits">
     {credits(track).map(({id,name},i) => <React.Fragment key={i}>
       {i>0 && ' / '}
-      <button className="mp-link" title={name} onClick={()=>open({kind:'artist',id,name})}>{name}</button>
+      <button className="mp-link" title={name} onClick={()=>open({kind:'artist',id:local ? '' : id,name})}>{name}</button>
     </React.Fragment>)}
     {track.album && <>{track.artist && ' · '}<button className="mp-link" title={track.album}
-      onClick={()=>open({kind:'album',id:track.albumId,name:track.album})}>{track.album}</button></>}
+      onClick={()=>open({kind:'album',id:local ? '' : track.albumId,name:track.album})}>{track.album}</button></>}
   </div>;
 }
 
-export function TrackList({tracks,ctx,children,compact=false,offset=0,limit=60}) {
+export function TrackList({tracks,ctx,children,compact=false,offset=0,limit=60,onMove,onRemoveMany,
+  onRemoveLocal,onSelecting,locked=false}) {
   const {open,play,favorite,activeTrack,playing,favorites,enqueue,search} = ctx;
   const [page,setPage]=useState(0);
   const [queued,setQueued]=useState(null);
+  const selection=useSelection(tracks);
+  const selecting=selection.active;
+  const queue=!!onMove;
+  const move=(from,to)=>{
+    setPage(Math.floor(to/limit));
+    onMove(from,to);
+  };
+  const drag=useReorder(tracks,queue && !selecting && !locked ? move : null);
+  useEffect(()=>{onSelecting?.(selecting)},[selecting,onSelecting]);
   const timer=useRef();
   const likes=useMemo(()=>new Set(favorites.map(f=>f.key)),[favorites]);
   useEffect(()=>()=>clearTimeout(timer.current),[]);
   const current=Math.min(page,Math.max(0,Math.ceil(tracks.length/limit)-1));
   const start=current*limit;
-  const playable=useMemo(()=>tracks.filter(t=>!t.requiresSearch),[tracks]);
+  const playable=useMemo(()=>tracks.filter(t=>!t.requiresSearch && !t.unavailable),[tracks]);
   function show(track) { open({kind:'track',track}); }
   function select(t,i) {
+    if (t.unavailable) return open({kind:'local'});
     if (t.requiresSearch) return search([t.title,t.artist].join(' '));
     const at=playable.length===tracks.length?i:playable.indexOf(t);
     play(t,playable,at);
   }
   return <div className={'mp-list'+(compact?' mp-tight':'')}>
-    {!compact && tracks.length>limit && <Pager page={current} more={start+limit<tracks.length} change={setPage} count={tracks.length}/>}
+    {!compact && tracks.length>0 && <div className={'il-select-tools'+(selecting?' is-selecting':'')}>
+      {(!locked || selection.busy) && <SelectionBar selection={selection} open={open} transport={ctx.transport} queue={queue}
+        onRemove={onRemoveLocal ? songs=>onRemoveLocal(songs) : onRemoveMany} removeLabel={onRemoveLocal ? '从本地音乐移除' : '移出队列'}
+        question={count=>onRemoveLocal ? '从本地音乐库移除 '+count+' 首？不会删除磁盘文件。' :
+          '从队列移除 '+count+' 首？'+(count===tracks.length?'播放将停止。':'')}/>}
+      {tracks.length>limit && <Pager page={current} more={start+limit<tracks.length} change={setPage} count={tracks.length}/>}
+    </div>}
     {tracks.slice(start,start+limit).map((t,n)=>{
       const index=start+n, key=trackKey(t), liked=likes.has(key);
       const selected=children ? ctx.audioIndex===index : String(activeTrack?.id)===String(t.id);
-      return <div className="il-track-row mp-row" key={key+':'+index} data-playing={selected||undefined}
+      if (selecting) return <div className="il-track-row mp-row" key={key+':'+index}>
+        <SelectionRow selection={selection} index={index} offset={offset} track={t}/>
+      </div>;
+      return <div className="il-track-row mp-row" key={key+':'+index} data-playing={selected||undefined} {...drag.row(index)}
         onContextMenu={e=>{e.preventDefault();show(t);}}>
+        {drag.grip(index,t.title)}
         <button className="mp-art" onClick={()=>select(t,index)} aria-label={'播放 '+t.title} data-view-item={key}>
           <span>{selected&&playing?'Ⅱ':index+1+offset}</span>
           <MusicCover src={t.cover || t.rawCover} size={120} alt=""/>
         </button>
         <div className="mp-meta">
-          <button className="mp-title" onClick={()=>select(t,index)} title={t.title}>{t.title}</button>
+          <button className="mp-title" onClick={()=>select(t,index)} title={t.title}>{t.title}{t.unavailable?' · 文件不可用':''}</button>
           <Credits track={t} open={open}/>
         </div>
-        {children ? children(t,index) : !compact && <div className="il-track-actions mp-actions">
+        {children ? children(t,index,move) : !compact && <div className="il-track-actions mp-actions">
           <button title={liked?'取消本机喜欢':'本机喜欢'} aria-pressed={liked}
             onClick={()=>favorite({...t,key,mediaType:'music',category:'music'})}>
             <Heart size={16} fill={liked?'currentColor':'none'}/>
           </button>
-          {!t.requiresSearch && <button title="下一首播放" disabled={selected}
+          {!t.requiresSearch && !t.unavailable && <button title="下一首播放" disabled={selected}
             onClick={()=>{enqueue(t);setQueued(key);clearTimeout(timer.current);timer.current=setTimeout(()=>setQueued(null),1600);}}>
             {queued===key?<Check size={17}/>:<ListPlus size={17}/>}
           </button>}
@@ -167,6 +190,7 @@ export function MusicSearch({ctx,query,draft,busy,groups,account}) {
 }
 
 export function StartList({tracks,ctx}) {
-  return <button className="mp-primary" disabled={!tracks?.length}
-    onClick={()=>ctx.play(tracks[0],tracks,0)}><Play size={16} fill="currentColor"/>播放全部</button>;
+  const available=tracks?.filter(t=>!t.unavailable && !t.requiresSearch);
+  return <button className="mp-primary" disabled={!available?.length}
+    onClick={()=>ctx.play(available[0],available,0)}><Play size={16} fill="currentColor"/>播放全部</button>;
 }

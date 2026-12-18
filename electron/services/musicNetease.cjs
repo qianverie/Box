@@ -157,8 +157,14 @@ async function getNeteaseAccountProfile(cookie) {
   }
 }
 
-async function verifyMusicAccount(auth, checkCurrent) {
+function requireAccountOwner(auth, userId) {
   if (!auth?.cookie || !neteaseId(auth.profile?.userId)) throw Error('请先登录网易云音乐');
+  if (neteaseId(userId) !== String(auth.profile.userId)) throw Error('网易云账号已切换，请刷新后重新操作');
+  return String(userId);
+}
+
+async function verifyMusicAccount(auth, checkCurrent) {
+  requireAccountOwner(auth, auth?.profile?.userId);
   const profile = await getNeteaseAccountProfile(auth.cookie);
   checkCurrent?.();
   if (!profile) throw Error('无法核实网易云登录状态，请刷新或重新登录');
@@ -168,5 +174,5 @@ async function verifyMusicAccount(auth, checkCurrent) {
 module.exports = {
   NETEASE_BASE, DEFAULT_UA, wrapImg, weapiEncrypt, buildCookieHeader, extractMusicU,
   fetchJson, weapiPost, neteaseRequest, neteaseError, neteaseId, requireId,
-  getNeteaseAccountProfile, verifyMusicAccount,
+  getNeteaseAccountProfile, requireAccountOwner, verifyMusicAccount,
 };

@@ -7,6 +7,7 @@ const {spawnSync} = require('node:child_process');
 const root = path.resolve(process.argv.find(s=>s.startsWith('--app-root='))?.slice(11) || path.join(__dirname,'..'));
 const minutes = Number(process.argv.find(s=>s.startsWith('--minutes='))?.slice(10) || 0);
 const stress = process.argv.includes('--stress');
+const listen = process.argv.includes('--listen');
 assert.ok(Number.isFinite(minutes) && minutes >= 0 && minutes <= 720);
 if (!process.versions.electron) {
   const electron = require('electron');
@@ -67,6 +68,7 @@ if (!process.versions.electron) {
     album:album.name,albumId:album.id,sourceId:'netease-web',provider:'netease',durationSec:90};
   const songs=Array.from({length:10},(_,i)=>({...demo,id:String(i+1),title:'测试曲目'+(i+1)}));
   const queries=[];
+  let radioBatches=0;
   const fixed = {
     'music:discover':{}, 'music:resolveTrack':{ok:true,playUrl,format:'WAV',lyric:'[00:00.00]本地静音验证'},
     'music:neteaseStatus':{loggedIn:true,profile:{userId:'1000'}},
@@ -111,6 +113,12 @@ if (!process.versions.electron) {
     if (recording) atHome.add(name);
     if (name.startsWith('music:')) queries.push([name,p]);
     if(name==='music:cloud') {assert.equal(p.action,'likes');return {ok:true,ids:[]};}
+    if(name==='music:saved')return p.id?{saved:true}:{items:[p.kind==='artist'?artists[1]:album],total:1,more:false};
+    if(name==='music:related' && p.kind==='fm'){
+      const at=radioBatches++*2;
+      if(listen) return {tracks:[0,1].map(i=>({...demo,id:String(at+i+1),title:'漫游样本'+(at+i+1)})),playlists:[]};
+      return {tracks:songs.slice(at,at+2),playlists:[]};
+    }
     if(name==='music:trackCovers') return [];
     if(name==='music:catalog')return {items:[p.kind==='artist'?artists[1]:p.kind==='song'?demo:album],more:false};
     if (/^(?:music:(?:netease|playlistsList)|(?:comic|novel):(?:details|discover|pages|chapterContent))/.test(name))
@@ -121,6 +129,9 @@ if (!process.versions.electron) {
     const {AppStore}=require(path.join(root,'electron/services/store.cjs'));
     new AppStore(dir).updateSettings({bossKeyEnabled:false,checkVideoRules:false,showWelcomeOnStartup:true,theme:'dark'});
     const mock=request=>{
+      if(/^http:\/\/127\.0\.0\.1:\d+\/local-(music|art)\//.test(request.url)){
+        return require('electron').net.fetch(request,{bypassCustomProtocolHandlers:true});
+      }
       // Four seconds of silence in ADTS frames, served only by the test session.
       const headers={'access-control-allow-origin':'*'};
       if(request.url===stream) {
@@ -542,7 +553,7 @@ if (!process.versions.electron) {
         assert.ok(sample[1].every(row=>row[3]<=1),'overflow on '+id+': '+JSON.stringify(sample));
       await check('!document.documentElement.matches("[data-il-cut],[data-il-wipe]")');
       if (id==='music') {
-        assert.deepEqual(await js('[...document.querySelectorAll(".il-top nav button")].map(x=>x.innerText)'),['播放','发现','搜歌','下载']);
+        assert.deepEqual(await js('[...document.querySelectorAll(".il-top nav button")].map(x=>x.innerText)'),['播放','发现','搜歌','曲库']);
         await js(q('[data-music-flow]')+'.shadowRoot.querySelector("[data-action=manage]").click()');
         await check(q('input[aria-label="本地歌单名称"]'));
         await click('[aria-label="返回播放"]');
@@ -692,6 +703,125 @@ if (!process.versions.electron) {
     await check(q(target.music));
     log('musicCatalog',{categoryCount:4,more:true,recommendations:3,history:true});
   }
+  // Optional multi-minute soak. The test process is muted. Speed up the
+  // generated 90-second WAV to exercise natural ended events and batching.
+  async function listenCheck(){
+    assert.ok(minutes>0);
+    await open('music');
+    await click('.il-top nav button:nth-of-type(2)');
+    await click('.mp-recommend button:first-child');
+    await check(q('.mp-body .mp-primary'));
+    await js(`window.__heard=0;window.__ends=0;
+      document.addEventListener('playing',e=>{
+        if(!e.target.matches('[data-queue-player]'))return;
+        e.target.playbackRate=12;
+        window.__heard++;
+      },true);
+      document.addEventListener('ended',e=>{if(e.target.matches('[data-queue-player]'))window.__ends++},true);`);
+    await click('.mp-body .mp-primary');
+    await check('window.__heard>0');
+    await click('[aria-label="关闭音乐面板"]');
+    await click('.il-top nav button');
+    await check(q(target.music));
+    const until=Date.now()+60000*minutes;
+    let ends=0,late=0;
+    while(Date.now()<until){
+      await delay(Math.min(15000,until-Date.now()));
+      const state=await js('({ends:window.__ends,heard:window.__heard,players:document.querySelectorAll("audio[data-queue-player]").length})');
+      assert.equal(state.players,1);
+      late=state.ends===ends ? late+1 : 0;
+      assert.ok(late<2,'private radio stalled');
+      ends=state.ends;
+      assert.deepEqual(problems,[]);
+      log('listen',{...state,radioBatches,mediaSeconds:ends*90});
+    }
+    assert.ok(ends>=minutes*4 && radioBatches>1);
+    log('LISTEN_PASS',{minutes,ends,mediaSeconds:ends*90,radioBatches});
+  }
+  async function checkMusicAssets(){
+    const audio=q('audio[data-queue-player]');
+    const close=()=>click('[aria-label="关闭音乐面板"]');
+    const button=async (parent,label)=>{
+      const control='Array.from(document.querySelectorAll('+JSON.stringify(parent+' button')+')).find(b=>b.textContent.trim()==='+JSON.stringify(label)+')';
+      await check(control);
+      await js(control+'.click()');
+    };
+    await click('.il-top nav button:nth-of-type(4)');
+    await check(q('.mp-assets'));
+    for (const [label,kind] of [['收藏专辑','album'],['关注歌手','artist']]){
+      await button('.mp-assets',label);
+      await click('.mp-asset-view .mp-cards button');
+      await check(q('.mp-body .mp-row'));
+      await check(q('.mp-body .mp-actions [aria-pressed=true]'));
+      assert.equal(queries.findLast(([id])=>id==='music:saved')[1].kind,kind);
+      await close();
+    }
+    const sample=path.join(dir,'audio-fixture');
+    fs.mkdirSync(sample,{recursive:true});
+    for(const name of ['First','Second','Third']) fs.writeFileSync(path.join(sample,'Local - '+name+'.wav'),wav);
+    fs.writeFileSync(path.join(sample,'Local - First.lrc'),'[00:00.00]本地歌词');
+    const picker=dialog.showOpenDialog;
+    try{
+      dialog.showOpenDialog=async()=>({canceled:false,filePaths:[sample]});
+      await button('.mp-assets','本地音乐');
+      await check(q('.mp-local button:not(:disabled)'));
+      await button('.mp-local','添加文件夹');
+      await check('document.querySelectorAll(".mp-local .mp-row").length===3');
+    } finally { dialog.showOpenDialog=picker; }
+    const calls=()=>queries.filter(([key])=>key==='music:resolveTrack').length;
+    const prior=calls();
+    await click('.mp-local .mp-title');
+    await check(audio+'?.src.includes("/local-music/") && '+audio+'.currentTime>0');
+    await js(audio+'.currentTime=12');
+    await check(audio+'.currentTime>12');
+    await capture('music-local');
+    await click('.mp-local .il-select-start');
+    await button('.mp-local .il-select-bar','全选');
+    await button('.mp-local .il-select-bar','加入队列');
+    await click('.il-top nav button');
+    await check(q(target.music));
+    const key=k=>js('document.body.dispatchEvent(new KeyboardEvent("keydown",{key:"'+k+'",bubbles:true,ctrlKey:true,cancelable:true}))');
+    await key('j');
+    await check('document.querySelectorAll(".mp-body .mp-row").length===6');
+    await js(`(()=>{
+      const rows=document.querySelectorAll('.mp-body .mp-row');
+      const dataTransfer=new DataTransfer();
+      const fire=(el,name)=>el.dispatchEvent(new DragEvent(name,{bubbles:true,cancelable:true,dataTransfer}));
+      fire(rows[1].querySelector('.il-order-grip'),'dragstart');
+      fire(rows[2],'dragover');fire(rows[2],'drop');
+    })()`);
+    await check('document.querySelectorAll(".mp-body .mp-title")[1].textContent==="Third"');
+    await capture('music-queue-reorder');
+    await close();
+    assert.equal(calls(),prior,'local playback reached the cloud player');
+    assert.ok(await js(audio+'.currentTime>=12 && !'+audio+'.paused'));
+    await key('e');
+    await check(q('.mp-body .mp-sound'));
+    assert.ok(await js(q('.mp-body')+'.innerText.includes("本地原文件")'));
+    await close();
+    await click('.il-top nav button:nth-of-type(2)');
+    radioBatches=0;
+    await click('.mp-recommend button:first-child');
+    await button('.mp-body','开始连续漫游');
+    await check(q('.mp-radio'));
+    await wait(()=>radioBatches>=2,'radio did not prefetch');
+    await close();
+    await click('.il-top nav button');
+    await check(q(target.music));
+    const flow=q(target.music)+'.shadowRoot';
+    await check(flow+'.querySelector("#song strong").textContent==="测试曲目1"');
+    for(const name of ['测试曲目2','测试曲目3']){
+      await js(flow+'.querySelector("[data-action=next]").click()');
+      await check(flow+'.querySelector("#song strong").textContent==='+JSON.stringify(name));
+      await check(audio+'?.currentTime>.25 && !'+audio+'.paused');
+    }
+    await js(flow+'.querySelector("#order").click()');
+    await button('.mp-body','退出漫游');
+    await close();
+    await check(audio+'?.currentTime>.4 && !'+audio+'.paused');
+    assert.ok(fs.existsSync(path.join(sample,'Local - First.wav')));
+    log('musicAssets',{collections:2,local:3,seek:true,multi:true,drag:true,shortcuts:true,radioBatches});
+  }
   async function readingRoundTrip(id) {
     const rail=q('[data-chapter-rail] [role=slider]');
     const body=id==='novel'?'document.body.innerText.includes("本地阅读验证")':
@@ -745,6 +875,7 @@ if (!process.versions.electron) {
       assert.equal(atHome.has(channel),false,'unexpected idle work: '+channel);
     }
     log('idlePreparation',{local:local.length,guests:0});
+    if(listen) {await listenCheck();return app.exit(0);}
     await settingsCheck();
     await searchAndReturn();
     await checkStream();
@@ -799,6 +930,7 @@ if (!process.versions.electron) {
     await readingRoundTrip('comic');
     await check(sound+'.currentTime>'+String(before+0.85));
     await catalogCheck();
+    await checkMusicAssets();
     await js(sound+'.pause()');
     await open('platforms');
     await wait(()=>guests().some(g=>/site.invalid/.test(g.getURL())),'site not loaded');

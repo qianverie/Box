@@ -1,4 +1,4 @@
-import React,{useState,useLayoutEffect,useEffect,useRef} from 'react';
+import React,{useState,useLayoutEffect,useEffect,useRef,useSyncExternalStore} from 'react';
 import {ArrowLeft, X, Headphones, Heart, Play, Plus, ListPlus, Radio, Disc3, Copy, ExternalLink, AudioLines, Music2, History} from 'lucide-react';
 import Overlay from '../../components/Overlay.jsx';
 import MusicCover from './MusicCover.jsx';
@@ -6,9 +6,11 @@ import Collections from './Collections.jsx';
 import {PlaybackLists,Sound} from './ListeningTools.jsx';
 import {Cards,Credits,Pager,Results,StartList,Status,TrackList,useRead} from './Catalogue.jsx';
 import {canReadCloud} from './firstScreen.mjs';
-import {isCloudSong} from './flow/library.mjs';
+import {isCloudSong,isLocalSong} from './flow/library.mjs';
+import {LocalLibrary} from './MusicAssets.jsx';
 
 const titles={artist:'歌手',album:'专辑',playlist:'歌单',track:'歌曲',sound:'听觉设置',collections:'管理歌单',
+  local:'本地音乐',radio:'私人漫游',keys:'音乐快捷键',
   similar:'相似歌曲',playlists:'收录歌单',fm:'私人漫游',heartbeat:'心动模式',radar:'私人雷达',recent:'播放记录',queue:'播放队列'};
 const cloudOnly=new Set(['fm','heartbeat','radar']);
 const music=()=>window.animeBox.music;
@@ -76,11 +78,35 @@ function CloudHeart({ctx,id}) {
     label="加入网易云喜欢" remove="取消网易云喜欢"/>;
 }
 
+function SavedAction({ctx,kind,id}) {
+  const userId=ctx.account.profile.userId;
+  const state=useRead([userId,kind,id,ctx.cloudVersion].join(':'),()=>music().saved({kind,id,userId}));
+  if (!state.value) return <Status read={state}/>;
+  return <CloudButton ctx={ctx} action={kind} id={id} selected={state.value.saved}
+    label={kind==='artist'?'关注歌手':'收藏专辑'} remove={kind==='artist'?'取消关注':'取消收藏'}/>;
+}
+
+export function RadioStatus({ctx,standalone=false}) {
+  const {transport,account}=ctx;
+  const active=useSyncExternalStore(transport.subscribe,()=>transport.snapshot()?.radioActive);
+  const waiting=useSyncExternalStore(transport.subscribe,()=>transport.snapshot()?.radioWaiting);
+  const loading=useSyncExternalStore(transport.subscribe,()=>transport.snapshot()?.radioLoading);
+  const error=useSyncExternalStore(transport.subscribe,()=>transport.snapshot()?.radioError);
+  if(!active && !error && !standalone) return null;
+  return <div className="mp-radio" role="status">
+    <Radio size={20}/><strong>{error || (waiting?'正在接续下一首':active?'私人漫游中':'已退出漫游')}</strong>
+    {active && error && <button disabled={loading} onClick={()=>transport.dispatch('retryRadio')}>重试</button>}
+    {active ? <button onClick={()=>transport.dispatch('stopRadio')}>退出漫游</button> :
+      canReadCloud(account) && <button onClick={()=>ctx.open({kind:'fm'})}>重新开启</button>}
+  </div>;
+}
+
 function TrackMenu({track,ctx}) {
   const {open,transport,online,close}=ctx;
   const [note,report]=useState('');
   const cloud=canReadCloud(ctx.account);
   const valid=isCloudSong(track);
+  const local=isLocalSong(track);
   const fav=online.find(p=>p.specialType===5);
   const meta=useRead(valid && (!track.artists?.length || !track.albumId) ? String(track.id):'',
     ()=>music().trackInfo({id:track.id,sourceId:track.sourceId,provider:track.provider}));
@@ -93,20 +119,23 @@ function TrackMenu({track,ctx}) {
   }
   return <>
     <Lead item={{...item,name:item.title,artists:valid?item.artists:[]}} open={open}>
-      {valid ? <button className="mp-primary" onClick={()=>{ctx.play(item,[item],0);close();}}><Play size={15}/>播放</button>
+      {local && item.unavailable ? <button onClick={()=>open({kind:'local'})}>重新导入文件</button> :
+        valid || local ? <button className="mp-primary" onClick={()=>{ctx.play(item,[item],0);close();}}><Play size={15}/>播放</button>
         : <button onClick={()=>{close();ctx.search([item.title,item.artist].filter(Boolean).join(' '));}}>重新搜歌</button>}
     </Lead>
     <Credits track={{album:item.album,albumId:valid?item.albumId:''}} open={open}/>
-    {valid && <div className="mp-menu">
+    {(valid || local) && !item.unavailable && <div className="mp-menu">
       <button onClick={()=>{ctx.enqueue(item);report('已设为下一首')}}><ListPlus size={17}/>下一首播放</button>
       <button onClick={()=>{transport.dispatch('queueAppend',item);report('已加入队列')}}><Plus size={17}/>加入队列</button>
       <button onClick={()=>open({kind:'collections',track:item})}><Music2 size={17}/>添加到歌单</button>
+      {local ? <button onClick={()=>open({kind:'local'})}><Disc3 size={17}/>本地音乐</button> : <>
       <button onClick={()=>open({kind:'similar',id:item.id})}><AudioLines size={17}/>相似歌曲</button>
       <button onClick={()=>open({kind:'playlists',id:item.id})}><Disc3 size={17}/>收录歌单</button>
       <button onClick={()=>open({kind:'heartbeat',id:item.id,playlistId:fav?.id})}><Radio size={17}/>心动模式</button>
       <button onClick={copy}><Copy size={17}/>复制链接</button>
       <button onClick={()=>music().openOfficial(item).catch(()=>report('打开失败'))}><ExternalLink size={17}/>在网易云打开</button>
       {cloud ? <CloudHeart ctx={ctx} id={item.id}/> : <Login ctx={ctx}/>}
+      </>}
     </div>}
     {note && <output role="status">{note}</output>}
     <Tools open={open}/>
@@ -117,6 +146,7 @@ export function Tools({open}) {
     <button onClick={()=>open({kind:'queue'})}><ListPlus size={16}/>队列</button>
     <button onClick={()=>open({kind:'recent'})}><History size={16}/>最近播放</button>
     <button onClick={()=>open({kind:'sound'})}><Headphones size={16}/>听觉设置</button>
+    <button onClick={()=>open({kind:'keys'})}>快捷键</button>
   </div>;
 }
 
@@ -158,9 +188,15 @@ function Detail({route,ctx}) {
   if(!read.value) return <Status read={read}/>;
   const data=read.value;
   const lead=data[kind], tracks=data.tracks||[], playlists=data.playlists||[];
+  const radio=kind==='fm';
+  const playRadio=(_,songs,index)=>{
+    ctx.transport.dispatch('startRadio',{tracks:songs,userId:account.profile.userId,index});
+  };
   return <>
     {lead && <Lead item={lead} kind={kind} open={open}>
       {tracks.length>0 && <StartList tracks={tracks} ctx={ctx}/>}
+      {canReadCloud(account) && (kind==='artist'||kind==='album') &&
+        <SavedAction ctx={ctx} id={lead.id} kind={kind}/>}
       {kind==='playlist' && <PlaylistActions ctx={ctx} playlist={lead}/>}
     </Lead>}
     {lead?.missingCount>0 && <p role="status">已载入 {tracks.length} / {lead.trackCount} 首</p>}
@@ -173,22 +209,31 @@ function Detail({route,ctx}) {
     {tab==='bio'? <p className="mp-bio">{lead?.description}</p> : tab==='albums'?
       <ArtistAlbums data={data} open={open}/>
       : <>
+        {radio && <RadioStatus ctx={ctx}/>}
         {!lead && <div className="mp-strip">
-          {!!tracks.length && <StartList tracks={tracks} ctx={ctx}/>}
+          {!!tracks.length && (radio ? <button className="mp-primary" onClick={()=>playRadio(null,tracks,0)}>
+            <Radio size={16}/>开始连续漫游</button>:<StartList tracks={tracks} ctx={ctx}/>)}
           <button className="mp-link" onClick={read.retry}>重新获取</button>
         </div>}
         {playlists.length>0 && <Cards items={playlists} kind="playlist" open={open}/>}
-        {tracks.length>0 && <TrackList tracks={tracks} ctx={ctx}/>}
+        {tracks.length>0 && <TrackList tracks={tracks} ctx={radio ? {...ctx,play:playRadio}:ctx}/>}
         {!tracks.length&&!playlists.length && <div className="mp-status">{data.message||'暂时没有可用内容'}</div>}
       </>}
   </>;
 }
 function Content({route,ctx}) {
   switch(route.kind){
+    case 'local':return <LocalLibrary ctx={ctx}/>;
+    case 'radio':return <><RadioStatus ctx={ctx} standalone/><Tools open={ctx.open}/></>;
+    case 'keys':return <dl className="mp-keys">{[
+      ['空格','播放或暂停'],['Ctrl + ← / →','上一首 / 下一首'],['Ctrl + ↑ / ↓','调高 / 调低音量'],
+      ['Ctrl + F','在歌单中定位'],['Ctrl + J','打开播放队列'],['Ctrl + E','打开听觉设置'],
+      ['Ctrl + O','本地音乐'],['L','歌词'],['F','沉浸聆听'],['Shift + F','全屏'],['Esc','返回上一级'],
+    ].map(([key,name])=><div key={key}><dt>{name}</dt><dd><kbd>{key}</kbd></dd></div>)}</dl>;
     case 'track':return <TrackMenu track={route.track} ctx={ctx}/>;
     case 'queue':case 'recent':return <PlaybackLists ctx={ctx} initial={route.kind}/>;
     case 'sound':return <Sound ctx={ctx}/>;
-    case 'collections':return <Collections track={route.track} local={ctx.local} online={ctx.online}
+    case 'collections':return <Collections track={route.track} tracks={route.tracks} transport={ctx.transport} local={ctx.local} online={ctx.online}
       account={ctx.account} onLocal={ctx.setLocal} onCloud={ctx.refresh} open={ctx.open} initialId={route.initialId}/>;
     default:return <Detail route={route} ctx={ctx}/>;
   }

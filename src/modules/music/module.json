@@ -10,8 +10,7 @@
   "tabs": [
     {
       "id": "flow",
-      "label": "播放",
-      "subpages": ["library"]
+      "label": "播放"
     },
     {
       "id": "discover",
@@ -22,8 +21,9 @@
       "label": "搜歌"
     },
     {
-      "id": "downloads",
-      "label": "下载"
+      "id": "library",
+      "label": "曲库",
+      "subpages": ["downloads"]
     }
   ],
   "search": {

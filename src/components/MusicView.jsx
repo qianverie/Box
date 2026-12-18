@@ -1,4 +1,5 @@
-import {useMusicDesk,PlaylistActions,Tools} from '../modules/music/MusicDesk.jsx';
+import {useMusicDesk,PlaylistActions,Tools,RadioStatus} from '../modules/music/MusicDesk.jsx';
+import {MusicAssets} from '../modules/music/MusicAssets.jsx';
 import {MusicSearch,TrackList,Credits} from '../modules/music/Catalogue.jsx';
 import FlowPlayer from '../modules/music/flow/FlowPlayer.jsx';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -189,7 +190,7 @@ export default function MusicView({
     };
     let remoteChange = false;
     const off = window.animeBox.windows.onEvent(e => {
-      if (e.type === 'playlists-changed') reload();
+      if (e.type === 'playlists-changed' || e.type==='local-music-changed') reload();
       if (e.type === 'music-cloud-changed') {
         syncLists.current?.().catch(()=>{});
         return;
@@ -683,8 +684,9 @@ export default function MusicView({
 
   const refreshLists = async change=>{
     if (!canReadCloud(neteaseStatus)) return;
-    const ticket=++accountRevision.current;
     setCloudVersion(v=>v+1);
+    if (change?.action==='artist'||change?.action==='album') return;
+    const ticket=++accountRevision.current;
     const id=openedPlaylist?.playlist.id;
     if (id && change?.action==='delete' && String(id)===String(change.id)) closePlaylist();
     else if (id && !loadingPlaylist && (!change?.id || String(change.id)===String(id)))
@@ -710,7 +712,7 @@ export default function MusicView({
     return ()=>{syncLists.current=null};
   });
   const desk = useMusicDesk({
-    active, transport, account:neteaseStatus, online:userNeteasePlaylists, local:playlists, favorites,
+    active, transport, account:neteaseStatus, accountPending, online:userNeteasePlaylists, local:playlists, favorites,
     play:onPlayTrack, favorite:onToggleFavorite, activeTrack, playing, queue:audioQueue, audioIndex,
     enqueue:onQueueNext, resolved:resolvedTrack, search:kw=>onJumpCrossMedia('music',kw),
     login:()=>setLoginModalOpen(true),
@@ -968,6 +970,7 @@ export default function MusicView({
           <button onClick={()=>open({kind:'radar'})}>私人雷达</button>
           <button onClick={()=>open({kind:'recent'})}>最近播放</button>
         </div>
+        <RadioStatus ctx={ctx}/>
         {actionStatus && (
           <div className="px-4 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-xs text-emerald-200">
             {actionStatus}
@@ -1159,6 +1162,7 @@ export default function MusicView({
   if (subPage === 'library') {
     return (
       <div ref={playlistRoot} className="max-w-6xl mx-auto px-6 sm:px-10 py-8 space-y-8 pb-20">
+        <MusicAssets ctx={ctx} onPage={onChangePage}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-2xl font-bold text-white">
@@ -1264,6 +1268,7 @@ export default function MusicView({
             </button>}
           </div>)}
         </section>}
+        </MusicAssets>
         {desk.overlay}{renderLoginModal()}
       </div>
     );

@@ -11,7 +11,12 @@ export const validGain = n => Number.isFinite(n) && Math.abs(n) <= 12;
 
 // Local audio and the CORS-enabled proxy are safe to route. A direct CDN
 // fallback can play natively but Web Audio may output silence for it.
-export const canEqualize = url => /^(?:data:audio\/|http:\/\/127\.0\.0\.1:\d+\/proxy-audio(?:\?|$))/.test(url);
+export function localMusicUrl(url) {
+  const match = typeof url === 'string' && url.match(/^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/local-music\/[a-f0-9]{48}$/);
+  return !!match && Number(match[1]) <= 65535;
+}
+export const canEqualize = url => localMusicUrl(url) ||
+  /^(?:data:audio\/|http:\/\/127\.0\.0\.1:\d+\/proxy-audio(?:\?|$))/.test(url);
 
 function tune(graph, bands, immediate = false) {
   const now = graph.context.currentTime;
