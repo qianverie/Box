@@ -2,7 +2,7 @@ import React, {useState} from 'react';
 import {Disc3} from 'lucide-react';
 import {coverThumbnail} from './discovery.mjs';
 
-export default function MusicCover({src, alt='', className, size=320, loading='lazy'}) {
+export default function MusicCover({src, alt='', className='', size=320, loading='lazy'}) {
   const [failed,setFailed] = useState('');
   const small = coverThumbnail(src,size);
   if (!src || failed === src) {

@@ -41,6 +41,15 @@ export default function GlobalAudioBar({
   onProgressTick, onPlayingChange,
 }) {
   const audioRef = useRef(null);
+  const assignAudio = React.useCallback(node => {
+    const previous = audioRef.current;
+    audioRef.current = node;
+    if (!previous || previous === node) return;
+    previous.pause();
+    previous.removeAttribute('src');
+    previous.load();
+    transport?.spectrum.release(previous);
+  }, [transport]);
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -130,6 +139,7 @@ export default function GlobalAudioBar({
 
   const track = queue[currentIndex] || null;
   const playUrl = resolvedTrack?.playUrl || '';
+  const routable = !playUrl || transport?.spectrum.canEqualize(playUrl);
 
   const dormant = resolvedTrack?.awaitingPlay;
   const resumeAt = resolvedTrack?.resumeAt || 0;
@@ -156,18 +166,24 @@ export default function GlobalAudioBar({
   }, [playUrl,queue,currentIndex,dormant,resumeAt,resolvedTrack]);
 
   const lyrics = useMemo(() => parseLrc(resolvedTrack?.lyric || ''), [resolvedTrack?.lyric]);
-  const line = lyricIndex(lyrics,currentTime);
+  const lyricOffset = React.useSyncExternalStore(transport.subscribe, () => transport.snapshot()?.lyricOffset || 0);
+  const line = lyricIndex(lyrics,playUrl ? currentTime : resumeAt,lyricOffset);
   const activeLyricText = lyrics[line]?.text || '';
   // The controls own the continuous playhead. Other views only need a timestamp when the line changes.
   const notifyLine = useRef(onProgressTick);
   notifyLine.current = onProgressTick;
   useEffect(() => {
     notifyLine.current?.(audioRef.current?.currentTime || 0);
-  }, [line, lyrics]);
+  }, [line, lyrics, lyricOffset]);
 
   React.useLayoutEffect(() => {
     const audio = audioRef.current;
-    if (!audio) return;
+    if (!audio) {
+      setCurrentTime(0);
+      setDuration(0);
+      setPlaying(false);
+      return;
+    }
     if (!playUrl) {
       audio.pause();
       audio.removeAttribute('src');
@@ -179,13 +195,21 @@ export default function GlobalAudioBar({
     }
     audio.volume = volume;
     audio.muted = muted;
+    setDuration(0);
+    setCurrentTime(resumeAt);
     const start = () => {
-      if (document.documentElement.hasAttribute('data-boss-hidden')) return;
-      audio.play().catch(() => setPlaying(false));
+      if (resolvedTrack.autoPlay === false || document.documentElement.hasAttribute('data-boss-hidden')) return;
+      audio.play().catch(() => {
+        if (audio === audioRef.current && audio.paused) setPlaying(false);
+      });
     };
     const ready = () => {
-      const seek = resumeSecond(resumeAt, audio.duration);
+      const seek = resolvedTrack.switching && Number.isFinite(audio.duration)
+        ? Math.max(0, Math.min(resumeAt, audio.duration - 0.05))
+        : resumeSecond(resumeAt, audio.duration);
       if (seek) audio.currentTime = seek;
+      setDuration(Number.isFinite(audio.duration) ? audio.duration : 0);
+      setCurrentTime(seek);
       if (resumeAt) start();
     };
     const pause = () => {
@@ -215,6 +239,7 @@ export default function GlobalAudioBar({
   const togglePlay = () => {
     if (document.documentElement.hasAttribute('data-boss-hidden')) return;
     const audio = audioRef.current;
+    if (resolvedTrack?.loading) return transport?.pauseGlobalAudio?.();
     if (!playUrl) return onResume?.();
     if (!audio) return;
     if (audio.paused) audio.play().catch(() => {});
@@ -353,8 +378,8 @@ export default function GlobalAudioBar({
 
   return (
     <>
-      <audio data-queue-player crossOrigin="anonymous"
-        ref={audioRef}
+      <audio data-queue-player key={routable ? 'local' : 'native'} crossOrigin={routable ? 'anonymous' : undefined}
+        ref={assignAudio}
         onError={e => {
           const audio = e.currentTarget;
           if (playUrl && audio.error && audio.getAttribute('src') === playUrl) {

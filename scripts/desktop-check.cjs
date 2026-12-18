@@ -61,13 +61,20 @@ if (!process.versions.electron) {
   const film={sourceId:'demo',sourceName:'本地',title:'本地短片',detailUrl:'https://demo.invalid/film'};
   const stream='https://demo.invalid/media.m3u8';
   const counters={manifest:0,segment:0};
+  const artists=[{id:'42',name:'Lotus Juice'},{id:'43',name:'高橋あず美'},{id:'44',name:'ATLUS GAME MUSIC'}];
+  const album={id:'256',name:'Original Soundtrack',artist:artists[0].name,artists,publishTime:1701878400000};
+  const demo={id:'801',title:'Color Your Night',artist:artists.map(a=>a.name).join(' / '),artists,
+    album:album.name,albumId:album.id,sourceId:'netease-web',provider:'netease',durationSec:90};
+  const songs=Array.from({length:10},(_,i)=>({...demo,id:String(i+1),title:'测试曲目'+(i+1)}));
+  const queries=[];
   const fixed = {
-    'music:discover':{}, 'music:resolveTrack':{ok:true,playUrl,lyric:'[00:00.00]本地静音验证'},
-    'music:neteaseStatus':{loggedIn:true,profile:{userId:'fixture'}},
-    'music:neteaseUserPlaylists':[{id:'1001',name:'列表一'},{id:'1002',name:'列表二'}],
-    'music:neteasePlaylistDetail':{ok:true,tracks:Array.from({length:10},(_,i)=>({
-      id:String(i+1),title:'测试曲目'+(i+1),sourceId:'netease-web'
-    }))},
+    'music:discover':{}, 'music:resolveTrack':{ok:true,playUrl,format:'WAV',lyric:'[00:00.00]本地静音验证'},
+    'music:neteaseStatus':{loggedIn:true,profile:{userId:'1000'}},
+    'music:neteaseUserPlaylists':[{id:'1001',name:'列表一',specialType:5},{id:'1002',name:'列表二',creatorId:'1000'}],
+    'music:neteasePlaylistDetail':{ok:true,tracks:songs,playlist:{id:'1002',name:'列表二',creatorId:'1000'}},
+    'music:artistDetail':{artist:{...artists[1],description:'演唱'},tracks:songs,albums:[album]},
+    'music:albumDetail':{album,tracks:songs}, 'music:related':{tracks:songs,playlists:[]},
+    'music:searchAll':[{sourceId:'netease-web',items:songs,total:21,more:true}],
     'novel:discover':{items:books}, 'comic:discover':{items:books},
     'novel:cachedChapters':[], 'novel:details':{chapters},'novel:chapterContent':{ok:true,text:'本地阅读验证。\n'.repeat(170)},
     'comic:details':{chapters},'comic:pages':{ok:true,pages:[0,1].map(index=>({
@@ -102,6 +109,9 @@ if (!process.versions.electron) {
   let recording = true;
   ipcMain.handle=(name,fn)=>bind(name,(e,p)=>{
     if (recording) atHome.add(name);
+    if (name.startsWith('music:')) queries.push([name,p]);
+    if(name==='music:cloud') {assert.equal(p.action,'likes');return {ok:true,ids:[]};}
+    if(name==='music:catalog')return {items:[p.kind==='artist'?artists[1]:p.kind==='song'?demo:album],more:false};
     if (/^(?:music:(?:netease|playlistsList)|(?:comic|novel):(?:details|discover|pages|chapterContent))/.test(name))
       reads[name]=(reads[name] || 0)+1;
     return Object.hasOwn(fixed,name)?fixed[name]:fn(e,p);
@@ -604,6 +614,83 @@ if (!process.versions.electron) {
     })()`);
     await check('window.__dial.querySelector("#trackFind").textContent==="8 / 10"');
   }
+  async function checkMusicDesk() {
+    const dial='window.__dial';
+    const hit=async selector=>{
+      const target=dial+'.querySelector('+JSON.stringify(selector)+')';
+      await check(target);
+      await js(target+'.click()');
+    };
+    const view='.mp-body:not([hidden]) ';
+    const close=async()=>{await click('[aria-label="关闭音乐面板"]');await check('!document.querySelector(".il-music-panel")');};
+    const back=()=>click('[aria-label="返回上一级"]');
+    const calls=()=>queries.filter(([name])=>name==='music:resolveTrack').length;
+    const count=calls(), time=await js('window.__sound.currentTime');
+    await capture('music-dial');
+    await hit('#song .byline:nth-of-type(2)');
+    await check(q(view+'h2')+'?.textContent==="高橋あず美"');
+    assert.equal(String(queries.findLast(([name])=>name==='music:artistDetail')[1]),'43');
+    await click(view+'.mp-tabs button:nth-of-type(2)');
+    await click(view+'.mp-cards button');
+    await check(q(view+'h2')+'?.textContent==="Original Soundtrack"');
+    await check('document.querySelectorAll("'+view+'.mp-row").length===10');
+    await capture('music-album');
+    await back();
+    await check(q(view+'.mp-cards button'));
+    await back();
+    await check('!document.querySelector(".il-music-panel")');
+    await hit('#song .album');
+    await check(q(view+'.mp-row'));
+    await close();
+    await js(dial+'.querySelector(".item[data-lit]").dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true}))');
+    await check(q(view+'.mp-menu'));
+    await click(view+'.mp-menu button:nth-child(3)');
+    await check(q(view+'.il-collections'));
+    await close();
+    await hit('[data-action=sound]');
+    await check(q(view+'.mp-bands input'));
+    await click(view+'.mp-offset button:nth-of-type(2)');
+    await check(q(view+'.mp-offset output')+'?.textContent.includes("0.1")');
+    await capture('music-sound');
+    await close();
+    await hit('#queue');
+    await js(dial+'.querySelector("#queue").click()');
+    await check('window.__dial.querySelector("#trackFind").textContent==="8 / 10"');
+    assert.equal(calls(),count,'browsing changed the playback source');
+    await check('window.__sound.currentTime>'+time+' && !window.__sound.paused');
+    log('musicDesk',{credits:true,album:true,editor:true,offset:true,queueStable:true});
+  }
+  async function catalogCheck() {
+    const tabText=label=>'[...document.querySelectorAll(".mp-search .mp-tabs button")].find(b=>b.textContent==="'+label+'")';
+    main.webContents.send('windows:event',{type:'navigate',data:{id:'music',query:'测试'}});
+    await check(q('.mp-search .mp-row'));
+    await click('.mp-search [aria-label=下一页]');
+    await check(q('.mp-search .mp-row .mp-title')+'?.textContent==="Color Your Night"');
+    for (const [kind,label] of [['artist','歌手'],['album','专辑'],['playlist','歌单']]){
+      await js(tabText(label)+'.click()');
+      await check(q('.mp-search .mp-cards button'));
+      assert.equal(queries.findLast(([key])=>key==='music:catalog')[1].kind,kind);
+      await click('.mp-search .mp-cards button');
+      await check(q('.mp-body .mp-row'));
+      await click('[aria-label="关闭音乐面板"]');
+    }
+    await click('.il-top nav button:nth-of-type(2)');
+    await check(q('.mp-recommend'));
+    for(const [i,kind] of ['fm','heartbeat','radar'].entries()) {
+      await click('.mp-recommend button:nth-of-type('+(i+1)+')');
+      await check(q('.mp-body .mp-row'));
+      assert.equal(queries.findLast(([key])=>key==='music:related')[1].kind,kind);
+      await click('[aria-label="关闭音乐面板"]');
+    }
+    await click('.mp-recommend button:nth-of-type(4)');
+    await check(q('.mp-body .mp-row'));
+    await click('.mp-body .mp-tabs button');
+    await check(q('.mp-body button[title=移出队列]'));
+    await click('[aria-label="关闭音乐面板"]');
+    await click('.il-top nav button');
+    await check(q(target.music));
+    log('musicCatalog',{categoryCount:4,more:true,recommendations:3,history:true});
+  }
   async function readingRoundTrip(id) {
     const rail=q('[data-chapter-rail] [role=slider]');
     const body=id==='novel'?'document.body.innerText.includes("本地阅读验证")':
@@ -688,13 +775,14 @@ if (!process.versions.electron) {
     await click('[aria-label="窗口选项"]',music);
     await check(q('.il-window-options .il-slider')+'.closest(":popover-open")',music);
     await click('[aria-label="窗口选项"]',music);
-    await js('window.animeBox.windows.command({action:"play",data:[{id:"demo",title:"测试音乐",artist:"本地"}]})',music);
+    await js('window.animeBox.windows.command({action:"play",data:['+JSON.stringify(demo)+']})',music);
     await click('[title="精简模式"]',music);
     await check(q('.record-header'),music);
     await recall(music);
     const sound=q('audio[data-queue-player]');
     await check(sound+'?.currentTime>0');
     await selectEighthTrack();
+    await checkMusicDesk();
     await open('novel');
     await check(q('.il-novel output')+'?.textContent.startsWith("2")');
     const before=await js(sound+'.currentTime');
@@ -709,6 +797,7 @@ if (!process.versions.electron) {
     await readerPanels('comic');
     await readingRoundTrip('comic');
     await check(sound+'.currentTime>'+String(before+0.85));
+    await catalogCheck();
     await js(sound+'.pause()');
     await open('platforms');
     await wait(()=>guests().some(g=>/site.invalid/.test(g.getURL())),'site not loaded');

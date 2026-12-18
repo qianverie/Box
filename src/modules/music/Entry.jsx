@@ -10,7 +10,7 @@ export default function MusicEntry({
   navigation: { active = true, subPage, setSubPage, detail, closeDetail, runSearchForDomain, renderDownloadsCenter },
   library: { favorites, handleToggleFavorite },
   player: { transport, audioQueue, audioIndex, resolvedTrack, audioCurrentTime, playMusicTrack, playing, enqueueNext },
-  search: { submittedQuery, searchLoading, searchResults },
+  search: { submittedQuery, searchDraft, searchLoading, searchResults },
 }) {
   return (
     subPage === 'downloads' && !detail ? (
@@ -21,6 +21,7 @@ export default function MusicEntry({
         subPage={detail && subPage !== 'flow' ? 'stage' : subPage}
         startFocused={!!detail?.stage}
         searchQuery={submittedQuery}
+        searchDraft={searchDraft}
         searchLoading={searchLoading}
         searchResults={searchResults}
         favorites={favorites}

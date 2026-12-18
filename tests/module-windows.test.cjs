@@ -211,3 +211,27 @@ test('only the music popup can relay supported controls with valid values', asyn
   music.child('music-control',{action:'next',value:'discard'});
   assert.deepEqual(main.messages.at(-1), ['windows:event',{type:'music-control',data:{action:'next',value:undefined}}]);
 });
+
+test('music queue, EQ, quality and offset commands validate popup data and discard stream secrets', async t => {
+  const {main,launch} = setup(t);
+  const {child} = await launch('music');
+  const before = main.messages.length;
+  for (const [action,value] of [
+    ['quality','hi-res'],['eqPreset','custom'],['eqBand',{index:5,gain:0}],
+    ['eqBand',{index:1,gain:12.5}],['eqBand',{index:0,gain:NaN}],
+    ['lyricOffset',-10001],['lyricOffset',0.5],['queueAppend',{title:'invalid'}],
+    ['queueAppend',{id:'0',title:'zero'}],['queueAppend',{id:'1',sourceId:'third-party',title:'invalid'}],
+    ['queueAppend',[{id:'1',title:'song'},null]],['queueRemove',-1],['queueMove',{from:1,to:0.1}],
+  ]) child('music-control',{action,value});
+  assert.equal(main.messages.length,before);
+  for (const [action,value] of [
+    ['quality','lossless'],['eqPreset','vocal'],['eqBand',{index:4,gain:-12}],
+    ['lyricOffset',-10000],['queueRemove',0],['queueMove',{from:1,to:0}],['queueClear'],['recentClear'],
+  ]) {
+    child('music-control',{action,value});
+    assert.deepEqual(main.messages.at(-1)[1],{type:'music-control',data:{action,value}});
+  }
+  child('music-control',{action:'queueAppend',value:{id:'5',title:'song',playUrl:'secret',
+    cookie:'secret',artists:[{id:'6',name:'artist',cookie:'secret'}]}});
+  assert.deepEqual(main.messages.at(-1)[1].data.value,{id:'5',title:'song',artists:[{id:'6',name:'artist'}]});
+});

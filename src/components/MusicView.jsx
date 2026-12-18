@@ -1,3 +1,5 @@
+import {useMusicDesk,PlaylistActions,Tools} from '../modules/music/MusicDesk.jsx';
+import {MusicSearch,TrackList,Credits} from '../modules/music/Catalogue.jsx';
 import FlowPlayer from '../modules/music/flow/FlowPlayer.jsx';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { usePageState } from '../core/ViewFrame.jsx';
@@ -12,11 +14,9 @@ import {
   Disc3,
   ExternalLink,
   Globe,
-  Heart,
   KeyRound,
   Link2,
   ListMusic,
-  ListPlus,
   Loader2,
   LogOut,
   Music2,
@@ -41,7 +41,7 @@ function formatCount(n) {
 export default function MusicView({
   active = true, transport, audioQueue, audioIndex, onChangePage, startFocused,
   subPage, // 'discover' | 'search' | 'library' | 'sources' | 'stage'
-  searchQuery,
+  searchQuery, searchDraft,
   searchLoading,
   searchResults,
   favorites,
@@ -69,9 +69,6 @@ export default function MusicView({
   const [removeId, setRemoveId] = useState(null);
   const [showCloud, setShowCloud] = usePageState('showCloud', false);
   const [actionStatus, setActionStatus] = useState('');
-  const [queuedKey, setQueuedKey] = useState('');
-  const queuedTimer = useRef(null);
-  useEffect(() => () => clearTimeout(queuedTimer.current), []);
 
   // NetEase account state
   const [neteaseStatus, setNeteaseStatus] = useState(() => seed?.status.value || { loggedIn: false, profile: null });
@@ -106,6 +103,8 @@ export default function MusicView({
   const qrKey = useRef(null);
   const qrRevision = useRef(0);
   const accountRevision = useRef(0);
+  const [cloudVersion,setCloudVersion] = useState(0);
+  const syncLists = useRef(null);
   const discoverRevision = useRef(0);
 
   const stopQrPolling = () => {
@@ -191,6 +190,10 @@ export default function MusicView({
     let remoteChange = false;
     const off = window.animeBox.windows.onEvent(e => {
       if (e.type === 'playlists-changed') reload();
+      if (e.type === 'music-cloud-changed') {
+        syncLists.current?.().catch(()=>{});
+        return;
+      }
       if (e.type === 'refresh-audio-access' || e.type === 'netease-changed') {
         // Other windows receive both events. The initiating window handles
         // its own successful login after the access reset.
@@ -206,6 +209,7 @@ export default function MusicView({
         setAccountPending(false);
         setLoadingUserPlaylists(false);
         setLoadingDiscover(false);
+        desk.close();
         setShowCloud(false);
         setImportError('');
         setImportPlInput('');
@@ -677,119 +681,43 @@ export default function MusicView({
     );
   };
 
-  const renderTrackRow = (track, listQueue, idx, compact = false) => {
-    const isPlayingThis = activeTrack?.id === track.id && activeTrack?.sourceId === track.sourceId;
-    const favKey = track.key || `music::${track.sourceId}::${track.id}`;
-    const play = () => {
-      if (track.requiresSearch) {
-        onJumpCrossMedia('music',[track.title,track.artist].filter(Boolean).join(' '));
-        return;
+  const refreshLists = async change=>{
+    if (!canReadCloud(neteaseStatus)) return;
+    const ticket=++accountRevision.current;
+    setCloudVersion(v=>v+1);
+    const id=openedPlaylist?.playlist.id;
+    if (id && change?.action==='delete' && String(id)===String(change.id)) closePlaylist();
+    else if (id && !loadingPlaylist && (!change?.id || String(change.id)===String(id)))
+      void openNeteasePlaylist(id,true);
+    try {
+      const rows=await window.animeBox.music.neteaseUserPlaylists();
+      if(ticket===accountRevision.current) {
+        setUserNeteasePlaylists(rows);
+        setAccountError('');
       }
-      const queue = listQueue.filter(song => !song.requiresSearch);
-      onPlayTrack(track, queue, queue.indexOf(track));
-    };
-    const isLiked = favorites.some((f) => f.key === favKey);
-    return (
-      <div
-        key={`${track.sourceId}-${track.id}-${idx}`}
-        className={`il-track-row group rounded-2xl border ${compact ? 'px-3 py-2' : 'px-4 py-2.5'} flex items-center justify-between gap-3 cursor-pointer transition-all ${
-          isPlayingThis
-            ? 'border-white/25 bg-white/[0.1]'
-            : 'border-white/[0.06] bg-[#111218]/80 hover:border-white/[0.16] hover:bg-white/[0.05]'
-        }`}
-      >
-        <button onClick={play} data-view-item={favKey} className="flex items-center gap-3 min-w-0 flex-1 text-left"
-          aria-label={(track.requiresSearch ? '在网易云搜歌 ' : '播放 ') + track.title}>
-          <span className="w-5 text-center text-[11px] font-mono text-zinc-500 shrink-0 flex items-center justify-center">
-            {isPlayingThis && playing ? (
-              <span className="inline-flex items-end gap-[2px] h-3.5 text-white">
-                <span className="eq-bar eq-bar-1" />
-                <span className="eq-bar eq-bar-2" />
-                <span className="eq-bar eq-bar-3" />
-              </span>
-            ) : (
-              idx + 1
-            )}
-          </span>
-          {track.cover ? (
-            <MusicCover src={track.cover} alt="" className="w-10 h-10 rounded-xl object-cover shrink-0 border border-white/[0.08]" />
-          ) : (
-            <div className="w-10 h-10 rounded-xl bg-white/[0.05] border border-white/[0.06] flex items-center justify-center shrink-0">
-              <Music2 className="w-4 h-4 text-zinc-400" />
-            </div>
-          )}
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span className="text-sm font-semibold text-white truncate">{track.title}</span>
-              {track.vipOnly && (
-                <span className="px-1 py-0.2 rounded border border-amber-400/35 text-[9px] font-mono text-amber-300 shrink-0">
-                  VIP
-                </span>
-              )}
-              {track.reason && (
-                <span className="hidden sm:inline px-1.5 py-0.2 rounded bg-white/[0.07] text-[10px] text-zinc-300 truncate max-w-[120px] shrink-0">
-                  {track.reason}
-                </span>
-              )}
-            </div>
-            <div className="text-xs text-zinc-400 truncate mt-0.5">
-              {track.artist} {track.album ? `· ${track.album}` : ''}
-            </div>
-          </div>
-          {track.requiresSearch && <span className="text-xs">在网易云搜歌</span>}
-        </button>
-        <div className="il-track-actions flex items-center gap-1.5 shrink-0">
-          <button
-            onClick={() =>
-              onToggleFavorite({
-                key: favKey,
-                mediaType: 'music',
-                title: track.title,
-                artist: track.artist,
-                album: track.album,
-                cover: track.cover,
-                id: track.id,
-                vipOnly: track.vipOnly,
-                provider: track.provider,
-                sourceId: track.sourceId,
-                sourceName: track.sourceName,
-                category: 'music',
-              })
-            }
-            className={`p-1.5 rounded-lg hover:bg-white/[0.08] cursor-pointer ${
-              isLiked ? 'text-rose-400' : 'text-zinc-400 hover:text-white'
-            }`}
-            aria-pressed={isLiked} title={isLiked ? '取消收藏' : '收藏到我喜欢'}
-          >
-            <Heart className={`w-4 h-4 ${isLiked ? 'fill-rose-400' : ''}`} />
-          </button>
-          <button
-            hidden={track.requiresSearch}
-            title={isPlayingThis ? '当前曲目' : '下一首播放'}
-            aria-label={isPlayingThis ? '当前曲目' : '下一首播放 ' + track.title}
-            disabled={isPlayingThis}
-            onClick={() => {
-              onQueueNext(track);
-              setQueuedKey(favKey);
-              clearTimeout(queuedTimer.current);
-              queuedTimer.current = setTimeout(() => setQueuedKey(''), 2000);
-            }}
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] cursor-pointer disabled:opacity-40 disabled:cursor-default"
-          >
-            {queuedKey === favKey ? <CheckCircle2 className="w-4 h-4 text-emerald-400" /> : <ListPlus className="w-4 h-4" />}
-          </button>
-          <button
-            hidden={track.requiresSearch}
-            onClick={() => openOfficial(track)}
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] cursor-pointer"
-            title="在网易云打开"
-          >
-            <ExternalLink className="w-4 h-4" />
-          </button>
-        </div>
-      </div>
-    );
+    } catch {
+      if(ticket===accountRevision.current) setAccountError('网易云歌单刷新失败');
+      throw Error('已保存，歌单列表刷新失败');
+    } finally {
+      if(ticket===accountRevision.current) {
+        setAccountPending(false);
+        setLoadingUserPlaylists(false);
+      }
+    }
   };
+  React.useLayoutEffect(()=>{
+    syncLists.current=refreshLists;
+    return ()=>{syncLists.current=null};
+  });
+  const desk = useMusicDesk({
+    active, transport, account:neteaseStatus, online:userNeteasePlaylists, local:playlists, favorites,
+    play:onPlayTrack, favorite:onToggleFavorite, activeTrack, playing, queue:audioQueue, audioIndex,
+    enqueue:onQueueNext, resolved:resolvedTrack, search:kw=>onJumpCrossMedia('music',kw),
+    login:()=>setLoginModalOpen(true),
+    setLocal:rows=>{localRevision.current++;setPlaylists(rows);setLocalReady(true)},
+    refresh:change=>syncLists.current?.(change), cloudVersion,
+  });
+  const {open,ctx}=desk;
 
   const renderPlaylistDetail = () => {
     if (!openedPlaylist) return null;
@@ -857,8 +785,9 @@ export default function MusicView({
                   <Play className="w-3.5 h-3.5 fill-black" />
                   播放全部 ({filtered.length})
                 </button>
+                <PlaylistActions playlist={playlist} ctx={ctx}/>
                 <input
-                  value={playlistFilter}
+                  aria-label="歌单内搜索" value={playlistFilter}
                   onChange={(e) => setPlaylistFilter(e.target.value)}
                   placeholder="在歌单内筛选歌名 / 歌手..."
                   className="h-9 px-3.5 rounded-full bg-black/40 border border-white/[0.1] text-xs text-white placeholder-zinc-500 outline-none focus:border-white/30 w-56"
@@ -868,9 +797,8 @@ export default function MusicView({
           </div>
         </div>
 
-        <div className="anim-stagger grid grid-cols-1 lg:grid-cols-2 gap-2.5">
-          {filtered.map((t, i) => renderTrackRow(t, filtered, i, true))}
-        </div>
+        {playlist.missingCount>0 && <p role="status">已载入 {tracks.length} / {playlist.trackCount} 首</p>}
+        <TrackList key={q} tracks={filtered} ctx={ctx}/>
       </div>
     );
   };
@@ -886,8 +814,8 @@ export default function MusicView({
         error={accountError} refresh={loadAccountAndUserPlaylists}
         onLogin={() => setLoginModalOpen(true)} onSearch={kw => onJumpCrossMedia('music',kw)}
         onOfficial={openOfficial} onPage={onChangePage} startFocused={startFocused}
-        modal={loginModalOpen} />
-      {renderLoginModal()}
+        onExplore={open} modal={loginModalOpen || !!desk.overlay} />
+      {desk.overlay}{renderLoginModal()}
     </>;
   }
 
@@ -943,9 +871,9 @@ export default function MusicView({
               )}
               <div>
                 <h1 className="text-2xl font-bold text-white">{activeTrack.title}</h1>
-                <p className="text-sm text-zinc-400 mt-1">
-                  {activeTrack.artist} {activeTrack.album ? `· ${activeTrack.album}` : ''}
-                </p>
+                <div className="text-sm text-zinc-400 mt-1">
+                  <Credits track={activeTrack} open={open}/>
+                </div>
               </div>
             </div>
 
@@ -994,7 +922,7 @@ export default function MusicView({
     return (
       <>
         {renderPlaylistDetail()}
-        {renderLoginModal()}
+        {desk.overlay}{renderLoginModal()}
       </>
     );
   }
@@ -1034,6 +962,12 @@ export default function MusicView({
           </div>
         </div>
 
+        <div className="mp-recommend">
+          <button onClick={()=>open({kind:'fm'})}>私人漫游</button>
+          <button onClick={()=>open({kind:'heartbeat'})}>心动模式</button>
+          <button onClick={()=>open({kind:'radar'})}>私人雷达</button>
+          <button onClick={()=>open({kind:'recent'})}>最近播放</button>
+        </div>
         {actionStatus && (
           <div className="px-4 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-xs text-emerald-200">
             {actionStatus}
@@ -1101,25 +1035,7 @@ export default function MusicView({
                   </div>
 
                   <div className="il-daily-list lg:col-span-6">
-                    {heroTracks.slice(0, 4).map((t, idx) => (
-                      <button
-                        key={`hero-${t.id}-${idx}`}
-                        onClick={() => onPlayTrack(t, heroTracks, idx)}
-                        className="rounded-xl border border-white/[0.08] bg-white/[0.04] hover:bg-white/[0.1] px-3 py-2 flex items-center justify-between gap-3 cursor-pointer transition-colors"
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span className="text-[11px] font-mono text-zinc-400 w-4">{`0${idx + 1}`}</span>
-                          {t.cover && (
-                            <MusicCover loading="eager" src={t.cover} alt="" className="w-8 h-8 rounded-lg object-cover shrink-0" />
-                          )}
-                          <div className="min-w-0">
-                            <div className="text-xs font-semibold text-white truncate">{t.title}</div>
-                            <div className="text-[11px] text-zinc-400 truncate">{t.artist}</div>
-                          </div>
-                        </div>
-                        <Play className="w-3.5 h-3.5 text-zinc-300 shrink-0" />
-                      </button>
-                    ))}
+                    <TrackList tracks={heroTracks} limit={4} compact ctx={ctx}/>
                   </div>
                 </div>
               </section>
@@ -1183,8 +1099,8 @@ export default function MusicView({
                     连播全部
                   </button>
                 </div>
-                <div className="anim-stagger grid grid-cols-1 lg:grid-cols-2 gap-2.5">
-                  {sec.items.map((t, i) => renderTrackRow(t, sec.items, i, true))}
+                <div>
+                  <TrackList tracks={sec.items} ctx={ctx}/>
                 </div>
               </section>
             ))}
@@ -1227,38 +1143,17 @@ export default function MusicView({
             )}
           </div>
         )}
-        {renderLoginModal()}
+        {desk.overlay}{renderLoginModal()}
       </div>
     );
   }
 
   if (subPage === 'search') {
-    const group = searchResults.find(g => ['netease-web','netease'].includes(g.sourceId));
-    const visibleTracks = group?.items || [];
-    return (
-      <div className="max-w-6xl mx-auto px-6 sm:px-10 py-8 space-y-6 pb-20">
-        {actionStatus && (
-          <div className="px-4 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-xs text-emerald-200">
-            {actionStatus}
-          </div>
-        )}
-
-        {searchLoading ? (
-          <div className="py-24 flex justify-center">
-            <Loader2 className="w-7 h-7 animate-spin text-white" />
-          </div>
-        ) : visibleTracks.length > 0 ? (
-          <div className="anim-stagger grid grid-cols-1 lg:grid-cols-2 gap-2.5">
-            {visibleTracks.map((t, i) => renderTrackRow(t, visibleTracks, i))}
-          </div>
-        ) : group && !group.error && !group.blocked && searchQuery ? (
-          <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-14 text-center text-sm text-zinc-500">
-            网易云未找到匹配曲目
-          </div>
-        ) : null}
-        {renderLoginModal()}
-      </div>
-    );
+    return <>
+      <MusicSearch ctx={ctx} query={searchQuery} draft={searchDraft} busy={searchLoading}
+        groups={searchResults} account={renderAccountPill()}/>
+      {desk.overlay}{renderLoginModal()}
+    </>;
   }
 
   if (subPage === 'library') {
@@ -1274,7 +1169,10 @@ export default function MusicView({
           {renderAccountPill()}
         </div>
 
-        {/* Import NetEase Playlist URL/ID + Create Local Playlist */}
+        <div className="mp-strip">
+          <button className="mp-primary" onClick={()=>open({kind:'collections'})}>编辑本地与云端歌单</button>
+          <Tools open={open}/>
+        </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           <form
             onSubmit={async (e) => {
@@ -1366,7 +1264,7 @@ export default function MusicView({
             </button>}
           </div>)}
         </section>}
-        {renderLoginModal()}
+        {desk.overlay}{renderLoginModal()}
       </div>
     );
   }
@@ -1377,7 +1275,7 @@ export default function MusicView({
         <h1 className="text-2xl font-bold text-white">网易云音乐</h1>
         {renderAccountPill()}
       </div>
-      {renderLoginModal()}
+      {desk.overlay}{renderLoginModal()}
     </div>
   );
 }

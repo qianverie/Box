@@ -214,7 +214,7 @@ export default function CompactPlayer({
     () => docked ? [] : parseLrc(resolved?.lyric, resolved?.tlyric),
     [docked, resolved?.lyric, resolved?.tlyric],
   );
-  const line = lines[lyricIndex(lines, time)];
+  const line = lines[lyricIndex(lines, time, current?.lyricOffset)];
   if (!track)
     return mini ? (
       <div className="record-empty">

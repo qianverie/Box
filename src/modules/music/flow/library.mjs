@@ -22,7 +22,26 @@ export function artwork(src) {
 }
 export const trackKey = (t) =>
   t.raw?.key || t.key || 'music::' + (t.sourceId || 'netease-web') + '::' + t.id;
+export function isCloudSong(track) {
+  return !!track && !track.requiresSearch &&
+    (!track.provider || ['netease','netease-direct'].includes(track.provider)) &&
+    (!track.sourceId || ['netease-web','netease','gd-netease'].includes(track.sourceId)) &&
+    ['string','number'].includes(typeof track.id) && /^[1-9]\d*$/.test(String(track.id)) &&
+    Number.isSafeInteger(Number(track.id));
+}
+// Old history and local playlists only contain display names. Leave their
+// IDs empty so the caller offers a choice instead of guessing a namesake.
+export function credits(track) {
+  const artists = Array.isArray(track?.artists) && track.artists.filter(a => a?.name);
+  if (artists?.length) return artists;
+  return String(track?.artist || '').split(/\s+\/\s+/).map(name => name.trim())
+    .filter(name => name && name !== '未知歌手').map(name => ({name, id:''}));
+}
 export function asTrack(raw) {
+  if (raw.requiresSearch || (raw.provider && !['netease','netease-direct'].includes(raw.provider)) ||
+      (raw.sourceId && !['netease-web','netease','gd-netease'].includes(raw.sourceId))) {
+    raw={...raw,requiresSearch:true,artists:[],albumId:'',mvId:''};
+  }
   return {
     raw,
     id: raw.id,
@@ -45,7 +64,7 @@ export function indexLibrary(lists, likes, queue) {
   for (const t of songs.values()) {
     if (!t.album) continue;
     const id = 'album:' + (t.raw.albumId || [t.album, t.art || t.artist].join('|'));
-    if (!albums.has(id)) albums.set(id, { id, name: t.album, art: t.art, tracks: [] });
+    if (!albums.has(id)) albums.set(id, { id, albumId:t.raw.albumId, name: t.album, art: t.art, tracks: [] });
     albums.get(id).tracks.push(t);
   }
   return { songs, albums: [...albums.values()] };

@@ -13,6 +13,8 @@ import * as discovery from '../src/modules/music/discovery.mjs';
 import * as firstScreen from '../src/modules/music/firstScreen.mjs';
 import * as spectrum from '../src/modules/music/spectrum.mjs';
 import { createTransport } from '../src/modules/music/transport.mjs';
+import * as memory from '../src/modules/music/playbackMemory.mjs';
+import * as equalizer from '../src/modules/music/equalizer.mjs';
 
 const frame = load('core/ViewFrame.jsx');
 const controller = load('modules/music/flow/controller.js', {
@@ -28,7 +30,20 @@ const controller = load('modules/music/flow/controller.js', {
 const Flow = load('modules/music/flow/FlowPlayer.jsx', {
   '../../../core/useWorkspace':{useHandoff(){}}, './controller':controller,
 });
+const catalogue=load('modules/music/Catalogue.jsx',{
+  '../../core/ViewFrame.jsx':frame, './flow/library.mjs':library, './MusicCover.jsx':()=>null,
+});
+const desk=load('modules/music/MusicDesk.jsx',{
+  './flow/library.mjs':library,
+  '../../components/Overlay.jsx':load('components/Overlay.jsx').default,
+  './MusicCover.jsx':()=>null, './Collections.jsx':load('modules/music/Collections.jsx').default,
+  './ListeningTools.jsx':load('modules/music/ListeningTools.jsx',{
+    './equalizer.mjs':equalizer, './playbackMemory.mjs':memory, './Catalogue.jsx':catalogue,
+  }),
+  './Catalogue.jsx':catalogue, './firstScreen.mjs':firstScreen,
+});
 const Music = load('components/MusicView.jsx', {
+  '../modules/music/MusicDesk.jsx':desk, '../modules/music/Catalogue.jsx':catalogue,
   '../core/ViewFrame.jsx':frame, '../modules/music/flow/FlowPlayer.jsx':Flow,
   '../modules/music/firstScreen.mjs':firstScreen,
   '../modules/music/discovery.mjs':discovery, '../modules/music/lyrics.mjs':lyrics,
@@ -57,6 +72,8 @@ function mount(t, {strict = false, observe} = {}) {
   Object.assign(globalThis,stubs);
   window.HTMLCanvasElement.prototype.getContext = () => ({clearRect(){},setTransform(){}});
   window.Element.prototype.getAnimations = () => [];
+  window.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
+  window.HTMLDialogElement.prototype.close=function(){this.open=false;};
   Object.defineProperties(window.HTMLElement.prototype,{
     clientWidth:{get(){return 480;}}, clientHeight:{get(){return 720;}},
     scrollHeight:{get(){return this.querySelector('.il-track-row') ? 3000 : 720;}},
@@ -310,6 +327,21 @@ test('a retained dial keeps selection and follows background playback without hi
   assert.deepEqual([timers(),meters()],[0,0]);
 });
 
+test('clearing an active queue restores its parent playlist without starting it',async t=>{
+  const ui=mount(t);
+  ui.props.onPlayTrack=()=>assert.fail('clearing the queue should not play a song');
+  await ui.show('flow');
+  await act(async()=>ui.$('.item[data-id="1"]').click());
+  ui.$('#queue').click();
+  assert.equal(ui.$('#path span').textContent,'播放队列');
+  ui.props.audioQueue=[];
+  ui.props.activeTrack=null;
+  ui.props.resolvedTrack=null;
+  await ui.show('flow');
+  assert.equal(ui.$('#path span').textContent,'第二张');
+  assert.equal(ui.$('#trackFind').textContent,'1 / 10');
+});
+
 test('a parked lyric page leaves Escape to the reader and resumes at the latest cue', async t => {
   const ui = mount(t);
   const {$,props} = ui;
@@ -365,6 +397,67 @@ test('a cancelled login draft does not survive in a retained music page', async 
   await ui.show('flow');
   open();
   assert.equal(box().value,'');
+});
+
+test('links distinguish namesakes and a late artist response cannot replace the next panel',async t=>{
+  const ui=mount(t);
+  Object.assign(ui.tracks[0],{id:'700',artist:'同名 / 同名',artists:[{id:'6',name:'同名'},{id:'7',name:'同名'}],
+    album:'原声带',albumId:'805'});
+  const calls=[];
+  let finish;
+  ui.music.artistDetail=async id=>{
+    calls.push(id);
+    return new Promise(resolve=>{finish=resolve;});
+  };
+  ui.music.albumDetail=async id=>{calls.push(id);return {album:{name:'原声带',id},tracks:ui.tracks}};
+  ui.props.onPlayTrack=()=>assert.fail('metadata link started playback');
+  await ui.show('flow');
+  const press=async node=>act(async()=>node.click());
+  await press(ui.$('#song .byline:nth-of-type(2)'));
+  await press(ui.document.querySelector('[aria-label="关闭音乐面板"]'));
+  await press(ui.$('#song .album'));
+  await act(async()=>finish({artist:{id:'7',name:'迟到的歌手'},tracks:[]}));
+  assert.deepEqual(calls,['7','805']);
+  assert.equal(ui.document.querySelector('.mp-lead h2').textContent,'原声带');
+  act(()=>ui.resetAccount());
+  assert.equal(ui.document.querySelector('dialog'),null);
+});
+
+test('album fallback offers candidates and never maps a third-party numeric ID to a cloud song',async t=>{
+  const ui=mount(t);
+  Object.assign(ui.tracks[0],{id:'655',provider:'joox',sourceId:'gd-joox',artist:'歌手',album:'同名'});
+  ui.music.cloud=()=>assert.fail('wrong account mutation');
+  ui.music.trackInfo=()=>assert.fail('wrong lookup');
+  ui.music.catalog=async ({query,kind})=>({items:[{id:'10',name:kind+query}]});
+  await ui.show('flow');
+  await act(async()=>ui.$('#trackMore').click());
+  assert.match(ui.main.textContent,/重新搜歌/);
+  assert.equal(ui.main.querySelector('.mp-menu'),null);
+  await act(async()=>ui.main.querySelector('.mp-body > .mp-credits .mp-link').click());
+  assert.equal(ui.main.querySelector('.mp-cards strong').textContent,'album同名');
+});
+
+test('artist search paging survives a page handoff, and an edited list rebinds the selected song',async t=>{
+  const ui=mount(t);
+  ui.props.searchQuery='样本';
+  ui.props.searchResults=[{sourceId:'netease-web',items:ui.tracks}];
+  ui.music.catalog=async ({kind,offset})=>({items:[{id:'8',name:kind+offset}],more:!offset});
+  await ui.show('search');
+  await act(async()=>ui.main.querySelectorAll('.mp-tabs button')[1].click());
+  await act(async()=>ui.main.querySelector('.mp-pager [aria-label="下一页"]').click());
+  await ui.show(null);
+  await ui.show('search');
+  assert.equal(ui.main.querySelector('.mp-cards strong').textContent,'artist20');
+  await ui.show('flow');
+  await act(async()=>ui.$('.item[data-id="1"]').click());
+  ui.tracks.unshift({id:'13',title:'新第一首'});
+  ui.music.neteaseUserPlaylists=async()=>[{id:'1002',name:'新歌单名'}];
+  await act(async()=>ui.notify('music-cloud-changed'));
+  assert.equal(ui.$('#path span').textContent,'新歌单名');
+  assert.equal(ui.$('#trackFind').textContent,'2 / 11');
+  ui.music.neteaseUserPlaylists=async()=>[];
+  await act(async()=>ui.notify('music-cloud-changed'));
+  assert.equal(ui.$('#app').dataset.mode,'shelf');
 });
 
 test('transferring a window restores lyrics, queue, selection and parent shelf by ID', async t => {

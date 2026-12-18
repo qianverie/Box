@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import { createTransport } from '../modules/music/transport.mjs';
 import { command, useWindowEvent } from './useWorkspace';
 
@@ -9,12 +9,15 @@ export function usePlaybackBridge(popup, connected, local) {
     ? payload => command('music-control', payload) : null, local));
   const [remote, setRemote] = useState({});
   const [playing, setPlaying] = useState(false);
+  useLayoutEffect(() => {
+    if (!popup) transport.setPreferences(local.audioPreferences);
+  }, [popup, transport, local.audioPreferences]);
   const track = local.audioQueue[local.audioIndex];
   const publish = data => command('playback', data, 'music');
   const sync = () => publish({
     track, resolvedTrack:local.resolvedTrack, playing, queue:local.audioQueue, index:local.audioIndex,
     controls:transport.snapshot(),
-    audioCurrentTime:document.querySelector('[data-queue-player]')?.currentTime || 0,
+    audioCurrentTime:transport.snapshot()?.time ?? 0,
   });
   useWindowEvent(({type, data, id}) => {
     if (popup === 'music' && type === 'playback') {
@@ -24,10 +27,10 @@ export function usePlaybackBridge(popup, connected, local) {
       if (Object.keys(rest).length) setRemote(prev => ({...prev, ...rest}));
     }
     if (popup) return;
-    if (type === 'music-control') transport.dispatch(data.action, data.value);
+    if (type === 'music-control' && data) transport.dispatch(data.action, data.value);
     if (type === 'ready' && id === 'music') sync();
     if (type === 'refresh-audio-access') local.invalidateAudio();
-    if (type === 'play') local.playMusicTrack(...data);
+    if (type === 'play' && Array.isArray(data)) local.playMusicTrack(...data);
     if (type === 'enqueueNext') local.enqueueNext(data);
     if (type === 'pause') local.pauseGlobalAudio();
   });

@@ -360,7 +360,7 @@ function Workspace({ boot }) {
             transport:player.transport, playMusicTrack, playing:player.playing, enqueueNext:player.enqueueNext, pauseGlobalAudio, openStage,
           },
           search: {
-            submittedQuery: search.query,
+            submittedQuery: search.query, searchDraft:search.draft,
             searchScope: search.scope, searchLoading: search.loading,
             searchResults: search.results, setSearchScope, clearSearch,
           },

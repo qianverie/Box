@@ -1,7 +1,10 @@
 const { songId,mediaUrl } = require('../services/neteaseMedia.cjs');
+const { editLocalPlaylist, presentPlaylists } = require('../services/musicPlaylists.cjs');
 const {
   DEFAULT_MUSIC_SOURCES,
   searchMusicAll,
+  fetchMusicCatalog, fetchNeteaseArtistDetail, fetchNeteaseArtistAlbums, fetchNeteaseAlbumDetail,
+  fetchMusicRelated, manageMusicCloud, verifyMusicAccount,
   resolveMusicTrack, fetchTrackInfo,
   fetchMusicDiscover, resetMusicDiscover,
   createNeteaseQrLogin, cancelNeteaseQr,
@@ -13,7 +16,7 @@ const {
 } = require('../services/musicEngine.cjs');
 
 function register(handle, {
-  store, streamProxy, shell, session,
+  store, streamProxy, shell, session, modules,
   BrowserWindow, getWindow, getAppIconPath,
 }) {
   // The latest login attempt or logout supersedes all outstanding account requests.
@@ -27,6 +30,22 @@ function register(handle, {
     endQr();
     resetMusicDiscover?.();
     return ++revision;
+  }
+  // Check both the login generation and the stored credentials. Recheck before
+  // every write so a logout during an ownership lookup cannot commit a change.
+  async function withAccount(task) {
+    const auth = store.getNeteaseAuth();
+    const generation = revision, cookie = auth?.cookie, uid = auth?.profile?.userId;
+    const checkCurrent = () => {
+      const current = store.getNeteaseAuth();
+      if (generation !== revision || cookie !== current?.cookie || uid !== current?.profile?.userId) {
+        throw Error('网易云账号已切换，请刷新后重新操作');
+      }
+      if (modules && !modules.enabled('music')) throw Error('音乐模块已停用');
+    };
+    const result = await task(auth, checkCurrent);
+    checkCurrent();
+    return result;
   }
   handle('music:sourcesList', () => DEFAULT_MUSIC_SOURCES);
   handle('music:openOfficial', track => {
@@ -43,36 +62,50 @@ function register(handle, {
     }
     return data;
   });
-  handle('music:searchAll', (keyword) =>
-    searchMusicAll(DEFAULT_MUSIC_SOURCES, keyword, streamProxy, store.getNeteaseAuth())
-  );
+  handle('music:searchAll', keyword => withAccount(auth =>
+    searchMusicAll(DEFAULT_MUSIC_SOURCES, keyword, streamProxy, auth)));
+  handle('music:catalog', params => withAccount(auth => fetchMusicCatalog(params, streamProxy, auth)));
+  handle('music:artistDetail', id => withAccount(auth => fetchNeteaseArtistDetail(id, streamProxy, auth)));
+  handle('music:artistAlbums', params => withAccount(auth => fetchNeteaseArtistAlbums(params, streamProxy, auth)));
+  handle('music:albumDetail', id => withAccount(auth => fetchNeteaseAlbumDetail(id, streamProxy, auth)));
+  handle('music:related', params => withAccount((auth, check) =>
+    fetchMusicRelated(params, streamProxy, auth, check)));
+  let writing = false;
+  handle('music:cloud', async change => {
+    const apply = (auth, check) => manageMusicCloud(change, auth, check);
+    if (change?.action === 'likes') return withAccount(apply);
+    if (writing) throw Error('上一项网易云更改尚未完成，请稍候');
+    writing = true;
+    try {
+      return await withAccount(apply);
+    } finally {
+      writing = false;
+    }
+  });
   handle('music:trackInfo', (track) => {
     const id = songId(track);
     return id ? fetchTrackInfo({id},streamProxy) : null;
   });
-  handle('music:resolveTrack', async track => {
+  handle('music:resolveTrack', async payload => {
+    // Continue to accept the previous unwrapped track from older windows.
+    const {track, quality} = payload && Object.hasOwn(payload, 'track') ? payload : {track:payload};
     const auth = store.getNeteaseAuth();
-    const result = await resolveMusicTrack(track,streamProxy,auth);
+    const result = await resolveMusicTrack(track,streamProxy,auth,quality);
     const current = store.getNeteaseAuth();
     if (current?.cookie !== auth?.cookie || current?.profile?.userId !== auth?.profile?.userId) {
       return {ok:false, code:'changed', reason:'网易云账号已切换，请重新播放'};
     }
     return result;
   });
-  handle('music:playlistsList', () => store.getJsonList('musicPlaylists', []));
-  handle('music:playlistsSave', (lists) => store.saveJsonList('musicPlaylists', lists || []));
-
-  handle('music:editPlaylist', ({ action, id, name }) => {
-    const current = store.getJsonList('musicPlaylists', []);
-    if (action === 'add' && name?.trim()) {
-      current.push({id:require('node:crypto').randomUUID(), name:name.trim(), tracks:[]});
-      return store.saveJsonList('musicPlaylists', current);
+  handle('music:playlistsList', () => presentPlaylists(store.getJsonList('musicPlaylists', []), streamProxy));
+  handle('music:playlistsSave', lists => {
+    if (!Array.isArray(lists) || !lists.every(list => list && typeof list === 'object' &&
+        !Array.isArray(list) && (list.tracks == null || Array.isArray(list.tracks)))) {
+      throw Error('本地歌单列表无效');
     }
-    if (action === 'remove' && id != null) {
-      return store.saveJsonList('musicPlaylists', current.filter(item => item.id !== id));
-    }
-    throw Error('歌单操作无效');
+    return presentPlaylists(store.saveJsonList('musicPlaylists', lists), streamProxy);
   });
+  handle('music:editPlaylist', change => presentPlaylists(editLocalPlaylist(store, change), streamProxy));
   const safeProfile = profile => profile ? {...profile,avatarUrl:mediaUrl(profile.avatarUrl)} : null;
   handle('music:neteaseStatus', async ({ forceRefresh = false } = {}) => {
     const auth = store.getNeteaseAuth();
@@ -207,15 +240,13 @@ function register(handle, {
     store.clearNeteaseAuth();
     return { ok: true };
   });
-  handle('music:neteaseUserPlaylists', async () => {
-    const auth = store.getNeteaseAuth();
+  handle('music:neteaseUserPlaylists', () => withAccount(async (auth, check) => {
     if (!auth?.cookie || !auth?.profile?.userId) return [];
-    return fetchNeteaseUserPlaylists(auth.profile.userId, auth.cookie, streamProxy);
-  });
-  handle('music:neteasePlaylistDetail', (idOrUrl) => {
-    const auth = store.getNeteaseAuth();
-    return fetchNeteasePlaylistDetail(idOrUrl, auth?.cookie || '', streamProxy);
-  });
+    await verifyMusicAccount(auth, check);
+    return fetchNeteaseUserPlaylists(auth.profile.userId, auth.cookie, streamProxy, check);
+  }));
+  handle('music:neteasePlaylistDetail', idOrUrl => withAccount((auth, check) =>
+    fetchNeteasePlaylistDetail(idOrUrl, auth?.cookie || '', streamProxy, check)));
 }
 
 module.exports = { id: 'music', register };

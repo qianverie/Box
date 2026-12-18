@@ -28,3 +28,31 @@
   #app:not([data-mode='tracks']) .item .copy b {letter-spacing:0;}
   #app:not([data-mode='tracks']) .item[data-active] .copy b {font-weight:730;}
 }
+#song > button {display:block;width:100%;text-align:left;}
+#app .byline {
+  display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;
+  vertical-align:bottom;text-align:inherit;color:inherit;font:inherit;
+  padding:0;line-height:inherit;pointer-events:auto;
+}
+#app .byline:is(:hover,:focus-visible) {text-decoration:underline;text-underline-offset:.2em;color:var(--fg)}
+#app #song .credits {display:flex;align-items:baseline;white-space:pre;gap:.22em;}
+#app #song .byline {flex:0 2 auto;min-width:0;}
+#app #song .more {flex:none;padding-inline:.18em;}
+#app #song .album {flex:0 3 auto;max-width:52%;}
+#app .item .copy small {pointer-events:auto;}
+#app .item small .byline {max-width:89%}
+#app .item small .byline:not(:only-child) {max-width:38%}
+#app .item small .more {max-width:20%}
+#app #trackMore {color:var(--muted);width:2.2em;height:2.8em;flex:none;}
+#app #trackMore svg {width:1.4em;display:block;margin:auto;}
+#app #trackMore:enabled:hover {color:var(--fg)}
+@container (min-width:680px) and (min-aspect-ratio:11/10) {
+  #app #trackMore {position:absolute;top:calc(50% + 15.55cqh);left:29cqw;transform:translateY(-50%);width:3.1cqw;transition:top var(--glide);}
+  #app.listening #trackMore {top:calc(50% + 20.5cqh)}
+  #app.listening.reading #trackMore {top:calc(50% + 17.5cqh)}
+  #app #trackMore svg {width:clamp(17px,1.55cqw,39px)}
+}
+@container (width < 495px) {
+  #app #deck #fader {display:none}
+  #app #credit {gap:.3em}
+}

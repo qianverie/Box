@@ -1,3 +1,5 @@
+import { canEqualize, createEqualizer } from './equalizer.mjs';
+
 // Collapse the linear FFT into logarithmic bands. Values stay local to the
 // renderer except for the small byte packet sent to a detached music view.
 export const BAND_COUNT = 48;
@@ -24,12 +26,13 @@ export function readBands(db, bins, out) {
   return out;
 }
 
-// Capture a read-only audio track rather than routing the player through the
-// Web Audio graph. An unavailable analyser must never interrupt playback.
-function monitor(audio, emit) {
+// Tap the active EQ output if available. With native playback, use a read-only
+// captured track. Disconnecting a viewer must never break the audible path.
+function monitor(audio, emit, graph) {
   let context,
     stream,
     source,
+    fft,
     timer,
     disposed = false;
   const events = new AbortController();
@@ -38,18 +41,20 @@ function monitor(audio, emit) {
     disposed = true;
     events.abort();
     clearInterval(timer);
-    source?.disconnect();
+    if (graph && source && fft) {
+      try { source.disconnect(fft); } catch {}
+    } else if (!graph) source?.disconnect();
     for (const track of stream?.getTracks() || []) track.stop();
-    context?.close().catch(() => {});
+    if (!graph) context?.close().catch(() => {});
     emit(null);
   }
   // Chromium may report "play" before the stream exposes any tracks.
   function connect() {
-    if (disposed || source || !stream?.getAudioTracks().length) return;
+    if (disposed || source || (!graph && !stream?.getAudioTracks().length)) return;
     try {
-      context = new AudioContext({ latencyHint: 'playback' });
-      source = context.createMediaStreamSource(stream);
-      const fft = context.createAnalyser();
+      context = graph?.context || new AudioContext({ latencyHint: 'playback' });
+      source = graph?.output || context.createMediaStreamSource(stream);
+      fft = context.createAnalyser();
       fft.fftSize = 4096;
       fft.smoothingTimeConstant = 0.36;
       source.connect(fft);
@@ -77,6 +82,7 @@ function monitor(audio, emit) {
   }
   function start() {
     if (disposed || stream || audio.readyState < 2 || audio.paused) return;
+    if (graph) return connect();
     try {
       stream = audio.captureStream();
       stream.addEventListener('addtrack', connect, { signal: events.signal });
@@ -100,14 +106,31 @@ export function createSpectrum(start = monitor) {
   };
   const sync = () => {
     if (audio && listeners.size) {
-      if (!stop) stop = start(audio, publish);
+      if (!stop) stop = start(audio, publish, equalizer.output(audio));
     } else if (stop) {
       stop();
       stop = null;
     }
   };
+  const equalizer = createEqualizer(element => {
+    if (audio !== element) return;
+    stop?.();
+    stop = null;
+    sync();
+  });
   return {
-    publish,
+    publish, canEqualize,
+    setEqualizer(bands) {
+      equalizer.setBands(bands);
+      if (audio) equalizer.attach(audio);
+    },
+    release(element) {
+      if (audio === element) {
+        audio = null;
+        sync();
+      }
+      equalizer.release(element);
+    },
     watch(fn) {
       listeners.add(fn);
       sync();
@@ -121,6 +144,7 @@ export function createSpectrum(start = monitor) {
         stop?.();
         stop = null;
         audio = element;
+        equalizer.attach(element);
         sync();
       }
       return () => {

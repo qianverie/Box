@@ -12,7 +12,7 @@ import styles from './view.css?raw';
 import template from './view.html?raw';
 import { coverThumbnail } from '../discovery.mjs';
 import { parseLrc, lyricIndex } from '../lyrics.mjs';
-import { asTrack, trackKey, indexLibrary, placeholder, artwork } from './library.mjs';
+import { asTrack, trackKey, indexLibrary, placeholder, artwork, credits } from './library.mjs';
 import { dialRadius, findPositions, shelfGrid, savePosition, findPosition } from './browse.mjs';
 
 // The shell is static. All track metadata is inserted as text or escaped.
@@ -1510,6 +1510,7 @@ export function mountFlow(host, initial, place = {}) {
         if (destroyed || !lists.includes(list)) return list;
         if (!res?.ok || !Array.isArray(res.tracks)) throw Error('歌单读取失败');
         list.tracks = res.tracks.filter((t) => t?.title).map(asTrack);
+        list.missing = res.playlist?.missingCount || 0;
         refreshIndex();
         return list;
       })
@@ -1527,7 +1528,7 @@ export function mountFlow(host, initial, place = {}) {
       await loadList(list);
       if (destroyed || ticket !== selection) return;
       if (!list.tracks.length) {
-        notice('歌单中暂无歌曲');
+        notice(list.missing ? '歌单曲目暂时无法读取，请重试' : '歌单中暂无歌曲');
         return;
       }
       await depart(j);
@@ -1631,7 +1632,7 @@ export function mountFlow(host, initial, place = {}) {
       updateCover();
     } else shelf(point.active.tab);
     if (point.focused || props.startFocused) focusMode(true);
-    if (point.lyrics && immersed) {
+    if (point.lyrics && immersed && !reading) {
       if (lyricData.length) toggleLines();
       else resumeLyrics = !props.resolved || !!props.resolved.awaitingPlay;
     }
@@ -1652,7 +1653,8 @@ export function mountFlow(host, initial, place = {}) {
   }
   function updatePosition() {
     const b = $('#trackFind');
-    const label = (mark + 1) + ' / ' + content.length;
+    const withheld = collection.missing ? ' · ' + collection.missing + ' 首未载入' : '';
+    const label = (mark + 1) + ' / ' + content.length + withheld;
     if (b.textContent !== label) b.textContent = label;
   }
   function shelf(which = tab) {
@@ -1791,6 +1793,34 @@ export function mountFlow(host, initial, place = {}) {
   const active = (t) =>
     !!queue.tracks.length && (t.tracks ? queue.id === t.id : trackKey(song()) === trackKey(t));
   const bars = '<span class="playingIcon" aria-label="正在播放"><i></i><i></i><i></i></span>';
+  function describe(track) {
+    if (track?.id) props.onExplore?.({kind:'track',track});
+  }
+  function drawCredits(node, track, album = false) {
+    node.replaceChildren();
+    if (!track) return;
+    const names = credits(track);
+    const link = (label, target, cls) => {
+      const b = document.createElement('button');
+      b.className = cls;
+      b.title = label;
+      b.textContent = label;
+      b.onclick = event => {
+        event.stopPropagation();
+        props.onExplore?.(target);
+      };
+      node.append(b);
+    };
+    names.slice(0,2).forEach(({id,name},i) => {
+      if (i) node.append(' / ');
+      link(name, {kind:'artist',id,name}, 'byline');
+    });
+    if (names.length>2) link('+'+(names.length-2),{kind:'track',track},'byline more');
+    if (album && track.album) {
+      if (names.length) node.append(' · ');
+      link(track.album,{kind:'album',id:track.albumId,name:track.album},'byline album');
+    }
+  }
   function makeRow(j) {
     const t = content[j],
       b = document.createElement('div'),
@@ -1836,14 +1866,15 @@ export function mountFlow(host, initial, place = {}) {
         b.title = b.getAttribute('aria-label');
       else b.removeAttribute('title');
     });
-    if (full) {
-      const subtitle = b.querySelector('small');
-      const names = t.artist.split(/\s+\/\s+/);
-      if (names.length > 2) {
-        subtitle.textContent = names.slice(0, 2).join(' / ');
-        subtitle.title = t.artist;
-      }
-    }
+    if (extra) drawCredits(b.querySelector('small'),t.raw);
+    b.addEventListener('contextmenu', e => {
+      if (!props.onExplore) return;
+      e.preventDefault();
+      if (songRow) describe(t.raw);
+      else if (t.cloud) props.onExplore({kind:'playlist',id:t.cloud,name:t.name});
+      else if (t.id.startsWith('album:')) props.onExplore({kind:'album',id:t.albumId,name:t.name});
+      else props.onExplore({kind:'collections'});
+    });
     b.addEventListener('focus', () => {
       if (mode !== 'tracks' && !drag) {
         mark = j;
@@ -1931,6 +1962,10 @@ export function mountFlow(host, initial, place = {}) {
 
     if (v.tracks) {
       if (mode === 'shelf') mark = j;
+      if (v.id.startsWith('album:') && props.onExplore) {
+        props.onExplore({kind:'album',id:v.albumId,name:v.name});
+        return;
+      }
       if (mode === 'search') {
         saved = null;
         tab = albums.includes(v) ? 1 : 0;
@@ -2012,9 +2047,9 @@ export function mountFlow(host, initial, place = {}) {
     }
     coverPending = false;
     const t = song();
-    const text = t.artist.split(/\s+\/\s+/);
     $('#song strong').textContent = t.title;
-    $('#song span').textContent = text.length > 2 ? text.slice(0, 2).join('  /  ') : t.artist;
+    drawCredits($('#song .credits'),t.raw,true);
+    $('#trackMore').disabled = !t.raw;
     const quality = props.resolved?.ok
       ? [props.resolved.format, props.resolved.br ? props.resolved.br + ' kbps' : '']
           .filter(Boolean)
@@ -2056,7 +2091,7 @@ export function mountFlow(host, initial, place = {}) {
     slider.value = Math.round(clip(p, 0, 1) * 10000);
     slider.style.setProperty('--pct', p * 100 + '%');
     slider.setAttribute('aria-valuetext', time(elapsed));
-    if (reading) score.follow(currentLine(), elapsed, song().dur);
+    if (reading) score.follow(currentLine(), elapsed + lyricOffset / 1000, song().dur);
     progressPaint(p);
   }
   function displayPlay() {
@@ -2131,6 +2166,7 @@ export function mountFlow(host, initial, place = {}) {
     const { title, artist, album, cover, id, vipOnly, provider, sourceId, sourceName } = t.raw;
     props.onFavorite({
       key: trackKey(t),
+      artists:t.raw.artists, albumId:t.raw.albumId, mvId:t.raw.mvId, durationSec:t.dur,
       mediaType: 'music',
       title,
       artist,
@@ -2159,6 +2195,10 @@ export function mountFlow(host, initial, place = {}) {
       .then((info) => {
         if (destroyed || !info || song() !== t || !props.resolved?.awaitingPlay) return;
         t.info = info;
+        if (info.artists?.length || info.albumId) {
+          t.raw = {...t.raw, artists:info.artists?.length ? info.artists : t.raw.artists,
+            albumId:info.albumId || t.raw.albumId};
+        }
         t.art = artwork(info.cover) || t.art;
         updateCover();
         project();
@@ -2198,11 +2238,13 @@ export function mountFlow(host, initial, place = {}) {
     }
     score.load(lyricData, currentLine());
   }
+  let lyricOffset = 0;
   function currentLine() {
-    return lyricIndex(lyricData, elapsed);
+    return lyricIndex(lyricData, elapsed, lyricOffset);
   }
   function receive(state) {
     if (!state || destroyed) return;
+    lyricOffset = state.lyricOffset || 0;
     const nextOrder = ['list', 'one', 'shuffle'].indexOf(state.loopMode);
     if (nextOrder >= 0 && order !== nextOrder) setOrder(nextOrder, false);
     const level = state.muted ? 0 : Math.round(state.volume * 100);
@@ -2339,6 +2381,9 @@ export function mountFlow(host, initial, place = {}) {
     else if (cue) showList(cue, 0);
   }
   const actions = {
+    details: () => describe(song().raw),
+    sound: () => props.onExplore?.({kind:'sound'}),
+    recent: () => props.onExplore?.({kind:'recent'}),
     up: cancelOrUp,
     focus: () => focusMode(!immersed),
     lyrics: toggleLines,
@@ -2400,8 +2445,17 @@ export function mountFlow(host, initial, place = {}) {
       if (d.action) actions[d.action]();
       return;
     }
+    if (e.target.id === 'song') return locate();
     const b = e.target.closest('.item');
     if (b) choose(+b.dataset.id);
+  });
+  $('#song').addEventListener('contextmenu', event => {
+    event.preventDefault();
+    describe(song().raw);
+  });
+  $('#queue').addEventListener('contextmenu', event => {
+    event.preventDefault();
+    props.onExplore?.({kind:'queue'});
   });
   slider.oninput = (e) => seekTo((+slider.value / 10000) * song().dur);
   $('#gain').oninput = (e) => setVolume(+e.target.value);
@@ -2611,6 +2665,27 @@ export function mountFlow(host, initial, place = {}) {
     const changedLikes = first || next.favorites !== prev.favorites;
     const resolved = first || next.resolved !== prev.resolved;
     const old = song();
+    if (!first && !pendingPlace && (next.online!==prev.online || next.local!==prev.local)) {
+      // A collection can be edited while it is visible or behind the queue.
+      // Rebind by playlist and song ID instead of retaining an obsolete array.
+      const view = searchOrigin || viewState();
+      const source = view.queueMode ? saved : view;
+      if (source?.mode==='tracks' && /^(cloud|local):/.test(source.collection?.id)) {
+        pendingPlace = {
+          active:savePosition(view,lists),back:view.queueMode ? savePosition(saved,lists) : null,
+          tabs:[...tabs], tops:[...tops], focused:immersed, lyrics:false,
+        };
+        saved = searchOrigin = scope = null;
+        if (view.queueMode) {
+          mode = 'tracks';
+          collection = queue;
+        } else {
+          mode = 'shelf';
+          collection = queue;
+          scroll = mark = aim = 0;
+        }
+      }
+    }
     props = next;
     if (changedQueue) {
       const entries = (props.queue || []).map(asTrack);
@@ -2656,7 +2731,14 @@ export function mountFlow(host, initial, place = {}) {
       project();
       receive(props.transport.snapshot());
     }
-    if (changedLists || ((changedLikes || changedQueue) && mode !== 'tracks')) rebuild();
+    if (changedQueue && !queue.tracks.length && queueMode) {
+      if (immersed) focusMode(false);
+      searchOrigin = scope = null;
+      const parent = saved;
+      saved = null;
+      if (parent && !parent.queueMode && (parent.mode!=='tracks' || parent.collection.tracks.length)) restore(parent);
+      else shelf();
+    } else if (changedLists || ((changedLikes || changedQueue) && mode !== 'tracks')) rebuild();
     else if (changedQueue && mode === 'tracks') {
       if (queueMode) {
         collection = queue;
@@ -2676,6 +2758,7 @@ export function mountFlow(host, initial, place = {}) {
   }
   const deck = createDeck(app, reduce);
   const score = createVerses(lyrics, $('#catch'), reduce, cueLine, (seconds) => {
+    seconds = Math.max(0,seconds-lyricOffset/1000);
     if (props.resolved?.awaitingPlay && queue.tracks[index]) {
       props.onPlay(
         song().raw,

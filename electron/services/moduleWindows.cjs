@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { builtins } = require('./modulePreferences.cjs');
+const { songId, coverUrl } = require('./neteaseMedia.cjs');
 
 const sizes = {
   video: [1100, 760], music: [1020, 740], platforms: [1120, 780],
@@ -11,6 +12,59 @@ const clamp = (n, min, max) => Math.max(min, Math.min(n, max));
 function validRect(r) {
   return r && ['width','height','x','y'].every(key => Number.isSafeInteger(r[key]) && Math.abs(r[key]) < 100000) &&
     r.width > 0 && r.height > 0;
+}
+
+// Queue edits never need a playable URL, authorization, or arbitrary provider data.
+function queueTrack(track) {
+  const id = songId(track);
+  if (!id || typeof track.title !== 'string' || !track.title.trim()) return null;
+  const song = {id, title:track.title.slice(0,180)};
+  for (const field of ['artist','album','sourceId','provider']) {
+    if (typeof track[field] === 'string') song[field] = track[field].slice(0,180);
+  }
+  for (const field of ['cover','rawCover']) {
+    if (typeof track[field] === 'string' && track[field].length <= 2048 && coverUrl(track[field])) {
+      song[field] = track[field];
+    }
+  }
+  for (const field of ['albumId','mvId']) {
+    const value = track[field];
+    if (typeof value === 'string' || Number.isSafeInteger(value)) song[field] = String(value).slice(0,256);
+  }
+  if (Number.isFinite(track.durationSec)) song.durationSec = track.durationSec;
+  if (Array.isArray(track.artists)) {
+    song.artists = track.artists.slice(0,64).filter(a => typeof a?.name === 'string').map(a => ({
+      id:typeof a.id === 'string' || Number.isSafeInteger(a.id) ? String(a.id).slice(0,256) : '',
+      name:a.name.slice(0,180),
+    }));
+  }
+  return song;
+}
+
+function musicControl({action, value}) {
+  const index = n => Number.isSafeInteger(n) && n >= 0;
+  if (['toggle','prev','next','order','mute','sleep','queueClear','recentClear'].includes(action)) {
+    return {action, value:undefined};
+  }
+  if ((action === 'volume' || action === 'seek') &&
+      Number.isFinite(value) && value >= 0 && value <= (action === 'volume' ? 1 : 86400)) return {action,value};
+  if (action === 'quality' && ['auto','standard','higher','exhigh','lossless'].includes(value)) return {action,value};
+  if (action === 'lyricOffset' && Number.isInteger(value) && Math.abs(value) <= 10000) return {action,value};
+  if (action === 'eqPreset' && ['flat','pop','rock','vocal','bass','acoustic'].includes(value)) return {action,value};
+  if (action === 'eqBand' && index(value?.index) && value.index < 5 &&
+      Number.isFinite(value.gain) && Math.abs(value.gain) <= 12) {
+    return {action, value:{index:value.index, gain:value.gain}};
+  }
+  if (action === 'queueRemove' && index(value)) return {action,value};
+  if (action === 'queueMove' && index(value?.from) && index(value.to)) {
+    return {action, value:{from:value.from, to:value.to}};
+  }
+  if (action === 'queueAppend') {
+    const items = Array.isArray(value) ? value : [value];
+    if (!items.length || items.length > 10000) return;
+    const songs = Array.from(items,queueTrack);
+    if (songs.every(Boolean)) return {action, value:Array.isArray(value) ? songs : songs[0]};
+  }
 }
 
 // Electron screen and window bounds are both in device-independent pixels.
@@ -291,12 +345,9 @@ class ModuleWindows {
         break;
       case 'music-control': {
         if (entry.id !== 'music' || !data || typeof data.action !== 'string') return false;
-        const {action, value} = data;
-        const button = ['toggle','prev','next','order','mute','sleep'].includes(action);
-        const slider = (action === 'volume' || action === 'seek') &&
-          Number.isFinite(value) && value >= 0 && value <= (action === 'volume' ? 1 : 86400);
-        if (!button && !slider) return false;
-        this.send(main, 'windows:event', {type: 'music-control', data: {action, value:slider ? value : undefined}});
+        const control = musicControl(data);
+        if (!control) return false;
+        this.send(main, 'windows:event', {type: 'music-control', data:control});
         break;
       }
       case 'audio':

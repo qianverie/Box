@@ -20,7 +20,7 @@ export function SearchFeedback({ search, onRetry, aggregate = true }) {
 }
 
 const labels = {
-  comic:'漫画名或作者', novel:'书名或作者', video:'番剧、电影或电视剧', music:'歌名、歌手或专辑',
+  comic:'漫画名或作者', novel:'书名或作者', video:'番剧、电影或电视剧', music:'歌名、歌手、专辑或歌单',
 };
 
 export function focusSearch() {

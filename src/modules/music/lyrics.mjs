@@ -28,11 +28,13 @@ export function parseLrc(raw, translated) {
 }
 
 // Seek and playback must select the same line in every window.
-export function lyricIndex(lines, time) {
+// Positive offsets bring lyrics forward. The media clock itself is never adjusted.
+export function lyricIndex(lines, time, offsetMs = 0) {
+  const at = time + (Number.isFinite(offsetMs) ? offsetMs / 1000 : 0) + 0.15;
   let lo = 0, hi = lines.length;
   while (lo < hi) {
     const mid = Math.floor((lo + hi) / 2);
-    if (lines[mid].time <= time + 0.15) lo = mid+1;
+    if (lines[mid].time <= at) lo = mid+1;
     else hi = mid;
   }
   return lo-1;

@@ -1,0 +1,122 @@
+.il-collections {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: var(--mp-fg);
+  font-size: 15px;
+  line-height: 1.5;
+  container-type: inline-size;
+  font-variant-numeric: tabular-nums;
+}
+.il-collections .il-col-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.il-collections button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 11px;
+  color: var(--mp-fg);
+  font-size: 14px;
+  font-weight: 580;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.il-collections button svg { width: 17px; height: 17px; }
+.il-collections button:enabled:hover { background: var(--mp-soft); }
+.il-collections button:disabled { opacity: .48; cursor: default; }
+.il-collections :is(button, input):focus-visible {
+  outline: 2px solid var(--mp-fg);
+  outline-offset: 1px;
+}
+.il-collections .il-col-primary,
+.il-collections .il-col-primary:enabled:hover {
+  background: var(--mp-fg);
+  color: var(--mp-bg);
+  padding-inline: 16px;
+  clip-path: polygon(0 0,100% 0,100% calc(100% - 8px),calc(100% - 8px) 100%,0 100%);
+  font-weight: 600;
+}
+.il-collections .il-col-primary:enabled:hover { opacity: .84; }
+.il-collections .il-col-nav { flex-wrap: wrap; border-bottom: 1px solid var(--mp-line); }
+.il-collections .il-col-nav [aria-pressed] {
+  padding-block: 12px;
+  color: var(--mp-muted);
+  border-radius: 0;
+  font-size: 15px;
+}
+.il-collections .il-col-nav [aria-pressed=true] {
+  box-shadow: inset 0 -3px var(--mp-fg);
+  color: var(--mp-fg);
+  font-weight: 600;
+}
+.il-collections .il-col-new { margin: 4px 0 4px auto; background: var(--mp-soft); }
+.il-collections .il-col-target { gap: 14px; padding: 6px 0 20px; }
+.il-collections .il-col-back { margin-left: -10px; color: var(--mp-muted); }
+.il-collections .il-col-heading { gap: 12px; padding: 12px 0; }
+.il-collections .il-col-heading h3 { font-weight: 650; font-size: 22px; line-height: 1.4; }
+.il-collections .il-col-toolbar {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  padding-block: 8px;
+  background: var(--mp-bg);
+  border-bottom: 1px solid var(--mp-line);
+}
+.il-collections .il-col-toolbar button:last-child { margin-left: auto; }
+.il-collections .il-col-entry { scroll-margin-block: 60px 6px; border-bottom: 1px solid var(--mp-line); }
+.il-collections .il-col-row { min-height: 62px; padding-block: 10px; }
+.il-collections .il-col-text { min-width: 0; flex: 1; }
+.il-collections :is(.il-col-text > *, .il-col-target strong, .il-col-heading h3) {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.il-collections strong { font-size: 16px; font-weight: 620; }
+.il-collections span { flex: none; color: var(--mp-muted); font-size: 14px; }
+.il-collections .il-col-index { min-width: 2em; margin-right: 8px; text-align: right; }
+.il-collections .il-col-pages { justify-content: center; gap: 20px; margin-top: 16px; }
+.il-collections .il-col-form { padding-block: 14px; }
+.il-collections input {
+  min-width: 0;
+  flex: 1;
+  padding: 8px 12px;
+  color: var(--mp-fg);
+  background: var(--mp-bg);
+  border: 1px solid var(--mp-line);
+  font-size: 15px;
+}
+.il-collections .il-col-position { flex: none; gap: 2px; }
+.il-collections .il-col-position input { flex: none; width: 78px; padding: 6px 8px; }
+.il-collections input::placeholder { color: var(--mp-muted); }
+.il-collections .il-col-confirm p, .il-collections .il-col-status { color: var(--mp-fg); }
+.il-collections .il-col-confirm {
+  padding: 14px;
+  background: var(--mp-soft);
+  margin-bottom: 10px;
+  overflow-wrap: anywhere;
+}
+.il-collections .il-col-confirm .il-col-line { justify-content: flex-end; margin-top: 10px; }
+.il-collections .il-col-note { color: var(--mp-muted); padding: 22px 0; }
+.il-collections .il-col-status,
+.il-collections [role=alert] {
+  overflow-wrap: anywhere;
+  background: var(--mp-soft);
+  margin-bottom: 12px;
+  padding: 10px 14px;
+}
+.il-collections [role=alert] { border-inline-start: 3px solid var(--mp-fg); }
+@container (max-width: 405px) {
+  .il-collections button { padding-inline: 7px; }
+  .il-collections .il-col-nav [aria-pressed] { padding-inline: 5px; }
+  .il-collections .il-col-nav [aria-pressed] svg { display: none; }
+  .il-collections .il-col-row { gap: 3px; }
+}

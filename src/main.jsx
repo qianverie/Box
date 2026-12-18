@@ -8,6 +8,8 @@ import './components/controls.css';
 import './components/sliders.css';
 import './components/reader-panel.css';
 import './components/motion.css';
+import './modules/music/music-desk.css';
+import './modules/music/collections.css';
 import { command } from './core/useWorkspace';
 
 async function start() {

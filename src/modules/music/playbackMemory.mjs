@@ -1,7 +1,11 @@
 // Adapted from Nemu Music's slimSong / saveResume / restoreResume and playNext.
 // The main window alone owns playback. Never persist a resolved stream, cookie or local proxy URL.
+import { EQ_FREQUENCIES, EQ_PRESETS, validGain } from './equalizer.mjs';
+
 export const SESSION_KEY = 'interlude.music.session.v1';
 const PREFS_KEY = 'interlude.music.controls.v1';
+const AUDIO_KEY = 'interlude.music.audio.v1';
+const RECENT_KEY = 'interlude.music.recent.v1';
 const MAX_TRACKS = 200;
 const LIFETIME = 7 * 24 * 60 * 60 * 1000;
 const text = (value, max = 180) => typeof value === 'string' ? value.slice(0, max) : '';
@@ -16,11 +20,29 @@ function slimSong(song) {
   if (!id || !text(song.title)) return null;
   if (song.provider && !['netease','netease-direct'].includes(song.provider)) return null;
   if (song.sourceId && !['netease-web','netease','gd-netease'].includes(song.sourceId)) return null;
+  const artists = Array.isArray(song.artists)
+    ? song.artists.slice(0, 64).map(a => ({id:identifier(a?.id), name:text(a?.name)})).filter(a => a.name)
+    : [];
   return {
     id, title:text(song.title), artist:text(song.artist), album:text(song.album),
+    artists, albumId:identifier(song.albumId), mvId:identifier(song.mvId),
     sourceId:'netease-web', sourceName:'网易云音乐', provider:'netease',
     durationSec:position(song.durationSec), queuedNext:song.queuedNext === true,
   };
+}
+
+// Legacy entries may gain their first artist and album identifiers from the
+// metadata lookup. Only copy the public credits from a resolved stream.
+export function fillCredits(track, resolved) {
+  const updates = {};
+  if (!track.artists?.length && resolved.artists?.length) {
+    const song = slimSong({...track,artists:resolved.artists});
+    if (song?.artists.length) updates.artists = song.artists;
+  }
+  for (const key of ['albumId','mvId']) {
+    if (!track[key] && identifier(resolved[key])) updates[key] = identifier(resolved[key]);
+  }
+  return Object.keys(updates).length ? {...track,...updates} : track;
 }
 
 export function makeSession(queue, index, seconds, now = Date.now()) {
@@ -66,6 +88,36 @@ export function saveSession(queue, index, seconds) {
   } catch { /* Playback also works when local storage is unavailable. */ }
 }
 
+export function clearSession() {
+  try { localStorage.removeItem(SESSION_KEY); } catch {}
+}
+
+export function loadRecent() {
+  try {
+    const songs = JSON.parse(localStorage.getItem(RECENT_KEY));
+    if (!Array.isArray(songs)) return [];
+    const result = [];
+    for (const item of songs.slice(0, MAX_TRACKS)) {
+      const song = slimSong(item);
+      if (!song || !Number.isSafeInteger(item.playedAt) || item.playedAt < 0) continue;
+      result.push({...song, queuedNext:false, playedAt:item.playedAt});
+    }
+    return result;
+  } catch { return []; }
+}
+
+export function recordRecent(track, playedAt = Date.now()) {
+  const song = slimSong(track);
+  if (!song) return;
+  const recent = loadRecent().filter(item => item.id !== song.id);
+  recent.unshift({...song, queuedNext:false, playedAt});
+  try { localStorage.setItem(RECENT_KEY, JSON.stringify(recent.slice(0, MAX_TRACKS))); } catch {}
+}
+
+export function clearRecent() {
+  try { localStorage.removeItem(RECENT_KEY); } catch {}
+}
+
 export function restoreControls() {
   let data;
   try { data = JSON.parse(localStorage.getItem(PREFS_KEY)); } catch {}
@@ -77,6 +129,51 @@ export function restoreControls() {
 }
 export function saveControls(mode,volume,muted) {
   try { localStorage.setItem(PREFS_KEY, JSON.stringify({mode,volume,muted})); } catch {}
+}
+
+const validQuality = value => ['auto', 'standard', 'higher', 'exhigh', 'lossless'].includes(value);
+const validOffset = n => Number.isInteger(n) && Math.abs(n) <= 10000;
+
+function audioPreferences(data) {
+  const preset = EQ_PRESETS.find(p => p.id === data?.eqPreset) || EQ_PRESETS[0];
+  const custom = data?.eqPreset === 'custom' && Array.isArray(data.eqBands) &&
+    data.eqBands.length === EQ_FREQUENCIES.length && data.eqBands.every(validGain);
+  return {
+    quality:validQuality(data?.quality) ? data.quality : 'auto',
+    lyricOffset:validOffset(data?.lyricOffset) ? data.lyricOffset : 0,
+    eqPreset:custom ? 'custom' : preset.id,
+    eqBands:custom ? data.eqBands.slice() : preset.bands.slice(),
+  };
+}
+
+export function restoreAudioPreferences() {
+  let data;
+  try { data = JSON.parse(localStorage.getItem(AUDIO_KEY)); } catch {}
+  return audioPreferences(data);
+}
+
+export function saveAudioPreferences(data) {
+  try { localStorage.setItem(AUDIO_KEY, JSON.stringify(audioPreferences(data))); } catch {}
+}
+
+export function updateAudioPreferences(current, action, value) {
+  if (action === 'quality' && validQuality(value) && value !== current.quality) {
+    return {...current,quality:value};
+  }
+  if (action === 'lyricOffset' && validOffset(value) && value !== current.lyricOffset) {
+    return {...current,lyricOffset:value};
+  }
+  if (action === 'eqPreset' && current.eqPreset !== value) {
+    const preset = EQ_PRESETS.find(p => p.id === value);
+    if (preset) return {...current,eqPreset:preset.id,eqBands:preset.bands.slice()};
+  }
+  if (action === 'eqBand' && Number.isInteger(value?.index) && value.index >= 0 &&
+      value.index < EQ_FREQUENCIES.length && validGain(value.gain)) {
+    const eqBands = current.eqBands.slice();
+    eqBands[value.index] = value.gain;
+    return {...current,eqPreset:'custom',eqBands};
+  }
+  return current;
 }
 
 export function resumeSecond(seconds, duration) {
@@ -120,6 +217,37 @@ export function insertNext({songs,index},song) {
   const before = songs.slice(0,index).filter(s => !same(s,song));
   const after = songs.slice(index+1).filter(s => !same(s,song));
   return {index:before.length,songs:[...before,songs[index],{...song,queuedNext:true},...after]};
+}
+
+// Edits retain the active row by position, even for two copies of the same track.
+export function editQueue(queue, action, value) {
+  const {songs, index} = queue;
+  const valid = n => Number.isInteger(n) && n >= 0 && n < songs.length;
+  if (action === 'queueClear') return {songs:[], index:0};
+  if (action === 'queueAppend') {
+    const incoming = Array.isArray(value) ? value : [value];
+    const items = [];
+    for (const item of incoming) {
+      const song = slimSong(item);
+      if (!song) continue;
+      items.push({...song, queuedNext:false, cover:text(item.cover, 2048), rawCover:text(item.rawCover, 2048)});
+    }
+    if (items.length) return {songs:songs.concat(items), index};
+  }
+  if (action === 'queueRemove' && valid(value)) {
+    const next = songs.slice();
+    next.splice(value, 1);
+    return {songs:next, index:Math.max(0, Math.min(index - Number(value < index), next.length - 1))};
+  }
+  if (action === 'queueMove' && valid(value?.from) && valid(value.to) && value.from !== value.to) {
+    const {from, to} = value;
+    const next = songs.slice();
+    const [moved] = next.splice(from, 1);
+    next.splice(to, 0, moved.queuedNext && from !== index ? {...moved,queuedNext:false} : moved);
+    const afterRemoval = index - Number(from < index);
+    return {songs:next, index:index === from ? to : afterRemoval + Number(to <= afterRemoval)};
+  }
+  return queue;
 }
 
 export function stepIndex(songs,index,delta,mode,random = Math.random) {

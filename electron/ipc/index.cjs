@@ -75,6 +75,12 @@ function mountIpc(ipc, context, modules = providers) {
         for (const domain of searches.plans.keys()) if (!context.modules.enabled(domain)) searches.reset(domain);
       }
       if (channel === 'modules:update' || channel === 'modules:install') windows.reconcile();
+      if (channel === 'music:editPlaylist' || channel === 'music:playlistsSave') {
+        windows.broadcast('windows:event', {type:'playlists-changed'}, sender);
+      }
+      if (channel === 'music:cloud' && payload?.action !== 'likes' && value?.ok) {
+        windows.broadcast('windows:event', {type:'music-cloud-changed'}, sender);
+      }
       if ((channel === 'music:neteaseQrCheck' && value?.status === 'authorized') ||
           (['music:neteaseLogout','music:neteaseLoginCookie','music:neteaseOpenWebLogin'].includes(channel) && value?.ok)) {
         windows.broadcast('windows:event', {type:'netease-changed'}, sender);
