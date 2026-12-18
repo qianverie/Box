@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { ExternalLink, LayoutGrid } from 'lucide-react';
 import { useModules } from '../modules';
-import { partitionModules, projectPlanes } from '../core/entrance.mjs';
+import { partitionModules, playDeparture, projectPlanes } from '../core/entrance.mjs';
 import wordmark from './interlude.svg';
 import './interlude.css';
 
@@ -27,29 +27,37 @@ function Glyph({ item }) {
 
 // Keep exactly one real module mounted. The departing artwork sits above it only during the wipe.
 function Entrance({ home, primary, preview, feedback, open, domain }) {
-  const prev = useRef({ home, domain });
   const layer = useRef(null);
-  const [motion, setMotion] = useState(null);
+  const [surface, setSurface] = useState({ home, domain, motion:null });
+  const { motion } = surface;
   useLayoutEffect(() => {
-    const before = prev.current;
-    prev.current = { home, domain };
-    if (before.home === home || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      setMotion(null);
-      return;
-    }
-    setMotion({ phase: home ? 'back' : 'enter', id: home ? before.domain : domain });
-    const timer = setTimeout(() => setMotion(null), 520);
-    return () => clearTimeout(timer);
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    setSurface(before => {
+      if (before.home === home && before.domain === domain) return before;
+      return { home, domain, motion: before.home === home || reduced ? null :
+        { phase: home ? 'back' : 'enter', id: home ? before.domain : domain } };
+    });
   }, [home, domain]);
+  const finish = () => setSurface(current => current.motion === motion ? {...current, motion:null} : current);
+  useLayoutEffect(() => {
+    if (!motion) return;
+    if (motion.phase === 'enter') return playDeparture(layer.current, finish);
+    const timer = setTimeout(finish, 520);
+    return () => clearTimeout(timer);
+  }, [motion]);
 
-  if (!home && !motion) return null;
+  // Keep the painted home surface across the route commit. Returning null here
+  // would discard the artwork and rebuild it alongside the cold module.
+  if (!home && !motion && !surface.home) return null;
   const chosen = motion?.phase === 'enter' ? motion.id : preview;
   const planes = projectPlanes(primary);
   const highlighted = primary.some(item => item.id === chosen);
   const origin = planes.find(plane => plane.module && plane.module.id === motion?.id)?.origin;
   return <div className="il-entrance" ref={layer} data-motion={motion?.phase}
     style={{ '--il-origin': origin || '55%' }}
-    aria-hidden={!home} onAnimationEnd={e => { if (e.target === layer.current) setMotion(null); }}>
+    aria-hidden={!home} onAnimationEnd={e => {
+      if (e.target === layer.current && e.animationName === 'il-assemble' && home) finish();
+    }}>
     <img className="il-wordmark" alt="Interlude" draggable="false" src={wordmark}/>
     <svg className="il-art" aria-hidden="true" viewBox="110 0 1490 960" preserveAspectRatio="none">
       <g transform="translate(1710 38) scale(-.91 .93)">

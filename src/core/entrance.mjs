@@ -3,6 +3,48 @@ export function partitionModules(visible) {
   return { primary: visible.slice(0, 5), overflow: visible.slice(5) };
 }
 
+// Cold modules can use most of a CSS animation's wall time before the next
+// paint. Give the existing artwork a frame, then advance on every repaint.
+// Never catch up a missed block of frames in one jump.
+export function playDeparture(layer, finish, win = window) {
+  const motion = win.matchMedia('(prefers-reduced-motion: reduce)');
+  const animations = layer.getAnimations({subtree:true}).filter(
+    a => a.animationName === 'il-depart' || a.animationName === 'il-release');
+  const cut = animations.find(a => a.animationName === 'il-depart');
+  if (!cut || motion.matches || win.document.hidden) {
+    finish();
+    return;
+  }
+  const duration = cut.effect.getComputedTiming().endTime;
+  let elapsed = 0, last, frame, deadline, stopped = false;
+  function stop() {
+    stopped = true;
+    win.cancelAnimationFrame(frame);
+    win.clearTimeout(deadline);
+    win.document.removeEventListener('visibilitychange', end);
+    motion.removeEventListener('change', end);
+  }
+  function end() {
+    if (stopped) return;
+    stop();
+    finish();
+  }
+  function advance(now) {
+    if (stopped) return;
+    if (last !== undefined) elapsed += Math.min(24, Math.max(0, now - last));
+    last = now;
+    if (elapsed >= duration) return end();
+    for (const animation of animations) animation.currentTime = elapsed;
+    frame = win.requestAnimationFrame(advance);
+  }
+  win.document.addEventListener('visibilitychange', end);
+  motion.addEventListener('change', end);
+  // A minimized or occluded native window may stop producing frames.
+  deadline = win.setTimeout(end, 1500);
+  frame = win.requestAnimationFrame(advance);
+  return stop;
+}
+
 // Coordinates share the same vanishing point in the 1600 × 960 entrance artwork.
 const folds = [
   [837,292,866,284,666,654], [754,269,811,255,682,660],

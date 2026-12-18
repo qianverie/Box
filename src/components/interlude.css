@@ -110,8 +110,8 @@
 .il-art .is-lit .il-fold { transform:translateY(-7px); }
 .il-shell[data-press] .is-lit .il-fold { transform:translateY(6px); transition-duration:60ms; }
 .il-entrance[data-motion] { z-index:41; }
-.il-entrance[data-motion="enter"] { animation:il-depart 370ms cubic-bezier(.48,.02,.19,1) both; }
-.il-entrance[data-motion="enter"] .il-wordmark { animation:il-release 210ms ease-out both; }
+.il-entrance[data-motion="enter"] { animation:il-depart 370ms cubic-bezier(.38,.15,.42,1) both paused; will-change:clip-path; }
+.il-entrance[data-motion="enter"] .il-wordmark { animation:il-release 210ms ease-out both paused; }
 .il-entrance[data-motion="enter"] .is-lit .il-fold { transform:translateY(-14px) scaleX(1.09); }
 .il-entrance[data-motion="back"] { animation:il-assemble 340ms both; }
 @keyframes il-assemble { from { opacity:.86; } to { opacity:1; } }
@@ -136,7 +136,7 @@
 @keyframes il-settle { from { translate:-29px 15px; opacity:0; } }
 /* Open a slit in the selected plane, following its shadow below the hinge. */
 @keyframes il-depart {
-  0%,9% {
+  from {
     clip-path:polygon(-1% -1%,var(--il-origin) -1%,var(--il-origin) 66%,calc(var(--il-origin) + 21%) 101%,
       calc(var(--il-origin) + 21%) 101%,var(--il-origin) 66%,var(--il-origin) -1%,101% -1%,101% 102%,-1% 102%);
   }

@@ -980,10 +980,32 @@ if (!process.versions.electron) {
     await check(q(target[id]));
     log('readingReturn',{id,chapter:452,top,dial:8,playing:true,refetch:false});
   }
+  async function firstNavigation() {
+    // Sample the actual cold home route, before any of the module-to-module
+    // cut tests. Hidden windows can suspend frame delivery entirely.
+    const result = await js(`(async()=>{
+      const home=document.querySelector('.il-entrance');
+      const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
+      document.querySelector('[data-entry=comic]').click();
+      await new Promise(resolve=>setTimeout(resolve,0));
+      const layer=document.querySelector('.il-entrance');
+      const cut=layer?.getAnimations().find(a=>a.animationName==='il-depart');
+      return {reduced,visible:!document.hidden,kept:layer===home,animated:!!cut,
+        phase:layer?.dataset.motion,shape:layer && getComputedStyle(layer).clipPath};
+    })()`);
+    if (!result.reduced && result.visible) {
+      assert.ok(result.kept && result.animated,'first click lost the home artwork');
+      assert.equal(result.phase,'enter');
+      assert.match(result.shape,/^polygon/);
+    }
+    await check(q(target.comic));
+    await check('!document.querySelector(".il-entrance")');
+    log('firstNavigation',{animated:result.animated,kept:result.kept,reduced:result.reduced});
+  }
   async function test() {
     await check(q('[data-entry="platforms"]'));
     log(cold?'cold':'warm',{ms:Date.now()-start,version:process.versions.electron});
-    if(cold) {await delay(400);return app.exit(0);}
+    if(cold) {await firstNavigation();return app.exit(0);}
     const local = ['discover:peekFeeds','comic:peekDiscovery','novel:peekDiscovery'];
     await wait(()=>local.every(name=>atHome.has(name)),'missing local preparation');
     await delay(250);
