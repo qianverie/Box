@@ -15,6 +15,64 @@ const identifier = value => {
 };
 const position = value => Number.isFinite(value) && value > 0 && value < 86400 ? Math.floor(value) : 0;
 
+// Persist only the public CDN image name. The loopback port, query strings,
+// playback URLs and login data must never become part of a saved cover.
+function coverReference(song) {
+  const allowed = /^p\d+[a-z]?\.music\.126\.net\/(?:[\w-]+={0,2}\/)*[\w-]+\.(?:jpg|jpeg|png|webp)$/i;
+  for (const value of [song.rawCover, song.cover, song.coverRef]) {
+    if (!value || typeof value!=='string') continue;
+    if (value.length<=512 && allowed.test(value)) return value;
+    try {
+      let url = new URL(value);
+      if (url.protocol==='http:' && url.hostname==='127.0.0.1' && url.pathname==='/proxy-image')
+        url = new URL(url.searchParams.get('url'));
+      if (!['https:', 'http:'].includes(url.protocol) || url.port || url.username || url.password) continue;
+      const ref = url.hostname + url.pathname;
+      if (ref.length<=512 && allowed.test(ref)) return ref;
+    } catch { /* Missing metadata is repaired by song ID. */ }
+  }
+  return '';
+}
+
+// Share in-flight reads only. A failed response is retryable on the next visit.
+const batches = new Map();
+export function requestCovers(songs) {
+  const api = window.animeBox?.music;
+  if (!api?.trackCovers) return null;
+  const missing = new Map();
+  for (const song of songs) {
+    if (song?.cover || song?.requiresSearch || !/^[1-9]\d*$/.test(String(song?.id))) continue;
+    const item = slimSong(song);
+    if (!item || !Number.isSafeInteger(Number(item.id))) continue;
+    const {id,coverRef} = item;
+    missing.set(id,{id,coverRef});
+    if (missing.size===MAX_TRACKS) break;
+  }
+  if (!missing.size) return null;
+  const entries=[...missing.values()];
+  const key=JSON.stringify(entries);
+  if (!batches.has(key)) {
+    const pending=Promise.resolve().then(()=>api.trackCovers(entries))
+      .then(rows=>new Map(rows.filter(row=>row?.cover && missing.has(row.id)).map(row=>[row.id,row])))
+      .catch(()=>new Map()).finally(()=>batches.delete(key));
+    batches.set(key,pending);
+  }
+  return batches.get(key);
+}
+
+export function applyCovers(songs,covers) {
+  if (!covers.size) return songs;
+  let changed=false;
+  const updated=songs.map(song=>{
+    if (song.cover || song.requiresSearch) return song;
+    const art=covers.get(String(song.id));
+    if (!art || !slimSong(song)) return song;
+    changed=true;
+    return {...song,cover:art.cover,rawCover:art.rawCover};
+  });
+  return changed ? updated : songs;
+}
+
 function slimSong(song) {
   const id = identifier(song?.id);
   if (!id || !text(song.title)) return null;
@@ -23,8 +81,10 @@ function slimSong(song) {
   const artists = Array.isArray(song.artists)
     ? song.artists.slice(0, 64).map(a => ({id:identifier(a?.id), name:text(a?.name)})).filter(a => a.name)
     : [];
+  const coverRef=coverReference(song);
   return {
     id, title:text(song.title), artist:text(song.artist), album:text(song.album),
+    ...(coverRef && {coverRef}),
     artists, albumId:identifier(song.albumId), mvId:identifier(song.mvId),
     sourceId:'netease-web', sourceName:'网易云音乐', provider:'netease',
     durationSec:position(song.durationSec), queuedNext:song.queuedNext === true,
@@ -35,6 +95,7 @@ function slimSong(song) {
 // metadata lookup. Only copy the public credits from a resolved stream.
 export function fillCredits(track, resolved) {
   const updates = {};
+  if (!track.cover && resolved.cover && coverReference(resolved)) updates.cover=resolved.cover;
   if (!track.artists?.length && resolved.artists?.length) {
     const song = slimSong({...track,artists:resolved.artists});
     if (song?.artists.length) updates.artists = song.artists;

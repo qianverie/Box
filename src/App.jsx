@@ -114,7 +114,8 @@ function Workspace({ boot }) {
   const [quickOpen, setQuickOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
-  const localAudio = useAudioQueue(domain === 'music' && subPage !== 'flow' && !!detail?.stage && !popup, musicEnabled, !popup);
+  const localAudio = useAudioQueue(domain === 'music' && subPage !== 'flow' && !!detail?.stage && !popup,
+    musicEnabled, !popup, domain === 'music' || detached.includes('music'));
   const player = usePlaybackBridge(popup, detached.includes('music'), localAudio);
   const {
     audioQueue, audioIndex, resolvedTrack, audioCurrentTime, audioPauseSignal,

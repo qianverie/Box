@@ -83,6 +83,29 @@ function mount(t) {
   };
 }
 
+test('late artwork preserves playback ownership, playhead, history and replacement queues',async t=>{
+  const box=mount(t);
+  let finish,art;
+  const tracks=[{id:'1',title:'甲'},{id:'2',title:'乙'}];
+  const cover='https://p3.music.126.net/aaa==/123.jpg';
+  box.music.trackCovers=()=>new Promise(done=>{art=done});
+  box.music.resolveTrack=()=>new Promise(done=>{finish=done});
+  await act(async()=>{void box.player.playMusicTrack(tracks[0],tracks,0,17)});
+  await act(async()=>art([{id:'2',cover},{id:'1',cover}]));
+  assert.deepEqual(box.player.audioQueue.map(row=>row.cover),[cover,cover]);
+  assert.equal(box.player.audioIndex,0);
+  await act(async()=>finish(stream(tracks[0])));
+  act(()=>{box.emit('loadedmetadata');box.emit('playing')});
+  assert.equal(box.audio().currentTime,17);
+  assert.equal(memory.loadRecent()[0].coverRef,'p3.music.126.net/aaa==/123.jpg');
+  const old=art;
+  await act(async()=>{void box.player.playMusicTrack(tracks[1])});
+  assert.notEqual(art,old);
+  act(()=>box.player.transport.dispatch('queueClear'));
+  await act(async()=>art([{id:'2',cover}]));
+  assert.deepEqual(box.player.audioQueue,[]);
+});
+
 test('a remote pause cancels lookup and metadata autoplay, retaining the chosen song and seek', async t => {
   const box = mount(t);
   let release;

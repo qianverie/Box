@@ -111,6 +111,7 @@ if (!process.versions.electron) {
     if (recording) atHome.add(name);
     if (name.startsWith('music:')) queries.push([name,p]);
     if(name==='music:cloud') {assert.equal(p.action,'likes');return {ok:true,ids:[]};}
+    if(name==='music:trackCovers') return [];
     if(name==='music:catalog')return {items:[p.kind==='artist'?artists[1]:p.kind==='song'?demo:album],more:false};
     if (/^(?:music:(?:netease|playlistsList)|(?:comic|novel):(?:details|discover|pages|chapterContent))/.test(name))
       reads[name]=(reads[name] || 0)+1;

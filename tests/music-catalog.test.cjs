@@ -50,6 +50,25 @@ function musicApi(t, reply, auth = null) {
   return {api, calls};
 }
 
+test('old queues recover only matching artwork in one anonymous request without playback or lyrics',async t=>{
+  const {api,calls}=musicApi(t, (path,params,options)=>{
+    assert.equal(path,'/weapi/v3/song/detail');
+    assert.doesNotMatch(options.headers.Cookie || '',/fixture-only/);
+    return {code:200,songs:[song(999),song(3),song(1),song(2)]};
+  },account);
+  const ref='p4.music.126.net/aa-_U==/3000001.jpg';
+  const result=await api.trackCovers([{id:'1'},{id:'1'},{id:'2',coverRef:ref},{id:'3'},
+    {id:'4',sourceId:'joox'},{id:'999',requiresSearch:true}]);
+  assert.deepEqual(result.map(row=>row.id),['1','2','3']);
+  assert.equal(result[1].cover,'https://'+ref);
+  assert.equal(calls.length,1);
+  const proxy={buildImageProxyUrl:src=>'http://127.0.0.1:42100/proxy-image?url='+encodeURIComponent(src)};
+  const {fetchTrackCovers}=require('../electron/services/musicCatalog.cjs');
+  const rebound=await fetchTrackCovers([{id:'2',coverRef:ref}],proxy);
+  assert.equal(rebound[0].cover,proxy.buildImageProxyUrl('https://'+ref));
+  assert.equal(calls.length,1);
+});
+
 test('catalog and the first song page use the same IDs, credits and counts', async t => {
   const {api, calls} = musicApi(t, (path, params) => {
     assert.equal(path, '/api/cloudsearch/pc');

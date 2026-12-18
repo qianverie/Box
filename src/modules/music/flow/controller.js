@@ -33,6 +33,7 @@ export function mountFlow(host, initial, place = {}) {
   function loadImage(img, url, size) {
     const src = art(url),
       thumb = coverThumbnail(src, size);
+    img.dataset.art = url || '';
     img.crossOrigin = 'anonymous';
     img.onerror = () => {
       if (destroyed) return;
@@ -670,14 +671,23 @@ export function mountFlow(host, initial, place = {}) {
   }
   function getPlate(id, urgent) {
     const old = surfaces.get(id);
-    const recovered =
-      old?.fallback &&
-      id &&
-      cover.dataset.art === id &&
-      cover.complete &&
-      cover.naturalWidth &&
-      cover.src !== placeholder;
-    if (old && !recovered) {
+    if (old?.fallback && id) {
+      // A large artwork request can fail even after its thumbnail decoded.
+      // Only recover from the exact same URL, never the neighbouring sleeve.
+      const ready = image => image?.dataset.art === id && image.complete &&
+        image.naturalWidth && image.src !== placeholder && image.currentSrc !== placeholder;
+      let decoded = ready(cover) ? cover : null;
+      if (!decoded) for (const row of keyRows.values()) {
+        const thumb = row.querySelector('img');
+        if (ready(thumb)) { decoded = thumb; break; }
+      }
+      if (decoded) {
+        const record = printArtwork(decoded, id);
+        putPlate(record);
+        return record;
+      }
+    }
+    if (old) {
       surfaces.delete(id);
       surfaces.set(id, old);
       return old;
@@ -1853,6 +1863,10 @@ export function mountFlow(host, initial, place = {}) {
         : '') +
       '</div>';
     const img = b.querySelector('img');
+    img.onload = () => {
+      if (destroyed || suspended || !img.isConnected || !t.art || img.src === placeholder) return;
+      if (surfaces.get(t.art)?.fallback && targets().some(item=>item.id===t.art)) project();
+    };
     loadImage(img, t.art, full ? 400 : 160);
     b.addEventListener('pointerenter', () => {
       const el = b.querySelector('.copy b'),
@@ -2202,10 +2216,7 @@ export function mountFlow(host, initial, place = {}) {
         t.art = artwork(info.cover) || t.art;
         updateCover();
         project();
-        if (queueMode) {
-          const img = keyRows.get(index)?.querySelector('img');
-          if (img) loadImage(img, t.art, 400);
-        }
+        syncQueueCovers();
       })
       .catch(() => {})
       .finally(() => {
@@ -2652,10 +2663,23 @@ export function mountFlow(host, initial, place = {}) {
       scrub = null;
     });
 
+  function syncQueueCovers() {
+    if (!queueMode || mode !== 'tracks') return;
+    for (const [i,row] of keyRows) {
+      const t=content[i], img=row.querySelector('img');
+      if (t?.art && img && img.dataset.art !== t.art) loadImage(img,t.art,400);
+    }
+  }
+
   function update(next, first = false) {
     if (destroyed || (!first && next === props)) return;
     const prev = props;
     const changedQueue = first || next.queue !== prev.queue || next.index !== prev.index;
+    const sameRows = changedQueue && !first && next.index === prev.index &&
+      next.queue?.length === queue.tracks.length && next.queue.every((track,i)=>{
+        const before=queue.tracks[i];
+        return trackKey(track)===trackKey(before) && track.title===before.title && (track.artist||'')===before.artist;
+      });
     const changedLists =
       first ||
       next.online !== prev.online ||
@@ -2688,7 +2712,14 @@ export function mountFlow(host, initial, place = {}) {
     }
     props = next;
     if (changedQueue) {
-      const entries = (props.queue || []).map(asTrack);
+      const known = new Map(queue.tracks.filter(t=>t.art).map(t=>[trackKey(t),t.art]));
+      const entries = (props.queue || []).map((raw,i)=>{
+        const entry = asTrack(raw);
+        entry.art ||= known.get(trackKey(entry)) || '';
+        // Keep the selected row and any in-flight lyric lookup when only
+        // artwork arrives. Replacing the dial would move it to the playhead.
+        return sameRows ? Object.assign(queue.tracks[i],entry) : entry;
+      });
       index = props.index || 0;
       const t = entries[index],
         fromTap = t && requested?.key === trackKey(t);
@@ -2697,7 +2728,7 @@ export function mountFlow(host, initial, place = {}) {
       else if (!entries.length || !queue.tracks.length) queue.id = 'queue';
       requested = null;
       releaseLift();
-      queue.tracks = entries;
+      if (!sameRows) queue.tracks = entries;
       if (!t || trackKey(old) !== trackKey(t)) {
         running = false;
         elapsed = 0;
@@ -2721,6 +2752,7 @@ export function mountFlow(host, initial, place = {}) {
     if (changedQueue || resolved || changedLists || coverPending) {
       if (queue.tracks.length && props.resolved?.cover)
         song().art = artwork(props.resolved.cover) || song().art;
+      if (sameRows || !changedQueue) syncQueueCovers();
       const failure = $('#failure');
       failure.hidden = props.resolved?.ok !== false;
       failure.textContent = failure.hidden
@@ -2739,7 +2771,7 @@ export function mountFlow(host, initial, place = {}) {
       if (parent && !parent.queueMode && (parent.mode!=='tracks' || parent.collection.tracks.length)) restore(parent);
       else shelf();
     } else if (changedLists || ((changedLikes || changedQueue) && mode !== 'tracks')) rebuild();
-    else if (changedQueue && mode === 'tracks') {
+    else if (changedQueue && !sameRows && mode === 'tracks') {
       if (queueMode) {
         collection = queue;
         content = queue.tracks;

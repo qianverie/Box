@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  restoreSession, saveSession, clearSession, fillCredits, insertNext, editQueue, stepIndex, createPlayHistory,
+  restoreSession, saveSession, clearSession, fillCredits, requestCovers, applyCovers,
+  insertNext, editQueue, stepIndex, createPlayHistory,
   sameSongOrder, recordRecent, clearRecent, restoreAudioPreferences, saveAudioPreferences, updateAudioPreferences,
 } from '../modules/music/playbackMemory.mjs';
 import { resolveLatest } from './resolveLatest.mjs';
@@ -18,7 +19,7 @@ function useCurrentState(initial) {
 }
 
 // The queue outlives individual module views, including the music stage.
-export function useAudioQueue(showProgress, enabled, owner) {
+export function useAudioQueue(showProgress, enabled, owner, showArtwork = true) {
   const request = useRef(0);
   const position = useRef(0);
   const [initial] = useState(() => owner && enabled ? restoreSession() : null);
@@ -32,6 +33,27 @@ export function useAudioQueue(showProgress, enabled, owner) {
   const [audioPauseSignal] = useState(() => new EventTarget());
   const [history] = useState(createPlayHistory);
   const starting = useRef(null);
+  const covered = useRef(null);
+  useEffect(() => {
+    if (!enabled || !owner || !showArtwork) {
+      covered.current = null;
+      return;
+    }
+    if (covered.current === audioQueue) return;
+    const pending = requestCovers(audioQueue);
+    if (!pending) return;
+    let live = true;
+    pending.then(covers => {
+      const current = queueRef.current;
+      if (!live || current.songs !== audioQueue) return;
+      const songs = applyCovers(audioQueue,covers);
+      covered.current = songs;
+      if (songs === audioQueue) return;
+      if (starting.current && starting.current.track === audioQueue[current.index]) starting.current.track = songs[current.index];
+      setQueue({songs,index:current.index});
+    });
+    return () => {live = false};
+  }, [audioQueue,enabled,owner,showArtwork,queueRef,setQueue]);
 
   const active = useRef(enabled && owner);
   useEffect(() => {
@@ -110,8 +132,9 @@ export function useAudioQueue(showProgress, enabled, owner) {
         else {
           // The user may have moved this row while its stream was resolving.
           const current = queueRef.current;
-          const enriched = fillCredits(track,result);
-          if (enriched !== track && current.songs[current.index] === track) {
+          const row = current.songs[current.index];
+          const enriched = fillCredits(row,result);
+          if (enriched !== row && current.songs[current.index] === starting.current?.track) {
             const updated = current.songs.slice();
             updated[current.index] = enriched;
             starting.current.track = enriched;

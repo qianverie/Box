@@ -44,6 +44,35 @@ function tracksFor(songs, title, proxy) {
     .map(s => normalizeTrack(s, 'netease-web', title, 'netease', proxy));
 }
 
+// Restored queues contain no live proxy URLs. Rebind known public artwork
+// locally and use one anonymous metadata request for older saved songs.
+async function fetchTrackCovers(entries, proxy) {
+  if (!Array.isArray(entries) || entries.length > 200) throw Error('封面请求无效');
+  const byId = new Map();
+  for (const entry of entries) {
+    const id = songId(entry);
+    if (!id || entry.requiresSearch || byId.get(id)) continue;
+    const ref = entry.coverRef;
+    const known = typeof ref === 'string' && ref.length <= 512 &&
+      /^p\d+[a-z]?\.music\.126\.net\/(?:[\w-]+={0,2}\/)*[\w-]+\.(?:jpg|jpeg|png|webp)$/i.test(ref);
+    byId.set(id, known ? 'https://' + ref : '');
+  }
+  const missing = [...byId].filter(([,url])=>!url).map(([id])=>({id:Number(id)}));
+  if (missing.length) {
+    try {
+      const data = await neteaseRequest('/weapi/v3/song/detail', {c:JSON.stringify(missing)}, '', {retryTimeout:true});
+      for (const song of rows(data.songs)) {
+        const id = songId(song);
+        if (byId.get(id) !== '') continue;
+        byId.set(id,mediaUrl(song.al?.picUrl || song.album?.picUrl));
+      }
+    } catch { /* Existing covers are still usable offline. */ }
+  }
+  return [...byId].filter(([,url])=>url).map(([id,rawCover])=>({
+    id, rawCover, cover:wrapImg(rawCover,proxy),
+  }));
+}
+
 function artistItem(raw, proxy) {
   return {
     id:String(raw.id), name:raw.name, artist:raw.name,
@@ -295,6 +324,7 @@ async function fetchMusicRelated(params, proxy, auth, checkCurrent) {
 }
 
 module.exports = {
+  fetchTrackCovers,
   normalizeTrack, playlistItem, requestPlaylist, playlistIds,
   fetchMusicCatalog, fetchNeteaseArtistDetail, fetchNeteaseArtistAlbums, fetchNeteaseAlbumDetail, fetchMusicRelated,
   fetchNeteaseUserPlaylists, fetchNeteasePlaylistDetail, parseNeteasePlaylistId,

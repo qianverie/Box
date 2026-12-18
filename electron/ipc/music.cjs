@@ -1,4 +1,5 @@
 const { songId,mediaUrl } = require('../services/neteaseMedia.cjs');
+const { fetchTrackCovers } = require('../services/musicCatalog.cjs');
 const { editLocalPlaylist, presentPlaylists } = require('../services/musicPlaylists.cjs');
 const {
   DEFAULT_MUSIC_SOURCES,
@@ -65,6 +66,7 @@ function register(handle, {
   handle('music:searchAll', keyword => withAccount(auth =>
     searchMusicAll(DEFAULT_MUSIC_SOURCES, keyword, streamProxy, auth)));
   handle('music:catalog', params => withAccount(auth => fetchMusicCatalog(params, streamProxy, auth)));
+  handle('music:trackCovers', entries => fetchTrackCovers(entries,streamProxy));
   handle('music:artistDetail', id => withAccount(auth => fetchNeteaseArtistDetail(id, streamProxy, auth)));
   handle('music:artistAlbums', params => withAccount(auth => fetchNeteaseArtistAlbums(params, streamProxy, auth)));
   handle('music:albumDetail', id => withAccount(auth => fetchNeteaseAlbumDetail(id, streamProxy, auth)));

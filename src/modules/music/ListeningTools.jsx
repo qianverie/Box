@@ -1,7 +1,7 @@
-import React,{useState,useMemo,useSyncExternalStore} from 'react';
+import React,{useState,useEffect,useMemo,useSyncExternalStore} from 'react';
 import {ArrowUp, ArrowDown, X} from 'lucide-react';
 import {EQ_PRESETS,EQ_FREQUENCIES,canEqualize} from './equalizer.mjs';
-import {loadRecent} from './playbackMemory.mjs';
+import {loadRecent,requestCovers,applyCovers} from './playbackMemory.mjs';
 import {StartList,TrackList} from './Catalogue.jsx';
 
 const levels={auto:'自动',standard:'标准',higher:'较高',exhigh:'极高',lossless:'无损'};
@@ -53,7 +53,16 @@ export function PlaybackLists({ctx,initial}) {
   const [confirm,ask]=useState(false);
   const version=useSyncExternalStore(transport.subscribe,()=>transport.snapshot()?.recentVersion);
   const history=useMemo(()=>loadRecent(),[version]);
-  const live=kind==='queue', tracks=live?queue:history;
+  const [art,setArt]=useState(null);
+  useEffect(()=>{
+    if (kind!=='recent') return;
+    let current=true;
+    requestCovers(history)?.then(covers=>{
+      if (current) setArt({history,tracks:applyCovers(history,covers)});
+    });
+    return ()=>{current=false};
+  },[history,kind]);
+  const live=kind==='queue', tracks=live?queue:art?.history===history?art.tracks:history;
   return <>
     <div className="mp-strip">
       <div className="mp-tabs">{['queue','recent'].map(tab=>
@@ -76,8 +85,8 @@ export function PlaybackLists({ctx,initial}) {
           <button title="移出队列" onClick={()=>transport.dispatch('queueRemove',i)}><X size={16}/></button>
         </div>}
       </TrackList> : <>
-        <StartList tracks={history} ctx={ctx}/>
-        <TrackList key="recent" tracks={history} ctx={ctx}/>
+        <StartList tracks={tracks} ctx={ctx}/>
+        <TrackList key="recent" tracks={tracks} ctx={ctx}/>
       </>}
   </>;
 }

@@ -24,6 +24,16 @@ test('restore excludes credentials, ephemeral links and untrusted excess fields'
   assert.equal(data.songs[0].id,'2');
 });
 
+test('restart stores only an unsigned NetEase artwork reference, including padded image paths',()=>{
+  const ref='p4.music.126.net/D66-nF_mD==/109951165808911480.jpg';
+  const local='http://127.0.0.1:51266/proxy-image?url='+encodeURIComponent('https://'+ref+'?signature=private');
+  const saved=roundTrip([{...songs[2],cover:local},{...songs[3],rawCover:'https://'+ref},
+    {...songs[4],cover:'https://m8.music.126.net/playback.mp3'},
+    {...songs[5],coverRef:'p1.music.126.net/a.jpg?credentials=private'}],1);
+  assert.deepEqual(saved.songs.map(row=>row.coverRef),[ref,ref,undefined,undefined]);
+  assert.doesNotMatch(JSON.stringify(saved),/127\.0\.0\.1|private|http|playback/);
+});
+
 test('invalid or expired sessions produce no queue or playback', () => {
   const record=makeSession(songs,250,1,1000);
   for(const payload of ['{','null','{}',JSON.stringify({...record,index:400}),JSON.stringify({...record,songs:[null]})]){

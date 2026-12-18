@@ -327,6 +327,24 @@ test('a retained dial keeps selection and follows background playback without hi
   assert.deepEqual([timers(),meters()],[0,0]);
 });
 
+test('batch artwork updates the visible queue without resetting the dial to the playing song',async t=>{
+  const ui=mount(t);
+  ui.props.audioQueue=ui.tracks;
+  await ui.show('flow');
+  ui.$('#queue').click();
+  ui.$('#trackFind').click();
+  ui.$('#query').value='#8';
+  ui.$('#query').dispatchEvent(new window.Event('input'));
+  ui.$('#query').dispatchEvent(new window.KeyboardEvent('keydown',{key:'Enter'}));
+  const row=ui.$('.item[data-id="7"] img');
+  assert.ok(row.src.startsWith('data:'));
+  ui.props.audioQueue=ui.tracks.map(t=>({...t,cover:'https://p3.music.126.net/abcd==/'+t.id+'.jpg'}));
+  await ui.show('flow');
+  assert.equal(ui.$('.item[data-id="7"] img'),row);
+  assert.equal(ui.$('#trackFind').textContent,'8 / 10');
+  assert.match(row.src,/abcd==\/7\.jpg/);
+});
+
 test('clearing an active queue restores its parent playlist without starting it',async t=>{
   const ui=mount(t);
   ui.props.onPlayTrack=()=>assert.fail('clearing the queue should not play a song');

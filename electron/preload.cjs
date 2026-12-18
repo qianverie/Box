@@ -255,6 +255,7 @@ contextBridge.exposeInMainWorld('animeBox', {
     related: params => ipcRenderer.invoke('music:related', params),
     cloud: change => ipcRenderer.invoke('music:cloud', change),
     trackInfo: (track) => ipcRenderer.invoke('music:trackInfo', track),
+    trackCovers: entries => ipcRenderer.invoke('music:trackCovers',entries),
     resolveTrack: (track, quality = 'auto') => ipcRenderer.invoke('music:resolveTrack', {track, quality}),
     playlistsList: () => ipcRenderer.invoke('music:playlistsList'),
     playlistsSave: (lists) => ipcRenderer.invoke('music:playlistsSave', lists),
