@@ -4,7 +4,7 @@ const { createHash } = require('node:crypto');
 const { sniffImageMime } = require('./streamProxy.cjs');
 
 const MiB = 1024 * 1024;
-const buckets = new Map([['video',32], ['comic',96], ['novel',32], ['music',128], ['shared',32]]);
+const buckets = new Map([['video',32], ['comic',96], ['novel',32], ['music',4096], ['shared',32]]);
 const namePattern = /^[0-9a-f]{64}\.ilimg$/;
 const coverPattern = /^([0-9a-f]{64})-([1-9]\d{0,4})\.ilimg$/;
 const raster = /^image\/(png|jpeg|gif|webp|avif|bmp)$/;
@@ -53,14 +53,25 @@ function createImageDisk(dataDir, {now = Date.now, limitBytes, maxFiles} = {}) {
     if (groups.has(owner)) return groups.get(owner);
     const folder = path.join(root, owner);
     const limit = limitBytes ?? buckets.get(owner) * MiB;
-    const fileLimit = maxFiles ?? (owner === 'music' ? 1800 : 600);
+    const fileLimit = maxFiles ?? (owner === 'music' ? 65536 : 600);
     // Each public cover has one best rendition. Keep its pixel bound in the
     // filename so that a cold start needs no separate database or URL index.
-    const covers = new Map();
+    let covers;
+    const coldHits = new Set();
     const coverSize = size => owner === 'music' && Number.isInteger(size) && size > 0 && size <= 65535;
     const lifetime = size => coverSize(size) ? 30 * day : day;
     let chain = Promise.resolve(), version = 0, enabled = true;
     let entries, used = 0, pendingBytes = 0;
+    function coverIndex(names) {
+      const result = new Map();
+      for (const name of names) {
+        const m = coverPattern.exec(name);
+        if (m && (result.get(m[1])?.size || 0) < Number(m[2])) {
+          result.set(m[1], {name, size:Number(m[2])});
+        }
+      }
+      return result;
+    }
     async function index() {
       const names = (await fs.readdir(folder)).filter(n =>
         namePattern.test(n) || (owner === 'music' && coverPattern.test(n)));
@@ -75,34 +86,40 @@ function createImageDisk(dataDir, {now = Date.now, limitBytes, maxFiles} = {}) {
         }));
       }
       entries = new Map(found.sort((a,b) => a.time-b.time).map(item => [item.name,item.size]));
-      covers.clear();
-      for (const name of entries.keys()) {
-        const m = coverPattern.exec(name);
-        if (m && (covers.get(m[1])?.size || 0) < Number(m[2])) {
-          covers.set(m[1], {name, size:Number(m[2])});
-        }
+      // Hits before the first write are newer than the on-disk timestamps.
+      for (const name of coldHits) {
+        const size = entries.get(name);
+        if (entries.delete(name)) entries.set(name,size);
       }
+      coldHits.clear();
+      covers = coverIndex(entries.keys());
       used = found.reduce((n,item)=>n+item.size,0);
     }
     function operate(action, {create = false, scan = false} = {}) {
       const task = chain.then(async () => {
         if (!await directory(dataDir, false) || !await directory(root, create) || !await directory(folder, create)) {
           entries = null;
-          covers.clear();
+          covers = null;
+          coldHits.clear();
           used = 0;
           return null;
         }
-        if (!entries || scan) await index();
+        // A large music library may contain tens of thousands of files. A
+        // cold read needs names for size selection, then verifies just its
+        // target. Only eviction, stats and clearing need the full quota scan.
+        if (scan || (!entries && (create || owner !== 'music'))) await index();
+        else if (!covers) covers = coverIndex(await fs.readdir(folder));
         return action();
       });
-      chain = task.catch(() => { entries = null; });
+      chain = task.catch(() => { entries = null; covers = null; });
       return task;
     }
     async function remove(name) {
       const file = path.join(folder,name);
       if (await regularFile(file) && await hasSignature(file)) await fs.unlink(file);
-      used -= entries.get(name) || 0;
-      entries.delete(name);
+      used -= entries?.get(name) || 0;
+      entries?.delete(name);
+      coldHits.delete(name);
       const cover = coverPattern.exec(name);
       if (cover && covers.get(cover[1])?.name === name) covers.delete(cover[1]);
     }
@@ -129,9 +146,10 @@ function createImageDisk(dataDir, {now = Date.now, limitBytes, maxFiles} = {}) {
           const cover = coverSize(pixels) && covers.get(hash);
           if (coverSize(pixels) && (!cover || cover.size < pixels)) return null;
           const name = cover ? cover.name : hash + '.ilimg';
-          if (!entries.has(name) || ticket !== version) return null;
+          if (ticket !== version || (entries && !entries.has(name))) return null;
           const file = path.join(folder,name);
           const info = await regularFile(file);
+          if (!info && !cover && !entries) return null;
           if (!info || info.size <= headerSize || info.size > maxFile + headerSize) {
             await remove(name);
             return null;
@@ -146,8 +164,13 @@ function createImageDisk(dataDir, {now = Date.now, limitBytes, maxFiles} = {}) {
             return null;
           }
           if (ticket !== version) return null;
-          entries.delete(name);
-          entries.set(name, bytes.length);
+          if (entries) {
+            entries.delete(name);
+            entries.set(name, bytes.length);
+          } else {
+            coldHits.delete(name);
+            coldHits.add(name);
+          }
           // Keep frequent covers near the end of the LRU after a restart too.
           // The expiry in the header is fixed, independent of access time.
           if (cover && enabled && Date.now()-info.mtimeMs > 3600000) {

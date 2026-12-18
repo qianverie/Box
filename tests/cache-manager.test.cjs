@@ -147,6 +147,48 @@ test('a late thumbnail cannot downgrade a large cover or evict an unrelated file
   assert.equal((await create().forModule('music').stats()).diskBytes,0);
 });
 
+test('music grows beyond 1800 entries and evicts only the excess at 4 GiB',async t=>{
+  const dir=directory(t);
+  const folder=path.join(dir,'image-cache-v1','music');
+  // 2048 virtual files, including their headers, fill the budget exactly.
+  // Reading or writing a multi-gigabyte fixture would dwarf the actual test.
+  const files=new Map(Array.from({length:2048},(_,i)=>
+    [path.join(folder,i.toString(16).padStart(64,'0')+'-800.ilimg'), i]));
+  const removed=[];
+  const fsp=fs.promises;
+  const {readdir,lstat,open,unlink}=fsp;
+  t.mock.method(fsp,'readdir',async (p,...options)=>p===folder
+    ? [...files.keys()].map(f=>path.basename(f)) : readdir(p,...options));
+  t.mock.method(fsp,'lstat',async (p,...options)=>files.has(p)
+    ? {isFile:()=>true,isSymbolicLink:()=>false,nlink:1,mtimeMs:files.get(p),size:2*1024**2}
+    : lstat(p,...options));
+  t.mock.method(fsp,'open',async (p,...options)=>files.has(p)
+    ? {read:async buf=>buf.write('ILI1'),close:async()=>{}} : open(p,...options));
+  t.mock.method(fsp,'unlink',async p=>files.has(p)?removed.push(files.get(p)):unlink(p));
+  const music=createImageDisk(dir).forModule('music');
+  await music.write('newest',{...image,pixels:400});
+  assert.deepEqual(removed,[0]);
+  assert.deepEqual((await music.read('newest',160)).buf,image.buf);
+});
+
+test('cold music lookup verifies only the requested file and the next write still enforces quota',async t=>{
+  const dir=directory(t);
+  const disk=createImageDisk(dir);
+  for (const key of ['one','two','three']) await disk.write('music',key,{...image,pixels:800});
+  const fsp=fs.promises;
+  const stats=t.mock.method(fsp,'lstat');
+  const opens=t.mock.method(fsp,'open');
+  const cold=createImageDisk(dir,{maxFiles:3});
+  assert.ok(await cold.read('music','one',160));
+  assert.equal(await cold.read('music','absent',160),null);
+  assert.equal(stats.mock.calls.filter(c=>c.arguments[0].endsWith('.ilimg')).length,1);
+  assert.equal(opens.mock.callCount(),0);
+  await cold.write('music','four',{...image,pixels:800});
+  assert.ok(await cold.read('music','one',320),'the cold hit should still be in the LRU');
+  assert.equal((await cold.forModule('music').stats()).diskBytes,3*(image.buf.length+16));
+  assert.ok(await cold.read('music','four',400));
+});
+
 test('scoped clear invalidates pending writes and ignores unrelated files, links and foreign headers',async t=>{
   const dir=directory(t),disk=createImageDisk(dir);
   const comic=disk.forModule('comic');
