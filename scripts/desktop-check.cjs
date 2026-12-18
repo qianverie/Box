@@ -484,7 +484,7 @@ if (!process.versions.electron) {
     for (const id of ['video','comic','novel']) {
       let release, fastCalls=0, slowCalls=0;
       const slow = new Promise(resolve=>{release=resolve});
-      const first = {...(id==='video'?film:books[0]),sourceId:'fast',sourceName:'甲站保密',title:'目标作品'+id};
+      const first = {...(id==='video'?film:books[0]),sourceId:'fast',sourceName:'甲站保密',title:'目标作品'+id+' '+query};
       plans[id]=()=>[
         {sourceId:'slow',sourceName:'乙站保密',run:async()=>{
           slowCalls++; await slow; return {items:[],issue:'forbidden',error:'403'};
@@ -506,6 +506,7 @@ if (!process.versions.electron) {
       await check(q(target[id]));
     }
     log('searchProgress',{domains:3,retry:true,partial:true});
+    await checkWorkSearch();
     plans.novel=()=>[{sourceId:'sample',sourceName:'本地',run:async()=>({items:[],error:'timeout',issue:'timeout'})}];
     main.webContents.send('windows:event',{type:'navigate',data:{id:'novel',query}});
     await check(q('.il-retry button'));
@@ -513,6 +514,8 @@ if (!process.versions.electron) {
     assert.equal(await js('document.body.innerText.includes("没有找到匹配")'),false);
     plans.novel=()=>[{sourceId:'sample',sourceName:'本地',run:async()=>({items:books.concat(books.map((b,i)=>({...b,title:'第二组'+i,detailUrl:b.detailUrl+'more'})))})}];
     await click('.il-retry button');
+    await check('document.body.innerText.includes("未找到直接匹配的作品")');
+    await click('.il-work-miss button');
     await check('document.querySelectorAll("[data-view-item]").length===36');
     const position=await js(`(()=>{
       const node=document.querySelectorAll('[data-view-item]')[23];
@@ -530,6 +533,44 @@ if (!process.versions.electron) {
     await click('.il-top nav button');
     await check(q('.il-novel .il-lead'));
     log('searchReturn',{top:position.top});
+  }
+  async function checkWorkSearch(){
+    const titles=()=>js('[...document.querySelectorAll(".il-work-results h3")].map(el=>el.innerText)');
+    const run=async (query,samples)=>{
+      plans.comic=()=>samples.map(([title,author],i)=>({
+        sourceId:'comic'+i,sourceName:'测试站保密'+i,
+        run:async()=>({items:[{title,author,category:'comic',detailUrl:'https://sample.invalid/book/'+i}]})
+      }));
+      main.webContents.send('windows:event',{type:'navigate',data:{id:'comic',query}});
+      await check(q('[data-page-search] input')+'?.value==='+JSON.stringify(query));
+      await wait(()=>activeSearches.size===0,'comic grouping did not settle');
+      await check(q('.il-work-results h3'));
+      await delay(200);
+      log('workFixture',{query,cards:await titles()});
+    };
+    await run('魂环',[['夏日车魂：环法赛百年传奇'],['棋魂'],['魂環','水上悟志']]);
+    assert.deepEqual(await titles(),['魂環']);
+    await click('.il-work-results [aria-label="筛选作品"] button:last-child');
+    assert.equal((await titles()).length,3);
+    await run('堀与宫村',[['堀與宮村','HERO · 萩原ダイスケ'],['堀桑与宫村君 7.3分','HERO'],['安达与岛村']]);
+    assert.deepEqual(await titles(),['堀桑与宫村君','堀與宮村']);
+    await js('(()=>{const box=document.querySelector(".il-work-order select");box.value="match";box.dispatchEvent(new Event("change",{bubbles:true}))})()');
+    await check(q('.il-work-results h3')+'.innerText==="堀與宮村"');
+    await run('弥留之国的爱丽丝',[
+      ['彌留之國的愛麗絲 RETRY','麻生羽吕'],['弥留之国的爱丽丝 7.7分'],
+      ['心之国的爱丽丝'],['彌留之國的愛麗絲','麻生羽呂'],['彌留之路的愛麗絲','麻生羽吕 · 黑田高祥']]);
+    assert.deepEqual(await titles(),['彌留之國的愛麗絲','彌留之國的愛麗絲 RETRY','彌留之路的愛麗絲']);
+    assert.doesNotMatch(await js(q('.il-work-results')+'.innerText'),/测试站保密|7\.7分|心之国/);
+    await capture('search-original');
+    await click('.il-work-results [aria-label="筛选作品"] button:nth-child(2)');
+    assert.deepEqual(await titles(),['彌留之國的愛麗絲']);
+    await click('.il-work-covers');
+    assert.equal((await titles()).length,2);
+    await click('.il-work-back');
+    assert.deepEqual(await titles(),['彌留之國的愛麗絲']);
+    await click('.il-top nav button');
+    await check(q('.il-comic .il-lead'));
+    log('originalSearch',{traditional:true,sort:true,filter:true,variants:true,miss:true});
   }
   async function checkStream() {
     assert.equal(counters.manifest,0);

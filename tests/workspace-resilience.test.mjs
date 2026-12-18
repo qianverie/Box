@@ -9,6 +9,7 @@ import * as navigation from '../src/core/navigation.mjs';
 import { createWorkspaceData } from '../src/core/workspaceData.mjs';
 import { manageWindowRecovery } from '../electron/services/windowRecovery.cjs';
 import { fetchIndexCatalog } from '../electron/services/discoverFeeds.cjs';
+import * as videoGrouping from '../electron/services/videoGrouping.mjs';
 
 test('independent reads, targeted retry, and pushes outranking stale reads', async () => {
   const seen = {}, failures = [];
@@ -238,7 +239,7 @@ test('shell shortcuts leave fields, dialogs, player escapes and webview focus al
 });
 
 test('rapid video visits share work and an older page cannot replace a forced refresh',async t=>{
-  const {useVideo}=load('modules/video/useVideo.js');
+  const {useVideo}=load('modules/video/useVideo.js',{'../../../electron/services/videoGrouping.mjs':videoGrouping});
   let result, visible=true;
   const jobs=[];
   const mount=render(t,()=>{
@@ -263,7 +264,7 @@ test('rapid video visits share work and an older page cannot replace a forced re
 });
 
 function videoHarness(t) {
-  const {useVideo}=load('modules/video/useVideo.js');
+  const {useVideo}=load('modules/video/useVideo.js',{'../../../electron/services/videoGrouping.mjs':videoGrouping});
   const options={enabled:true,needsHome:false,page:'discover',settings:{}};
   const calls=[], listeners=new Set();
   const call=(kind,page,force)=>new Promise((resolve,reject)=>calls.push({kind,page,force,resolve,reject}));

@@ -76,22 +76,26 @@ async function pickBestPlayableSource({
   excludeSourceIds = [],
   discover = false,
 }) {
-  const [{ findEpisode }, { buildAnimeGroupInfo }] = await Promise.all([
+  const [{ findEpisode }, { videoWorkKey, uniqueVideoSources }] = await Promise.all([
     import('./videoEpisodes.mjs'), import('./videoGrouping.mjs'),
   ]);
   const excluded = new Set(excludeSourceIds);
   const enabled = sources.filter(s => s.enabled !== false && s.category !== 'nsfw' &&
     (includeMovies || s.category !== 'movie') && !excluded.has(s.id));
   const sourcesById = new Map(enabled.map(s => [s.id, s]));
-  const target = buildAnimeGroupInfo(animeItem.title);
-  const matches = item => item?.detailUrl && target.base && buildAnimeGroupInfo(item.title).key === target.key;
-  const candidates = [];
-  const seen = new Set();
-  for (const item of [animeItem, ...matchedSources]) {
-    if (!matches(item) || !sourcesById.has(item.sourceId) || seen.has(item.sourceId)) continue;
-    seen.add(item.sourceId);
-    candidates.push(item);
-  }
+  const original = sources.find(s => s.id === animeItem.sourceId);
+  // A legacy row can omit its category. A stale row that contradicts the
+  // configured provider must never silently cross a catalogue boundary.
+  const workKey = (item, source) => {
+    if (source?.category && item.category && source.category !== item.category) return '';
+    return videoWorkKey(item.category || !source?.category ? item : { ...item, category: source.category });
+  };
+  const target = workKey(animeItem, original);
+  const matches = item => target && item?.detailUrl && sourcesById.has(item.sourceId)
+    && workKey(item, sourcesById.get(item.sourceId)) === target;
+  const candidates = uniqueVideoSources(matchedSources.filter(item =>
+    matches(item) && item.sourceId !== animeItem.sourceId));
+  if (matches(animeItem)) candidates.unshift(animeItem);
 
   const controller = new AbortController();
   const { signal } = controller;
@@ -100,13 +104,13 @@ async function pickBestPlayableSource({
   // playback attempt may ask for a few fresh matches in the same category.
   const tasks = candidates.slice().sort((a, b) => priority(b.sourceId) - priority(a.sourceId))
     .slice(0, 4).map(item => Promise.resolve(item));
-  if (discover && !tasks.length && target.base) {
-    const category = sources.find(s => s.id === animeItem.sourceId)?.category || animeItem.category || 'anime';
+  if (discover && !tasks.length && target) {
+    const category = original?.category || animeItem.category || 'anime';
     const extra = enabled.filter(s => (s.category || 'anime') === category)
       .sort((a, b) => priority(b.id) - priority(a.id)).slice(0, 3);
     for (const src of extra) {
       tasks.push(searchSource(src, animeItem.title, 2200, signal).then(result => {
-        const item = result.items?.find(row => row.sourceId === src.id && matches(row));
+        const [item] = uniqueVideoSources((result.items || []).filter(row => row.sourceId === src.id && matches(row)));
         if (!signal.aborted && item) candidates.push(item);
         return item;
       }));

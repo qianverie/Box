@@ -42,9 +42,7 @@ test.before(async () => {
   PlayerDetailView = compileModule('components/PlayerDetailView.jsx', {
     './SecondsField': compileModule('components/SecondsField.jsx'),
     '../core/useWorkspace': { useHandoff: () => null },
-    '../utils/animeGrouping.js': compileModule('utils/animeGrouping.js', {
-      '../../electron/services/videoGrouping.mjs': await import('../electron/services/videoGrouping.mjs'),
-    }),
+    '../../electron/services/videoGrouping.mjs': await import('../electron/services/videoGrouping.mjs'),
     '../../electron/services/videoEpisodes.mjs': await import('../electron/services/videoEpisodes.mjs'),
     './VideoPlayer.jsx': VideoPlayer,
     './CrossMediaBar.jsx': () => null,
@@ -81,7 +79,8 @@ async function mount(t, options = {}) {
   Object.assign(global, { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true });
   const { store, api } = library();
   const calls = [], probes = [], saves = [], details = [];
-  const sources = options.single ? [a] : [a, options.other || b];
+  const selected = { ...a, ...options.selected };
+  const sources = options.sources || (options.single ? [selected] : [selected, options.other || b]);
   const media = window.HTMLMediaElement.prototype;
   media.play = async function () { this.started = true; };
   media.pause = function () { this.started = false; };
@@ -107,7 +106,7 @@ async function mount(t, options = {}) {
   };
   function Stage() {
     const [[animeItem, initialPlayContext], switchTo] = React.useState([
-      { ...a, matchedSources: sources }, options.context === undefined ? context : options.context,
+      { ...selected, matchedSources: sources }, options.context === undefined ? context : options.context,
     ]);
     const [favorites, setFavorites] = React.useState(store.getFavorites);
     return React.createElement(PlayerDetailView, {
@@ -209,6 +208,39 @@ test('same episode number on a different season cannot inherit a playhead', asyn
   const p = await mount(t, { other: { ...b, title: '样片 第二季' } });
   assert.equal(p.selector(), null);
   assert.deepEqual(p.calls, [['A', '第2集']]);
+});
+
+test('a failed original never hands its playhead to another category, release or ambiguous directory', async t => {
+  const selected = { ...a, category: 'movie', year: '2024', typeName: '爱情片' };
+  const alternate = { ...selected, ...b };
+  const sources = [
+    selected,
+    { ...alternate, category: 'anime' },
+    { ...alternate, year: '1996' },
+    { ...alternate, typeName: '国产剧' },
+    alternate, { ...alternate, detailUrl: b.detailUrl + '/another' },
+  ];
+  const p = await mount(t, { selected, sources, auto: true, A: detail(), pick: () => ({
+    best: { sourceItem: { ...alternate, year: '1996' }, detail: detail(shifted), roadIndex: 0 },
+  }) });
+  assert.deepEqual(p.details, ['A']);
+  assert.deepEqual(p.calls, []);
+  assert.deepEqual(p.probes[0].matchedSources.map(row => row.sourceId), ['A']);
+  assert.match(document.body.textContent, /暂时无法加载剧集/);
+});
+
+test('a matching release keeps both the original tracking key and the playable edition in history', async t => {
+  const selected = { ...a, category: 'movie', year: '2024', typeName: '爱情片' };
+  const other = { ...b, category: 'movie', year: 2024, typeName: '剧情片' };
+  const p = await mount(t, { selected, other, auto: true, A: detail(), B: detail(shifted) });
+  assert.deepEqual(p.calls, [['B', 'EP02']]);
+  await p.event('loadedmetadata');
+  await p.event('playing');
+  await p.event('timeupdate', 604);
+  assert.equal(p.saves[0].trackingKey, firstKey);
+  assert.equal(p.saves[0].key, 'B::' + b.detailUrl);
+  assert.equal(p.saves[0].year, '2024');
+  assert.equal(p.saves[0].typeName, '剧情片');
 });
 
 test('duplicate labels at the original index cannot auto-resume from history', async t => {
@@ -349,11 +381,15 @@ test('a single healthy item opens without discovery or a preliminary probe', asy
 });
 
 test('favorites resume the last working episode while preserving the original choice in manual mode', async t => {
-  const { useVideo } = compileModule('modules/video/useVideo.js');
+  const { useVideo } = compileModule('modules/video/useVideo.js', {
+    '../../../electron/services/videoGrouping.mjs': await import('../electron/services/videoGrouping.mjs'),
+  });
   const dom = new JSDOM('<main></main>');
   Object.assign(global, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true });
   const opened = [];
   const history = [
+    { ...b, key: 'C::1996', trackingKey: firstKey, year: '1996', episodeName: 'EP01', currentTime: 88 },
+    { ...b, key: 'D::movie', trackingKey: firstKey, category: 'movie', episodeName: 'EP03', currentTime: 77 },
     { ...b, key: 'B::' + b.detailUrl, trackingKey: firstKey, episodeName: 'EP02', currentTime: 630 },
     { ...favourite, episodeName: '第1集', currentTime: 18 },
   ];
@@ -382,6 +418,42 @@ test('favorites resume the last working episode while preserving the original ch
     assert.equal(ctx.episodeName, 'EP02');
     assert.equal(ctx.currentTime, 630);
   }
+});
+
+test('a quick favorite keeps the selected release and ignores another remake linked by stale history', async t => {
+  const { useVideo } = compileModule('modules/video/useVideo.js', {
+    '../../../electron/services/videoGrouping.mjs': await import('../electron/services/videoGrouping.mjs'),
+  });
+  const dom = new JSDOM('<main></main>');
+  Object.assign(global, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true });
+  const root = createRoot(document.querySelector('main'));
+  t.after(async () => {
+    await act(async () => root.unmount());
+    dom.window.close();
+    delete global.window;
+    delete global.document;
+    delete global.IS_REACT_ACT_ENVIRONMENT;
+  });
+  const history = [{ ...b, category: 'movie', typeName: '剧情片', year: '1996',
+    trackingKey: firstKey, key: 'B::' + b.detailUrl, episodeName: '正片', currentTime: 901 }];
+  let saved, opened, actions;
+  function Stage() {
+    actions = useVideo({
+      enabled: true, needsHome: false, history, settings: {},
+      handleToggleFavorite: row => { saved = row; },
+      openItem: (_, item, ctx) => { opened = { item, ctx }; },
+    });
+    return null;
+  }
+  await act(async () => root.render(React.createElement(Stage)));
+  actions.handleAddFavoriteQuick({ ...a, category: 'movie', remarks: '2024 · 爱情片 · HD' });
+  assert.equal(saved.key, firstKey);
+  assert.equal(saved.year, '2024');
+  actions.handleOpenFavorite(saved);
+  assert.equal(opened.item.sourceId, 'A');
+  assert.equal(opened.item.year, '2024');
+  assert.equal(opened.item.typeName, '爱情片');
+  assert.equal(opened.ctx, null);
 });
 
 test('a single broken item attempts discovery once and preserves the episode and position', async t => {

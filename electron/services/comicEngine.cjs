@@ -6,9 +6,166 @@ const { searchError, fetchSearch, parseSearchJson, runSourceSearch } = require('
 const { memoryCache } = require('./memoryCache.cjs');
 const { createDiscoveryStore, discoveryCover } = require('./novelCache.cjs');
 
-function cardAuthor(card) {
-  return (card?.querySelector('.author, .mh-item-author, .book-list-info-author, [rel="author"]')?.textContent || '')
-    .trim().replace(/^作者[：:]\s*/, '').trim();
+const compact = value => typeof value === 'string' ? value.replace(/\s+/g,' ').trim() : '';
+const ratingSelector = '.score, .rating, .mh-item-score, .book-list-info-title-score, [itemprop="ratingValue"]';
+const statusSelector = '.status, .state, .book-list-info-status, .mh-item-status';
+const statusText = /^(?:已?完[结結]|[连連][载載]中?|已完本|完本|休刊中?|停更|暂停更新)$/;
+const role = /(?:作者|原作|原著|作[画畫]|[绘繪]者|[画畫][师師]|插[画畫]|編劇|编剧|别名|別名|又名|版本|状态|狀態|评分|評分|类型|類型|更新|更新时间|最新章节|简介|簡介)\s*[:：]/g;
+
+function rating(value) {
+  const hit = compact(String(value ?? '')).match(/^(?:[評评]分\s*[:：]?\s*)?(10(?:\.0+)?|\d(?:\.\d+)?)\s*分?$/);
+  return hit ? Number(hit[1]) : undefined;
+}
+
+function plainExcerpt(node) {
+  if (node?.querySelector('script, style, noscript')) {
+    node = node.cloneNode(true);
+    node.querySelectorAll('script, style, noscript').forEach(el=>el.remove());
+  }
+  return compact(node?.textContent).replace(/^[简簡]介\s*[:：]\s*/,'').slice(0,600);
+}
+
+function bylineText(row) {
+  if (!row.querySelector('a + a')) return row.textContent;
+  const copy = row.cloneNode(true);
+  for (const link of copy.querySelectorAll('a + a')) {
+    if (link.previousSibling?.nodeName==='A' || !compact(link.previousSibling?.textContent)) link.before(' · ');
+  }
+  return copy.textContent;
+}
+
+// Keep labels scoped to the search card. A byline such as 原作：甲 is
+// evidence of authorship only, never evidence that this is an original edition.
+function comicInfo() {
+  const fields = {};
+  const credits = {author:new Set(),originalAuthor:new Set(),artist:new Set()};
+  const aliases = new Set();
+  function add(key,raw) {
+    const value = compact(raw).replace(/[，,；;、|·/\s]+$/,'');
+    if (!value || /https?:\/\//i.test(value)) return;
+    if (/^(?:别名|別名|又名)$/.test(key)) {
+      for (const name of value.split(/[,，、;；|]|\s+\/\s+/)) {
+        if (name.trim() && name.trim().length<=180 && aliases.size<12) aliases.add(name.trim());
+      }
+    } else if (key==='版本') {
+      if (value.length<=40 && !/[：:]/.test(value)) fields.editionLabel ??= value;
+    } else if (/^(?:状态|狀態)$/.test(key)) {
+      if (statusText.test(value)) fields.status ??= value;
+    } else if (/^[評评]分$/.test(key)) {
+      const score = rating(value);
+      if (score!==undefined) fields.score ??= score;
+    } else if (/^(?:作者|原作|原著|作[画畫]|[绘繪]者|[画畫][师師]|插[画畫]|編劇|编剧)$/.test(key)) {
+      if (value.length > 120 || statusText.test(value) || /^(?:未知|佚名|暂无|不详|[-—]+)$/.test(value)) return;
+      const field = /^(原作|原著)$/.test(key) ? 'originalAuthor' :
+        /^(作者|编剧|編劇)$/.test(key) ? 'author' : 'artist';
+      credits[field].add(value);
+    }
+  }
+  function read(raw,fallback) {
+    const value = compact(raw);
+    const labels = [...value.matchAll(role)];
+    if (!labels.length) {
+      if (fallback) add(fallback,value);
+      return;
+    }
+    if (labels[0].index !== 0) return;
+    labels.forEach((label,i) => add(label[0].replace(/[\s:：]+$/,''),
+      value.slice(label.index+label[0].length,labels[i+1]?.index)));
+    return true;
+  }
+  return {read,fields,finish() {
+    if (credits.originalAuthor.size) fields.originalAuthor = [...credits.originalAuthor].join(' · ');
+    if (credits.artist.size) fields.artist = [...credits.artist].join(' · ');
+    fields.author = [...credits.author].join(' · ');
+    if (!fields.author && fields.originalAuthor && fields.artist) {
+      fields.author = [...new Set([...credits.originalAuthor,...credits.artist])].join(' · ');
+    }
+    if (aliases.size) fields.aliases = [...aliases];
+    return fields;
+  }};
+}
+
+function comicCard(card,anchor,{titleNode,authorNode} = {}) {
+  const info = comicInfo();
+  const titleBox = titleNode || card?.querySelector('.book-list-info-title, .mh-item-title, .title') ||
+    anchor?.querySelector('[itemprop="name"]');
+  const link = titleBox?.matches('a') ? titleBox :
+    [...(titleBox?.querySelectorAll('a') || [])].find(a => !a.href || a.href===anchor?.href);
+  const node = link || titleBox || anchor;
+  const copy = node?.cloneNode(true);
+  const badges = copy?.querySelectorAll('span, em, i, b, small, '+ratingSelector+', '+statusSelector);
+  for (const badge of Array.from(badges || []).reverse()) {
+    const value=compact(badge.textContent || badge.getAttribute('content'));
+    const trailing = compact(copy.textContent).endsWith(value) && compact(copy.textContent)!==value;
+    if (rating(value)!==undefined && (badge.matches(ratingSelector) || (trailing && value.endsWith('分')))) {
+      info.read(value,'评分');
+      badge.remove();
+    } else if (statusText.test(value) && (trailing || badge.matches(statusSelector))) {
+      info.read(value,'状态');
+      badge.remove();
+    }
+  }
+  const attr = compact(node?.getAttribute('title') || anchor?.getAttribute('title'));
+  const alt = compact(anchor?.querySelector('img')?.getAttribute('alt'));
+  const visible = compact(copy?.textContent);
+  const hintFirst = /(?:\.\.\.|…)$|^(?:查看详情|立即阅读|开始阅读)$/.test(visible);
+  let title = hintFirst ? attr || alt || visible : visible || attr || alt;
+  // Only an isolated score/state suffix is separable in unstructured text.
+  for (let n=0;n<2;n++) {
+    const suffix = title.match(/\s+(\S+)$/u);
+    if (!suffix) break;
+    if (statusText.test(suffix[1])) info.read(suffix[1],'状态');
+    else if (suffix[1].endsWith('分') && rating(suffix[1])!==undefined) info.read(suffix[1],'评分');
+    else break;
+    title = title.slice(0,suffix.index);
+  }
+  for (const badge of titleBox?.querySelectorAll('span, em, i, b, small') || []) {
+    if (node.contains(badge)) continue;
+    const value=compact(badge.textContent);
+    if (statusText.test(value)) info.read(value,'状态');
+    else if (value.endsWith('分') && rating(value)!==undefined) info.read(value,'评分');
+  }
+  if (card) {
+    const selectors = [
+      ['作者','.author, .mh-item-author, .book-list-info-author, [rel="author"], [itemprop="author"]'],
+      ['原作','.original-author, .originalAuthor'],['作画','.artist, .illustrator, [itemprop="illustrator"]'],
+      ['别名','.alias, .aliases, .other-name, [itemprop="alternateName"]'],
+      ['版本','.edition-label, [itemprop="bookEdition"]'],
+      ['评分',ratingSelector],['状态',statusSelector],
+    ];
+    const intro = card.querySelector('.intro, .description, .summary, .desc, .book-list-info-desc, .book-list-info-intro, .mh-item-desc, [itemprop="description"], .banner_detail_form .content');
+    const excerpt = plainExcerpt(intro);
+    if (excerpt) info.fields.intro = excerpt;
+    const labelled = [];
+    const skip = el => intro?.contains(el) || titleBox?.contains(el) || labelled.some(parent=>parent.contains(el));
+    for (const row of card.querySelectorAll('p, dd, .book-list-info-tip, .subtitle, .byline, span')) {
+      if (!skip(row) && info.read(bylineText(row))) labelled.push(row);
+    }
+    for (const [field,selector] of selectors) {
+      const elements = field==='作者' && authorNode ? [authorNode] : card.querySelectorAll(selector);
+      for (const el of elements) {
+        const parent = el.parentElement?.closest(selector);
+        if (intro?.contains(el) || labelled.some(row=>row.contains(el)) || (parent && card.contains(parent))) continue;
+        info.read(el.getAttribute('content') || bylineText(el),field);
+      }
+    }
+  }
+  return {title,...info.finish()};
+}
+
+function apiMetadata(row) {
+  const info = comicInfo();
+  for (const [field,raw] of [['作者',row.author],['原作',row.original_author],['作画',row.artist || row.illustrator],
+    ['别名',row.alias],['别名',row.aliases],['版本',row.edition_label],['状态',row.status?.display || row.status]]) {
+    for (const person of Array.isArray(raw) ? raw : [raw]) {
+      info.read(typeof person==='string' ? person : person?.name,field);
+    }
+  }
+  if (rating(row.score)!==undefined) info.fields.score = rating(row.score);
+  const description=compact(row.brief || row.intro);
+  const intro=description.includes('<') ? plainExcerpt(JSDOM.fragment(description)) : description.slice(0,600);
+  if (intro) info.fields.intro = intro;
+  return info.finish();
 }
 
 function decryptCopyMangaPayload(enc, key = '0p0zzpvv.nmn.oop') {
@@ -274,29 +431,25 @@ async function readSearchResults(source, keyword, streamProxy, signal) {
       const seen = new Set();
 
       for (const a of doc.querySelectorAll('a[href]')) {
+        if (items.length===24) break;
         if (!a.href || !/\/\d+xm\/?$/i.test(a.href) || seen.has(a.href)) continue;
-        const card = a.closest('.mh-item, li, div');
-        const title = (
-          card?.querySelector('.title a, .title')?.textContent ||
-          a.getAttribute('title') ||
-          a.textContent ||
-          ''
-        )
-          .replace(/\s+/g, ' ')
-          .trim();
-        if (!title) continue;
+        const candidate = a.closest('.mh-item, li, article') || a.closest('div');
+        const card = candidate && ![...candidate.querySelectorAll('a[href]')]
+          .some(other=>other.href!==a.href && /\/\d+xm\/?$/i.test(other.href)) ? candidate : a;
+        const meta = comicCard(card,a);
+        if (!meta.title) continue;
         seen.add(a.href);
         const img = card?.querySelector('img');
-        const coverRaw = img?.getAttribute('data-src') || img?.src || '';
+        const coverRaw = img?.getAttribute('data-src') || img?.src ||
+          extractBgStyleUrl(card?.querySelector('.mh-cover')?.getAttribute('style'),base);
         const remarks = (card?.querySelector('.chapter, .mh-item-tip-detali, .zl')?.textContent || '')
           .replace(/\s+/g, ' ')
           .trim();
         items.push({
-          title,
+          ...meta,
           cover: wrapCover(resolveAbsUrl(coverRaw, base), `${base}/`, streamProxy),
           detailUrl: a.href,
-          author: cardAuthor(card),
-          remarks,
+          remarks:/^(?:原作|原著|作者|作[画畫])\s*[:：]/.test(remarks) ? meta.status || '' : remarks || meta.status || '',
           sourceId: source.id,
           sourceName: source.name,
           category: 'comic',
@@ -314,39 +467,33 @@ async function readSearchResults(source, keyword, streamProxy, signal) {
 
       const cards = doc.querySelectorAll('.mh-item, .book-list li, .banner_detail_form, li');
       for (const el of cards) {
+        if (items.length===24) break;
         const a = el.querySelector('.title a, a[href*="/manhua-"]');
         if (!a || !a.href || !a.href.includes('/manhua-')) continue;
         if (/\/manhua-(list|rank|new|update|jp|hk|kr|finish|serial|tag)/i.test(a.href)) continue;
         if (seen.has(a.href)) continue;
 
-        const title = (
-          el.querySelector('.book-list-info-title, .title a, .title')?.textContent ||
-          a.getAttribute('title') ||
-          a.textContent ||
-          ''
-        )
-          .replace(/\s+/g, ' ')
-          .trim();
-        if (!title) continue;
+        const card = a.closest('.mh-item, .banner_detail_form, li') || el;
+        const meta = comicCard(card,a);
+        if (!meta.title) continue;
         seen.add(a.href);
 
-        const imgEl = el.querySelector('img');
+        const imgEl = card.querySelector('img');
         const coverRaw =
           imgEl?.getAttribute('data-src') ||
           imgEl?.getAttribute('src') ||
-          extractBgStyleUrl(el.querySelector('.mh-cover, p.mh-cover')?.getAttribute('style'), base);
+          extractBgStyleUrl(card.querySelector('.mh-cover, p.mh-cover')?.getAttribute('style'), base);
         const remarks = (
-          el.querySelector('.book-list-info-bottom-right-font, .chapter, .tip, .zl')?.textContent || ''
+          card.querySelector('.book-list-info-bottom-right-font, .chapter, .tip, .zl')?.textContent || ''
         )
           .replace(/\s+/g, ' ')
           .trim();
 
         items.push({
-          title,
+          ...meta,
           cover: wrapCover(resolveAbsUrl(coverRaw, base), `${base}/`, streamProxy),
           detailUrl: a.href,
-          author: cardAuthor(el),
-          remarks,
+          remarks:/^(?:原作|原著|作者|作[画畫])\s*[:：]/.test(remarks) ? meta.status || '' : remarks || meta.status || '',
           sourceId: source.id,
           sourceName: source.name,
           category: 'comic',
@@ -356,16 +503,15 @@ async function readSearchResults(source, keyword, streamProxy, signal) {
       // Generic anchor fallback if search page uses plain a[href*="/manhua-"] cards
       if (items.length === 0) {
         for (const a of doc.querySelectorAll('a[href*="/manhua-"]')) {
+          if (items.length===24) break;
           if (!a.href || seen.has(a.href)) continue;
           const imgEl = a.querySelector('img');
-          const rawTitle = (a.getAttribute('title') || imgEl?.getAttribute('alt') || a.textContent || '')
-            .split('\n')[0]
-            .trim();
-          if (!rawTitle || rawTitle.length > 60) continue;
+          const meta = comicCard(a,a);
+          if (!meta.title || meta.title.length > 60) continue;
           seen.add(a.href);
           const coverRaw = imgEl?.getAttribute('data-src') || imgEl?.src || '';
           items.push({
-            title: rawTitle,
+            ...meta,
             cover: wrapCover(resolveAbsUrl(coverRaw, base), `${base}/`, streamProxy),
             detailUrl: a.href,
             remarks: '',
@@ -390,7 +536,7 @@ async function readSearchResults(source, keyword, streamProxy, signal) {
           title: row.name,
           cover: wrapCover(row.cover || '', 'https://www.mangacopy.com/', streamProxy),
           detailUrl: row.path_word,
-          author: (row.author || []).map(a => a.name).join(' · '),
+          ...apiMetadata(row),
           remarks: '',
           sourceId: source.id,
           sourceName: source.name,
@@ -406,15 +552,16 @@ async function readSearchResults(source, keyword, streamProxy, signal) {
       const nodes = doc.querySelectorAll(source.searchList || '.item, li');
       const items = [];
       for (const node of nodes) {
+        if (items.length===24) break;
         const titleEl = source.titleSelector ? node.querySelector(source.titleSelector) : node.querySelector('a');
         const urlEl = source.urlSelector ? node.querySelector(source.urlSelector) : node.querySelector('a');
         const coverEl = source.coverSelector ? node.querySelector(source.coverSelector) : node.querySelector('img');
-        const title = (titleEl?.textContent || '').trim();
-        const author = source.authorSelector ? node.querySelector(source.authorSelector)?.textContent?.trim() : cardAuthor(node);
+        const meta = comicCard(node,urlEl,{titleNode:titleEl,
+          authorNode:source.authorSelector ? node.querySelector(source.authorSelector) : null});
         const href = urlEl?.href || '';
-        if (!title || !href) continue;
+        if (!meta.title || !href || !titleEl) continue;
         items.push({
-          title, author,
+          ...meta,
           cover: wrapCover(resolveAbsUrl(coverEl?.getAttribute('data-src') || coverEl?.src || '', source.baseURL), source.baseURL, streamProxy),
           detailUrl: resolveAbsUrl(href, source.baseURL),
           remarks: '',

@@ -11,6 +11,7 @@ import { readingCredit, preferredReadingWork } from '../core/readingWorks.mjs';
 export default function ComicView({
   subPage, // 'discover' | 'search' | 'library' | 'sources'
   searchQuery,
+  searchLoading,
   searchResults,
   favorites,
   history,
@@ -39,7 +40,7 @@ export default function ComicView({
   }
 
   if (subPage === 'search') {
-    return <ReadingSearchResults query={searchQuery}
+    return <ReadingSearchResults domain="comic" query={searchQuery} loading={searchLoading} history={comicHist} favorites={comicFavs}
       results={searchResults} sources={sources}
       open={item => onOpenComic(preferredReadingWork(item, comicHist, comicFavs))}/>;
   }

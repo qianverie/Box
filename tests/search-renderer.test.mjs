@@ -6,13 +6,17 @@ import { createRoot } from 'react-dom/client';
 import { load } from './music-renderer.mjs';
 import * as navigation from '../src/core/navigation.mjs';
 import * as reading from '../src/core/readingWorks.mjs';
+import * as identity from '../src/core/searchIdentity.mjs';
+import * as searchTools from '../src/core/workSearch.mjs';
 import * as grouping from '../electron/services/videoGrouping.mjs';
 
 const shared = {
   '../core/ViewFrame.jsx':load('core/ViewFrame.jsx'),
   '../core/navigation.mjs':navigation,
   '../core/readingWorks.mjs':reading,
-  '../utils/animeGrouping.js':load('utils/animeGrouping.js', { '../../electron/services/videoGrouping.mjs':grouping }),
+  '../core/searchIdentity.mjs':identity,'../core/workSearch.mjs':searchTools,
+  '../utils/animeGrouping.js':load('utils/animeGrouping.js', { '../../electron/services/videoGrouping.mjs':grouping,
+    '../core/searchIdentity.mjs':identity,'../core/workSearch.mjs':searchTools }),
   './AnimeCard.jsx':load('components/AnimeCard.jsx'),
 };
 const results = load('components/SearchResults.jsx', shared);

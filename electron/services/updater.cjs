@@ -43,7 +43,8 @@ async function readEpisodes(src, item, history, minCount, budget) {
 
 async function checkFavoritesUpdates(store) {
   const settings = store.getSettings();
-  const enabled = store.getSources().filter(s => s.enabled !== false && s.category !== 'nsfw'
+  const configured = store.getSources();
+  const enabled = configured.filter(s => s.enabled !== false && s.category !== 'nsfw'
     && (settings.enableMovieSources !== false || s.category !== 'movie'));
   const targets = store.getFavorites().filter(isWatching);
   const history = new Map(store.getHistory().map(h => [h.key, h]));
@@ -52,7 +53,8 @@ async function checkFavoritesUpdates(store) {
   const deadline = Date.now() + 45000;
 
   async function check(fav) {
-    const source = enabled.find(s => s.id === fav.sourceId);
+    const category = fav.category || configured.find(s => s.id === fav.sourceId)?.category || 'anime';
+    const source = enabled.find(s => s.id === fav.sourceId && (s.category || category) === category);
     const hist = history.get(fav.key);
     const minCount = Math.max(Number(fav.totalEpisodes) || 0, (hist?.episodeIndex ?? -1) + 1);
     const remaining = limit => Math.max(1, Math.min(limit, deadline - Date.now()));
@@ -66,15 +68,19 @@ async function checkFavoritesUpdates(store) {
       }
     }
     if (settings.autoSelectBestSource !== false && titleKey(fav.title)) {
+      const { videoWorkKey, uniqueVideoSources } = process.features?.require_module
+        ? require('./videoGrouping.mjs') : await import('./videoGrouping.mjs');
+      const work = videoWorkKey({ ...fav, category });
+      if (!work) return { checkError: reason };
       const alternatives = enabled.filter(s => s.id !== fav.sourceId &&
-        (s.category || 'anime') === (fav.category || source?.category || 'anime'));
+        (s.category || 'anime') === category);
       for (const alt of alternatives.slice(0, 2)) {
         if (Date.now() >= deadline) break;
         try {
           const group = await searchSource(alt, fav.title, remaining(2600));
-          const hits = group.items.filter(i => titleKey(i.title) === titleKey(fav.title));
-          if (hits.length !== 1 || Date.now() >= deadline) continue;
-          const episodes = await readEpisodes(alt, hits[0], hist, minCount, remaining(3000));
+          const [hit] = uniqueVideoSources(group.items.filter(i => i.sourceId === alt.id && videoWorkKey(i) === work));
+          if (!hit || Date.now() >= deadline) continue;
+          const episodes = await readEpisodes(alt, hit, hist, minCount, remaining(3000));
           return { episodes, updateVia: alt.title || alt.name || alt.id };
         } catch { /* An unavailable fallback must not overwrite the last successful result. */ }
       }

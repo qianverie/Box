@@ -5,6 +5,8 @@ import React, { act, createElement as el } from 'react';
 import { createRoot } from 'react-dom/client';
 import { load } from './music-renderer.mjs';
 import * as reading from '../src/core/readingWorks.mjs';
+import * as identity from '../src/core/searchIdentity.mjs';
+import * as searchTools from '../src/core/workSearch.mjs';
 import * as grouping from '../electron/services/videoGrouping.mjs';
 
 const frame = load('core/ViewFrame.jsx');
@@ -12,7 +14,9 @@ const deps = {
   '../core/ViewFrame.jsx':frame,
   '../core/readingWorks.mjs':reading,
   '../core/useDiscovery':{ useDiscovery:() => ({}) },
-  '../utils/animeGrouping.js':load('utils/animeGrouping.js', { '../../electron/services/videoGrouping.mjs':grouping }),
+  '../core/searchIdentity.mjs':identity,'../core/workSearch.mjs':searchTools,
+  '../utils/animeGrouping.js':load('utils/animeGrouping.js', { '../../electron/services/videoGrouping.mjs':grouping,
+    '../core/searchIdentity.mjs':identity,'../core/workSearch.mjs':searchTools }),
   './AnimeCard.jsx':load('components/AnimeCard.jsx'),
   './BookDiscovery.jsx':{},
   './ReadingRuleUpdates.jsx':() => null,

@@ -12,6 +12,7 @@ export default function NovelView({
   subPage, // 'discover' | 'search' | 'library' | 'sources'
   settings,
   searchQuery,
+  searchLoading,
   searchResults,
   favorites,
   history,
@@ -41,7 +42,7 @@ export default function NovelView({
   }
 
   if (subPage === 'search') {
-    return <ReadingSearchResults query={searchQuery}
+    return <ReadingSearchResults domain="novel" query={searchQuery} loading={searchLoading} history={novelHist} favorites={novelFavs}
       results={searchResults} sources={sources}
       open={item => onOpenNovel(preferredReadingWork(item, novelHist, novelFavs))}/>;
   }

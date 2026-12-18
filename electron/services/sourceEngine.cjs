@@ -332,6 +332,8 @@ async function searchSource(rawSource, keyword, timeoutMs = 12000, signal) {
           let cover = cfg.coverPath ? resolveUrl(evalJsonScalar(row, cfg.coverPath), source.baseURL) : '';
           if (source._subscribed && !publicLink(cover)) cover = '';
           const typeName = cfg.typePath ? evalJsonScalar(row, cfg.typePath) : '';
+          const rawYear = cfg.namePath === '$.vod_name' ? row.vod_year : null;
+          const year = typeof rawYear === 'number' || typeof rawYear === 'string' ? String(rawYear).trim() : '';
           const rawRemarks = cfg.remarksPath ? evalJsonScalar(row, cfg.remarksPath) : '';
           const remarks = [typeName, rawRemarks].filter(Boolean).join(' · ');
           if (!isSafeForCategory(source.category, title, remarks)) return null;
@@ -341,6 +343,8 @@ async function searchSource(rawSource, keyword, timeoutMs = 12000, signal) {
             sourceId: source.id,
             sourceName: source.title || source.name,
             category: source.category || 'anime',
+            ...(typeName && { typeName }),
+            ...(/^(?:18|19|20)\d{2}$/.test(year) && { year }),
             detailUrl,
             cover,
             remarks,

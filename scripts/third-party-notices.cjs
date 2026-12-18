@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
-const renderer = ['react', 'react-dom', 'scheduler', 'lucide-react', 'hls.js', 'tailwindcss'];
+const renderer = ['react', 'react-dom', 'scheduler', 'lucide-react', 'hls.js', 'tailwindcss','opencc-js'];
 // The source map of the ESM build imported by Vite lists these embedded packages.
 // They do not appear as production dependencies of Interlude in package-lock.json.
 const embedded = {
@@ -95,6 +95,8 @@ function writeNotices(root,stage) {
     const dir = 'node_modules/'+name, source = dir+'/LICENSE';
     record('renderer',source,'licenses/'+name+'.txt',read(root,source),metadata(dir));
   }
+  const dictionary='node_modules/opencc-js/THIRD_PARTY_LICENSES.md';
+  record('supplemental',dictionary,'licenses/opencc-data.md',read(root,dictionary));
   // Only the Vite helper injected into the renderer is shipped.
   const vite = 'node_modules/vite/LICENSE.md';
   record('renderer',vite,'licenses/vite.txt',

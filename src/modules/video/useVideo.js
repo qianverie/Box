@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { videoWorkKey, videoWorkMetadata } from '../../../electron/services/videoGrouping.mjs';
 
 // Home also consumes the video calendar and recommendations.
 export function useVideo({
@@ -115,10 +116,12 @@ export function useVideo({
   const handleOpenFavorite = (favItem) => {
     // A fallback saves the actual playable episode without moving the favorite.
     // History is newest first, including progress from the alternate directory.
-    const matchedHist = history.find(h => h.key === favItem.key || h.trackingKey === favItem.key);
+    const work = videoWorkKey(favItem);
+    const matchedHist = history.find(h => h.key === favItem.key ||
+      (work && h.trackingKey === favItem.key && videoWorkKey(h) === work));
     const item = row => ({
       title: row.title, cover: row.cover, sourceId: row.sourceId, sourceName: row.sourceName,
-      category: row.category || 'anime', detailUrl: row.detailUrl,
+      category: row.category || 'anime', detailUrl: row.detailUrl, ...videoWorkMetadata(row),
     });
     const favorite = item(favItem);
     const alternate = matchedHist?.sourceId && matchedHist.detailUrl && matchedHist.key !== favItem.key
@@ -180,6 +183,7 @@ export function useVideo({
         sourceId: item.sourceId,
         sourceName: item.sourceName,
         category: item.category || 'anime',
+        ...videoWorkMetadata(item),
         detailUrl: item.detailUrl,
         status: 'watching',
       },

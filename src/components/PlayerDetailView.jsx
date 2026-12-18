@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import VideoPlayer from './VideoPlayer.jsx';
 import CrossMediaBar from './CrossMediaBar.jsx';
-import { buildAnimeGroupInfo } from '../utils/animeGrouping.js';
+import { uniqueVideoSources, videoWorkKey, videoWorkMetadata } from '../../electron/services/videoGrouping.mjs';
 import { findEpisode } from '../../electron/services/videoEpisodes.mjs';
 
 const selectEpisodeNotice = '无法唯一确认原集数，已暂停续播，请手动选集';
@@ -65,11 +65,12 @@ export default function PlayerDetailView({
   const [streamInfo, setStreamInfo] = useState(null);
 
   const autoEnabled = settings?.autoSelectBestSource !== false;
-  const work = useMemo(() => buildAnimeGroupInfo(animeItem.title), [animeItem.title]);
-  const sameWork = item => item?.detailUrl && work.base && buildAnimeGroupInfo(item.title).key === work.key;
+  const work = useMemo(() => videoWorkKey(animeItem), [animeItem]);
   const isCurrent = item => item.sourceId === animeItem.sourceId && item.detailUrl === animeItem.detailUrl;
+  const sameWork = item => item?.detailUrl && work && videoWorkKey(item) === work
+    && (item.sourceId !== animeItem.sourceId || isCurrent(item));
   const [availableSources, setAvailableSources] = useState(() => {
-    const matches = (animeItem.matchedSources || []).filter(sameWork);
+    const matches = uniqueVideoSources((animeItem.matchedSources || []).filter(sameWork));
     return matches.some(isCurrent) ? matches : [animeItem, ...matches];
   });
   const [retry, setRetry] = useState(0);
@@ -169,10 +170,8 @@ export default function PlayerDetailView({
     const episodes = bestDetail?.roads?.[bestRoad]?.episodes;
     if (bestDetail?.blocked || !episodes?.length ||
         (requested.current && findEpisode(episodes, requested.current.episodeName) < 0)) return false;
-    const matches = [...availableSources];
-    for (const item of picked.allSources || []) {
-      if (sameWork(item) && !matches.some(other => other.sourceId === item.sourceId)) matches.push(item);
-    }
+    const matches = uniqueVideoSources([...availableSources, ...(picked.allSources || []), sourceItem].filter(sameWork));
+    if (!matches.some(item => item.sourceId === sourceItem.sourceId)) return false;
     if (isCurrent(sourceItem)) {
       setAvailableSources(matches);
       applyDetailPayload(bestDetail, { ...switchContext(), roadIndex: bestRoad });
@@ -344,6 +343,7 @@ export default function PlayerDetailView({
       sourceId: animeItem.sourceId,
       sourceName: animeItem.sourceName,
       category: animeItem.category || 'anime',
+      ...videoWorkMetadata(animeItem),
       detailUrl: animeItem.detailUrl,
       roadName: currentRoad?.name || '默认线路',
       episodeIndex,
@@ -487,6 +487,7 @@ export default function PlayerDetailView({
                 sourceId: animeItem.sourceId,
                 sourceName: animeItem.sourceName,
                 category: animeItem.category || 'anime',
+                ...videoWorkMetadata(animeItem),
                 detailUrl: animeItem.detailUrl,
                 latestEpisode: currentEpisodes[currentEpisodes.length - 1]?.name || '',
                 totalEpisodes: currentEpisodes.length,

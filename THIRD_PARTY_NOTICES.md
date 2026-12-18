@@ -15,6 +15,8 @@
 
 ## 改编代码、规则和图标
 
+搜索使用 [opencc-js](https://github.com/nk2028/opencc-js) 提供的繁简字典 TSCharacters。Windows 包附有 `licenses/opencc-js.txt` 和 `licenses/opencc-data.md`，字典数据按 Apache-2.0 授权。
+
 | 来源 | 在 Interlude 中的用途 | 许可原文 |
 | --- | --- | --- |
 | Nemu Orchestrator，Copyright (c) 2026 YueQ-v and Nemu Orchestrator contributors | 模块注册、阅读排版与章节缓存、歌词解析、音乐队列和播放恢复 | `Nemu-Orchestrator-MIT.txt` |

@@ -205,6 +205,91 @@ function evalLegadoList(doc, ruleStr) {
   return Array.from(doc.querySelectorAll(css));
 }
 
+const compact = value => typeof value==='string' ? value.replace(/\s+/g,' ').trim() : '';
+const statusText = /^(?:已?完[结結]|[连連][载載]中?|已?完本|全本|暂停更新|停更)$/;
+const scoreText = /^(?:[评評]分\s*[:：]?\s*)?(10(?:\.0+)?|\d(?:\.\d+)?)\s*分?$/;
+const badges = '.score, .rating, [itemprop="ratingValue"], .status, .state, .book-status';
+const fieldText = el => compact(el?.getAttribute?.('content') || el?.textContent);
+
+// Exclude a separate badge without folding numbers out of the book name.
+// Clone only when necessary, so configured URLs and other fields still read
+// the unmodified search result.
+function withoutBadges(node) {
+  if (!node?.childElementCount || !node.querySelector(badges)) return node;
+  const copy = node.cloneNode(true);
+  for (const el of copy.querySelectorAll(badges)) {
+    const value = fieldText(el);
+    // Retain the element's position for imported nth-child selectors.
+    if (scoreText.test(value) || statusText.test(value)) el.textContent = '';
+  }
+  return copy;
+}
+
+function searchTitle(anchor) {
+  const name = anchor?.querySelector('[itemprop="name"]') || anchor;
+  const visible = fieldText(withoutBadges(name));
+  const hint = compact(anchor?.getAttribute('title'));
+  return (hint && /(?:\.\.\.|…)$/.test(visible) ? hint : visible) || hint ||
+    compact(anchor?.querySelector('img')?.getAttribute('alt'));
+}
+
+function novelCard(link,pattern) {
+  const card = link.closest('.list2, [itemtype$="/Book"], .book-item, .book-li, .bookbox, .rank-item, article, li, tr') ||
+    link.closest('div');
+  if (!card) return link;
+  // A rank list may contain bare links without a card around each title.
+  for (const other of card.querySelectorAll('a[href]')) {
+    if (other.href!==link.href && pattern.test(other.href)) return link;
+  }
+  return card;
+}
+
+function novelMetadata(card,byline='',summary='') {
+  const introSelector = '.intro, .description, .summary, .desc, .book-intro, .book-desc, [itemprop="description"], #intro';
+  const bibliography = el => !el.closest(introSelector+', .title, h1, h2, h3, [itemprop="name"]');
+  const read = selector => fieldText([...card.querySelectorAll(selector)].find(bibliography));
+  const author = compact(byline) || read('[itemprop="author"], [rel="author"], .author, .book-author, .book-info-author');
+  const labels = {};
+  const lines = [author, ...[...card.querySelectorAll('p, dd, .btm, .byline, .book-meta, span, .original-author, .illustrator')]
+    .filter(bibliography).map(fieldText)];
+  for (const value of lines) {
+    if (!value || value.length>300) continue;
+    const fields = [...value.matchAll(/(作\s*者|著者|原作|原著|插[画畫]|作[画畫]|[绘繪]者|别名|別名|又名|版本|状态|狀態|分类|類型|类型|更新|更新时间|最新章节|字数|简介)\s*[:：]/g)];
+    if (fields[0]?.index!==0) continue;
+    fields.forEach(([label,key],i)=>{
+      const name = compact(value.slice(fields[i].index+label.length,fields[i+1]?.index)).replace(/[，、|,；;·\s]+$/,'');
+      if (name) labels[key.replace(/\s/gu,'')] ||= name;
+    });
+  }
+  const originalAuthor = labels.原作 || labels.原著 || read('.original-author');
+  const artist = labels.插画 || labels.插畫 || labels.作画 || labels.作畫 || labels.绘者 || labels.繪者 ||
+    read('.illustrator, [itemprop="illustrator"]');
+  const direct = (author && !/[：:]/.test(author)) ? author : labels.作者 || labels.著者;
+  const validName = value => value && value.length<=120 && !statusText.test(value) &&
+    !/^(?:第?\d+[章卷回]|\d[\d./-]*$|\d+字|未知作者|暂无|[-—]+)|https?:\/\//i.test(value);
+  const meta = {author:validName(direct) ? direct : ''};
+  if (validName(originalAuthor)) meta.originalAuthor = originalAuthor;
+  if (validName(artist)) meta.artist = artist;
+  if (!meta.author && meta.originalAuthor && meta.artist) meta.author = [...new Set([originalAuthor,artist])].join(' · ');
+  const edition = labels.版本 || read('.edition-label, [itemprop="bookEdition"]').replace(/^版本\s*[:：]\s*/,'');
+  if (edition && edition.length<=40 && !/[：:]/.test(edition)) meta.editionLabel = edition;
+  const alias = labels.别名 || labels.別名 || labels.又名 || read('.alias, .aliases, [itemprop="alternateName"]');
+  if (alias) meta.aliases = [...new Set(alias.split(/[,，、;；|]|\s+\/\s+/).map(compact)
+    .filter(value=>value && value.length<=180 && !/https?:\/\//.test(value)))].slice(0,12);
+  const status = labels.状态 || labels.狀態 || fieldText(card.querySelector('.status, .state, .book-status'));
+  if (statusText.test(status)) meta.status = status;
+  const score = fieldText(card.querySelector('.score, .rating, [itemprop="ratingValue"]')).match(scoreText);
+  if (score) meta.score = Number(score[1]);
+  let block = summary && /<[^>]+>/.test(summary) ? JSDOM.fragment(summary) : !summary && card.querySelector(introSelector);
+  if (block && block.querySelector('script, style, noscript')) {
+    block=block.cloneNode(true);
+    block.querySelectorAll('script, style, noscript').forEach(el=>el.remove());
+  }
+  const intro = block ? fieldText(block) : compact(summary);
+  if (intro) meta.intro = intro.replace(/^简介\s*[:：]\s*/,'').slice(0,600);
+  return meta;
+}
+
 const searchSingleNovelSource = managedLoad(readSearchResults);
 async function readSearchResults(source, keyword, streamProxy, signal) {
   const kw = String(keyword || '').trim();
@@ -217,21 +302,25 @@ async function readSearchResults(source, keyword, streamProxy, signal) {
       const items = [];
       const seen = new Set();
       for (const a of doc.querySelectorAll('a[href*="/n/"]')) {
+        if (items.length===24) break;
         if (!a.href || seen.has(a.href)) continue;
         const m = a.href.match(/\/n\/([^/]+)\/?$/);
         if (!m) continue;
-        seen.add(a.href);
-        const title = (a.textContent || '').trim();
+        const card = novelCard(a,/\/n\/[^/]+\/?$/);
+        const heading = [...card.querySelectorAll('h2 a[href], h3 a[href], .title a[href], a[itemprop="url"]')]
+          .find(link=>link.href===a.href);
+        const title = searchTitle(heading || a);
         if (!title) continue;
-        const card = a.closest('div, li, tr');
-        const img = card?.querySelector('img')?.src || '';
-        const author = (card?.querySelector('.author, span')?.textContent || '').trim();
+        seen.add(a.href);
+        const image = card.querySelector('img');
+        const img = image?.getAttribute('data-src') || image?.getAttribute('data-original') || image?.src || '';
+        const meta = novelMetadata(card);
         items.push({
           title,
-          author,
-          cover: img && streamProxy ? streamProxy.buildImageProxyUrl(resolveUrl(img, source.baseURL), source.baseURL) : img,
+          ...meta,
+          cover: img && streamProxy ? streamProxy.buildImageProxyUrl(resolveUrl(img, source.baseURL), source.baseURL) : resolveUrl(img,source.baseURL),
           detailUrl: a.href,
-          remarks: author || '全本小说网',
+          remarks: meta.status || meta.author || '全本小说网',
           sourceId: source.id,
           sourceName: source.name,
           category: 'novel',
@@ -248,20 +337,27 @@ async function readSearchResults(source, keyword, streamProxy, signal) {
       const doc = new JSDOM(html, { url: source.baseURL }).window.document;
       const items = [];
       for (const tr of doc.querySelectorAll('table tr, .grid tr, .item')) {
+        if (items.length===24) break;
         const a = tr.querySelector('td a, dl dt a, a[href]');
         if (!a?.href) continue;
         const href = a.href;
         if (/\/(\d+)\.html$/i.test(href) && !tr.matches('#nr')) continue;
-        const title = (a.textContent || '').trim();
+        const title = searchTitle(a);
         if (!title) continue;
         const tds = tr.querySelectorAll('td');
-        const author = (tds[2]?.textContent || tr.querySelector('.btm')?.textContent || '').trim();
+        const headers = [...(tr.closest('table')?.rows[0]?.cells || [])].map(cell=>fieldText(cell).replace(/\s/g,''));
+        const column = headers.findIndex(label=>/^(?:作者|作家|著者)$/.test(label));
+        const fallback = !headers.some(label=>/书名|小说名|章节|作者|字数/.test(label)) && tds[0]?.contains(a);
+        const authorCell = column >= 0 ? tds[column] : fallback ? tds[2] : null;
+        const meta = novelMetadata(tr,fieldText(authorCell));
+        const status = [...tds].map(fieldText).find(label=>statusText.test(label));
+        if (status) meta.status = status;
         items.push({
           title,
-          author,
+          ...meta,
           cover: '',
           detailUrl: href,
-          remarks: author || '笔趣阁',
+          remarks: meta.status || meta.author || '笔趣阁',
           sourceId: source.id,
           sourceName: source.name,
           category: 'novel',
@@ -269,16 +365,18 @@ async function readSearchResults(source, keyword, streamProxy, signal) {
       }
       // Jieqi CMS redirects straight to book page on exact single hit
       if (items.length === 0 && doc.querySelector('#list dd a')) {
-        const bookTitle = (doc.querySelector('#info h1, h1')?.textContent || kw).trim();
-        const author = (doc.querySelector('#info p')?.textContent || '').replace(/作者[:：]/, '').trim();
+        const bookTitle = searchTitle(doc.querySelector('#info h1, h1')) ||
+          fieldText(doc.querySelector('meta[property="og:novel:book_name"]'));
+        const meta = novelMetadata(doc.querySelector('#info') || doc,
+          fieldText(doc.querySelector('meta[property="og:novel:author"]')),fieldText(doc.querySelector('#intro')));
         const canonical = doc.querySelector('meta[property="og:url"]')?.getAttribute('content') || doc.URL;
-        if (canonical && /^https?:\/\//i.test(canonical)) {
+        if (bookTitle && canonical && /^https?:\/\//i.test(canonical)) {
           items.push({
             title: bookTitle,
-            author,
+            ...meta,
             cover: '',
             detailUrl: canonical,
-            remarks: author || '笔趣阁',
+            remarks: meta.status || meta.author || '笔趣阁',
             sourceId: source.id,
             sourceName: source.name,
             category: 'novel',
@@ -298,27 +396,37 @@ async function readSearchResults(source, keyword, streamProxy, signal) {
       // A single slow catalogue must not discard lists already loaded. The
       // outer request still handles cancellation when the user changes query.
       const items = [];
-      const seen = new Set();
+      const seen = new Map();
       const kwLower = kw.toLowerCase();
       for (const pageRes of pages) {
         if (pageRes.status !== 'fulfilled' || !pageRes.value) continue;
         const doc = new JSDOM(pageRes.value, { url: source.baseURL }).window.document;
         for (const el of doc.querySelectorAll('a[href*="/novel/"]')) {
-          if (!el.href || seen.has(el.href) || !/\/novel\/\d+\.html$/i.test(el.href)) continue;
-          const title = (el.getAttribute('title') || el.querySelector('img')?.getAttribute('alt') || el.textContent || '').trim();
-          if (!title || !title.toLowerCase().includes(kwLower)) continue;
-          seen.add(el.href);
-          const img = el.querySelector('img')?.getAttribute('data-original') || el.querySelector('img')?.src || '';
-          items.push({
-            title,
-            author: '',
-            cover: img && streamProxy ? streamProxy.buildImageProxyUrl(resolveUrl(img, source.baseURL), source.baseURL) : '',
+          if (!el.href || !/\/novel\/\d+\.html$/i.test(el.href)) continue;
+          const prior = seen.get(el.href);
+          if (!prior && items.length===20) continue;
+          const title = compact(el.getAttribute('title')) || searchTitle(el);
+          if (!prior && (!title || !title.toLowerCase().includes(kwLower))) continue;
+          const card = novelCard(el,/\/novel\/\d+\.html$/i);
+          const meta = novelMetadata(card);
+          const image = el.querySelector('img') || card.querySelector('img');
+          const img = image?.getAttribute('data-original') || image?.getAttribute('data-src') || image?.src || '';
+          const cover = img && streamProxy ? streamProxy.buildImageProxyUrl(resolveUrl(img, source.baseURL), source.baseURL) : resolveUrl(img,source.baseURL);
+          if (prior) {
+            for (const [key,value] of Object.entries(meta)) if (prior[key]===undefined || prior[key]==='') prior[key] = value;
+            prior.cover ||= cover;
+            continue;
+          }
+          const entry = {
+            title, ...meta, cover,
             detailUrl: el.href,
             remarks: '哔哩轻小说',
             sourceId: source.id,
             sourceName: source.name,
             category: 'novel',
-          });
+          };
+          seen.set(el.href,entry);
+          items.push(entry);
         }
       }
       const failed = pages.find(page => page.status === 'rejected');
@@ -336,19 +444,20 @@ async function readSearchResults(source, keyword, streamProxy, signal) {
       const rows = evalLegadoList(doc, leg.ruleSearch?.bookList);
       const items = [];
       for (const row of rows) {
-        const title = evalLegadoRule(row, leg.ruleSearch?.name, fullSearchUrl);
+        if (items.length===24) break;
+        const title = evalLegadoRule(withoutBadges(row), leg.ruleSearch?.name, fullSearchUrl);
         const bookUrl = evalLegadoRule(row, leg.ruleSearch?.bookUrl, fullSearchUrl);
         const author = evalLegadoRule(row, leg.ruleSearch?.author, fullSearchUrl);
         const rawCover = evalLegadoRule(row, leg.ruleSearch?.coverUrl, fullSearchUrl);
         const cover = source._subscribed && !publicLink(rawCover) ? '' : rawCover;
         const intro = evalLegadoRule(row, leg.ruleSearch?.intro, fullSearchUrl);
         if (!title || !bookUrl || !isSafeNovel(source.category, title, intro)) continue;
+        const meta = novelMetadata(row,author,intro);
         items.push({
-          title,
-          author,
+          title, ...meta,
           cover: cover && streamProxy ? streamProxy.buildImageProxyUrl(cover, source.baseURL) : cover,
           detailUrl: bookUrl,
-          remarks: author,
+          remarks: meta.status || meta.author,
           sourceId: source.id,
           sourceName: source.name,
           category: source.category || 'novel',
