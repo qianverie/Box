@@ -24,7 +24,7 @@ if (!process.versions.electron) {
     if (result.status !== 0) throw Error('Desktop check failed (' + result.status + ')');
   };
   try {
-    run(['--cold']);
+    run(['--cold',...process.argv.slice(2).filter(s=>s.startsWith('--app-root='))]);
     run(process.argv.slice(2));
   } finally {
     if (fs.existsSync(temp) && path.dirname(fs.realpathSync(temp))===tmp && path.basename(temp).startsWith('interlude-check-')) {
@@ -184,8 +184,8 @@ if (!process.versions.electron) {
     win.show=win.showInactive=()=>{if (win===main) showRequests++;};
     win.focus=()=>{};
     win.webContents.setBackgroundThrottling(false);
-    win.webContents.on('console-message',(_,level,message)=>{
-      if(level>=3 && !message.startsWith('Failed to load resource')) problems.push(message.slice(0,230));
+    win.webContents.on('console-message',({level,message})=>{
+      if(level==='error' && !message.startsWith('Failed to load resource')) problems.push(message.slice(0,230));
     });
     if(!main) {
       main=win;
@@ -320,6 +320,13 @@ if (!process.versions.electron) {
     const initialCount = Number(await js(q('.il-content-totals strong')+'.innerText'));
     await click('[aria-label="定期检查与修复"]');
     await check(q('[aria-label="定期检查与修复"][aria-checked=false]'));
+    const discover='[aria-label="接入验证通过的新内容源"]';
+    await check(q(discover+'[aria-checked=false]'));
+    await clickLabel('立即检查');
+    await check(q('.il-content-care[aria-busy=false]')+' && !'+q('.il-content-care')+'.innerText.includes("尚未检查")');
+    assert.equal(Number(await js(q('.il-content-totals strong')+'.innerText')),initialCount);
+    await click(discover);
+    await check(q(discover+'[aria-checked=true]'));
     await clickLabel('立即检查');
     await check(q('.il-content-totals strong')+'.innerText==='+JSON.stringify(String(initialCount+1)));
     assert.equal(await js('document.querySelector(".il-content-care").innerText.includes("测试站名")'),false);

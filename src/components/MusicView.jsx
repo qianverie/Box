@@ -141,6 +141,14 @@ export default function MusicView({
 
   // Login modal state
   const [loginModalOpen, setLoginModalOpen] = useState(false);
+  const [seenWarning, setSeenWarning] = useState('');
+  const [confirmForget, setConfirmForget] = useState(false);
+  const [forgetError, setForgetError] = useState('');
+  const lockedLogin = neteaseStatus.credentialMode === 'locked';
+  useEffect(() => { setSeenWarning(''); }, [neteaseStatus.credentialWarning]);
+  useEffect(() => {
+    if (!loginModalOpen) { setConfirmForget(false); setForgetError(''); }
+  }, [loginModalOpen]);
   const [loginTab, setLoginTab] = useState('web'); // 'web' | 'qr' | 'cookie'
   const [webLoginPending, setWebLoginPending] = useState(false);
   const [webLoginError, setWebLoginError] = useState('');
@@ -336,7 +344,7 @@ export default function MusicView({
               message: `欢迎回来，${chk.profile?.nickname || '网易云用户'}`,
               nickname: chk.profile?.nickname || '',
             }));
-            setNeteaseStatus({ loggedIn: true, profile: chk.profile });
+            setNeteaseStatus({ loggedIn:true, profile:chk.profile, credentialWarning:chk.credentialWarning, credentialMode:chk.credentialMode });
             qrTimerRef.current = setTimeout(() => {
               setLoginModalOpen(false);
               loadAccountAndUserPlaylists();
@@ -373,13 +381,13 @@ export default function MusicView({
       setCookieInput('');
       setCookieError('');
     }
-    if (active && loginModalOpen && loginTab === 'qr') {
+    if (active && loginModalOpen && !lockedLogin && loginTab === 'qr') {
       startQrFlow();
     } else {
       stopQrPolling();
     }
     return () => stopQrPolling();
-  }, [active, loginModalOpen, loginTab]);
+  }, [active, loginModalOpen, loginTab, lockedLogin]);
 
   const handleOpenWebLogin = async () => {
     setWebLoginPending(true);
@@ -387,7 +395,7 @@ export default function MusicView({
     try {
       const res = await window.animeBox.music.neteaseOpenWebLogin();
       if (res?.ok && res?.profile) {
-        setNeteaseStatus({ loggedIn: true, profile: res.profile });
+        setNeteaseStatus({ loggedIn:true, profile:res.profile, credentialWarning:res.credentialWarning, credentialMode:res.credentialMode });
         setLoginModalOpen(false);
         await loadAccountAndUserPlaylists();
         await loadDiscover(true);
@@ -408,7 +416,7 @@ export default function MusicView({
     setCookieError('');
     try {
       const res = await window.animeBox.music.neteaseLoginCookie(cookieInput.trim());
-      setNeteaseStatus({ loggedIn: true, profile: res.profile });
+      setNeteaseStatus({ loggedIn:true, profile:res.profile, credentialWarning:res.credentialWarning, credentialMode:res.credentialMode });
       setLoginModalOpen(false);
       setCookieInput('');
       await loadAccountAndUserPlaylists();
@@ -425,8 +433,19 @@ export default function MusicView({
     accountRevision.current++;
     discoverRevision.current++;
     stopQrPolling();
-    await window.animeBox?.music.neteaseLogout();
-    setNeteaseStatus({ loggedIn: false, profile: null });
+    let result;
+    try {
+      result = await window.animeBox.music.neteaseLogout();
+    } catch {
+      setForgetError('清除失败，请检查数据目录权限后重试。');
+      setLoginModalOpen(true);
+      return;
+    }
+    setNeteaseStatus({ loggedIn:false, profile:null, credentialWarning:result?.credentialWarning,
+      credentialMode:result?.credentialMode });
+    setSeenWarning('');
+    setConfirmForget(false);
+    setForgetError('');
     setDiscover({sections:[]});
     setUserNeteasePlaylists([]);
     if (subPage === 'discover') {
@@ -586,7 +605,16 @@ export default function MusicView({
   };
 
   const renderLoginModal = () => {
-    if (!active || !loginModalOpen) return null;
+    if (!active) return null;
+    const warning=neteaseStatus.credentialWarning;
+    if (!loginModalOpen) {
+      if (!warning || seenWarning===warning) return null;
+      return createPortal(<div className="il-session-warning" role="alert">
+        <span>{warning}</span>
+        {lockedLogin && <button onClick={()=>setLoginModalOpen(true)}>管理登录</button>}
+        <button aria-label="关闭登录提示" onClick={()=>setSeenWarning(warning)}><X size={17}/></button>
+      </div>,document.body);
+    }
     // Keep the login dialog above the player and the workspace chrome.
     return createPortal(
       <div
@@ -609,6 +637,14 @@ export default function MusicView({
             </button>
           </div>
 
+          {warning && <p role="status">{warning}</p>}
+          {forgetError && <p role="alert">{forgetError}</p>}
+          {lockedLogin ? <div className="mp-strip">
+            <button onClick={()=>setLoginModalOpen(false)}>保留并关闭</button>
+            <button className="underline" onClick={()=>confirmForget ? handleLogoutNetease() : setConfirmForget(true)}>
+              {confirmForget?'确认清除本机登录':'清除旧登录'}
+            </button>
+          </div> : <>
           <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-white/[0.04] border border-white/[0.06]">
             <button
               onClick={() => setLoginTab('web')}
@@ -724,6 +760,7 @@ export default function MusicView({
               </button>
             </form>
           )}
+          </>}
         </div>
       </div>,
       document.body

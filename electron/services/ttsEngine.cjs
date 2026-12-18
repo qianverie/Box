@@ -1,7 +1,4 @@
 const crypto = require('crypto');
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
 const { execFile } = require('child_process');
 const WebSocket = require('ws');
 
@@ -106,74 +103,62 @@ function synthesizeEdgeOnce(text, voice, rate) {
 
 function synthesizeWindowsSapi(text, rate = '+0%') {
   return new Promise((resolve, reject) => {
-    const tmpWav = path.join(os.tmpdir(), `mian_tts_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.wav`);
     const rateMatch = String(rate).match(/([+-]?\d+)/);
     const pct = rateMatch ? Number(rateMatch[1]) : 0;
     const sapiRate = Math.max(-6, Math.min(8, Math.round(pct / 15)));
-    const b64Text = Buffer.from(String(text || ''), 'utf8').toString('base64');
-    const safeOut = tmpWav.replace(/'/g, "''");
 
+    // The command line contains only a fixed program and a bounded integer.
+    // Pass the paragraph through stdin and return PCM/WAV through stdout.
     const script = [
+      '$ErrorActionPreference = "Stop";',
       'Add-Type -AssemblyName System.Speech;',
+      '$reader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.Encoding]::UTF8);',
+      'try { $text = $reader.ReadToEnd() } finally { $reader.Dispose() };',
+      '$wave = New-Object System.IO.MemoryStream;',
       '$s = New-Object System.Speech.Synthesis.SpeechSynthesizer;',
-      `$s.Rate = ${sapiRate};`,
-      `$s.SetOutputToWaveFile('${safeOut}');`,
-      `$t = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${b64Text}'));`,
-      '$s.Speak($t);',
-      '$s.Dispose();',
+      `try { $s.Rate = ${sapiRate}; $s.SetOutputToWaveStream($wave); $s.Speak($text) } finally { $s.Dispose() };`,
+      '$bytes = $wave.ToArray(); $wave.Dispose();',
+      '$out = [Console]::OpenStandardOutput(); $out.Write($bytes,0,$bytes.Length); $out.Flush();',
     ].join(' ');
 
     const encoded = Buffer.from(script, 'utf16le').toString('base64');
-    execFile(
+    const child = execFile(
       'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
-      { timeout: 15000 },
-      (err) => {
-        if (err) {
-          try { fs.unlinkSync(tmpWav); } catch {}
-          reject(err);
-          return;
-        }
-        try {
-          const buf = fs.readFileSync(tmpWav);
-          try { fs.unlinkSync(tmpWav); } catch {}
-          resolve(buf);
-        } catch (readErr) {
-          reject(readErr);
-        }
+      ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+      {timeout:15000,windowsHide:true,encoding:'buffer',maxBuffer:32*1024*1024},
+      (err, buffer) => {
+        if (err || !Buffer.isBuffer(buffer) || buffer.length <= 44 ||
+            buffer.toString('ascii',0,4) !== 'RIFF' || buffer.toString('ascii',8,12) !== 'WAVE') {
+          reject(Error('Windows 语音合成失败'));
+        } else resolve(buffer);
       }
     );
+    child.stdin.on('error',reject);
+    child.stdin.end(text,'utf8');
   });
 }
 
-async function synthesizeTts({ text, voice = 'zh-CN-XiaoxiaoNeural', rate = '+0%' }) {
+async function synthesizeTts({text,mode,voice,rate} = {}) {
+  if (mode !== 'online' && mode !== 'local') {
+    return {ok:false,requiresChoice:true,error:'请先选择听书方式'};
+  }
   const cleanText = String(text || '').trim().slice(0, 1200);
   if (!cleanText) {
     return { ok: false, error: '空文本' };
   }
 
-  try {
-    let mp3 = await synthesizeEdgeOnce(cleanText, voice, rate);
-    if (mp3 && mp3.length > 0) {
-      return {
-        ok: true,
-        engine: 'edge-neural',
-        dataUrl: `data:audio/mpeg;base64,${mp3.toString('base64')}`,
-      };
-    }
-  } catch (err) {
-    if (String(err?.message).includes('EDGE_HTTP_403')) {
+  if (!['-10%','+0%','+20%','+45%'].includes(rate)) rate = '+0%';
+  if (mode === 'online') {
+    if (!TTS_VOICES.some(item => item.id === voice)) voice = TTS_VOICES[0].id;
+    for (let attempt=0;attempt<2;attempt++) {
       try {
-        const retryMp3 = await synthesizeEdgeOnce(cleanText, voice, rate);
-        if (retryMp3 && retryMp3.length > 0) {
-          return {
-            ok: true,
-            engine: 'edge-neural',
-            dataUrl: `data:audio/mpeg;base64,${retryMp3.toString('base64')}`,
-          };
-        }
-      } catch {
-        // fall back to SAPI
+        const mp3 = await synthesizeEdgeOnce(cleanText, voice, rate);
+        if (mp3?.length) return {
+          ok:true,engine:'edge-neural',dataUrl:`data:audio/mpeg;base64,${mp3.toString('base64')}`,
+        };
+        break;
+      } catch (error) {
+        if (error?.message !== 'EDGE_HTTP_403') break;
       }
     }
   }
@@ -189,11 +174,12 @@ async function synthesizeTts({ text, voice = 'zh-CN-XiaoxiaoNeural', rate = '+0%
         };
       }
     } catch {
-      // fall back to renderer speechSynthesis
+      // Never try the network when the user chose local speech.
     }
   }
 
-  return { ok: false, fallbackWebSpeech: true };
+  return mode === 'online' ? {ok:false,fallbackWebSpeech:true} :
+    {ok:false,error:'Windows 本机语音不可用，请检查系统语音设置'};
 }
 
 module.exports = {

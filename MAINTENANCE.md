@@ -22,10 +22,11 @@
 
 ## 本机代码验收
 
-本轮验证环境为 Windows x64、Node.js 24、npm 10、Electron 33。使用完整源码及锁文件。以下命令在仓库根目录执行。
+本轮验证环境为 Windows x64、Node.js 24、npm 10、Electron 45.8.2。使用完整源码及锁文件。以下命令在仓库根目录执行。首次运行时 Electron 会下载对应的程序文件，离线构建前请先准备 npm 和 Electron 两套缓存。
 
 ```powershell
 npm ci
+node node_modules/electron/install.js
 npm run verify
 npm run test:desktop -- --stress --minutes=120
 npm run package:win -- --stress
@@ -37,6 +38,10 @@ npm run package:win -- --stress
 - 模块入口和权限在 `src/modules`、`electron/ipc`，跨窗交接在 `src/core/useWorkspace.js` 和 `electron/services/moduleWindows.cjs`。维护新模块时先覆盖停用、异常退出、切换和独立窗口场景。外部站点协议及真实账号需另行人工验证。
 
 ## 版本交付与回退
+
+从 rc.18 开始，旧网易云会话迁移至系统密钥保护的存储。系统加密异常时请按账号页提示处理，避免把会话文件拷到另一台设备。回退到旧版前先退出新版并保留完整目录，旧版本可能需要重新登录。第三方接口及许可的待核实项见[第三方来源](THIRD_PARTY_SOURCES.md)。
+
+请在全新检出的目录中安装锁定依赖并执行打包。主进程文件以 `scripts/host-files.json` 为准。新增或移除文件时同步审阅该清单。使用 `node scripts/source-inventory.cjs --check` 检查默认来源和文档。依赖变化后检查 `licenses/manifest.json`、应用许可和第三方告知，确认日志、明文凭据和用户配置未进入压缩包。
 
 1. 对齐 `package.json`、`package-lock.json` 顶层和根包版本。包名使用 `interlude`，产品名使用 `Interlude`。保留应用 ID `com.animebox.app` 和旧备份格式标识，以便升级。导航图形改动后执行 `npm run icons` 生成桌面与托盘图标。打包时会写入 Windows 图标和产品属性并校验解压后的文件。更新 [版本说明](RELEASE_NOTES.md)，记录限制和人工检查项。
 2. 校对 ZIP 与同名校验文件中的 SHA-256。用隔离数据检查搜索、进度恢复、切换、托盘、来源、备份预览及撤销。候选包保持本机存放，正式签名与分发单独处理。

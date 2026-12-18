@@ -74,8 +74,8 @@ if (!process.versions.electron) {
     wc.session.webRequest.onBeforeRequest(({url},done) => {
       done({cancel:!url.startsWith('data:') && !url.startsWith(base + '/')});
     });
-    wc.on('console-message',(_event,level,message) => {
-      if (level >= 3) console.error(message);
+    wc.on('console-message',({level,message}) => {
+      if (level === 'error') console.error(message);
     });
     // A data document has an opaque origin, like the packaged file renderer.
     const html = `<script type="module">

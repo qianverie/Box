@@ -86,7 +86,7 @@ async function checkFavoritesUpdates(store) {
     for (const fav of queue) results.set(fav.key, { original: fav, result: await check(fav) });
   }
   await Promise.all(Array.from({ length: Math.min(4, targets.length) }, worker));
-  // Electron 33 still needs import() for the module shared with the renderer.
+  // Load the same ESM implementation as the renderer.
   const { findEpisode } = process.features?.require_module
     ? require('./videoEpisodes.mjs') : await import('./videoEpisodes.mjs');
 

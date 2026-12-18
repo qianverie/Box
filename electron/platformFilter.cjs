@@ -61,7 +61,7 @@ if (process.isMainFrame && /^https?:$/.test(location.protocol)) {
       window.addEventListener('auxclick', onLink, { capture: true, passive: true });
     }
     if (next === 'smart') {
-      // Electron 33's removeInsertedCSS only retracts author styles reliably.
+      // Remove the previous author stylesheet before applying a new one.
       stylesheet = webFrame.insertCSS(placements + guide, { cssOrigin: 'author' });
     } else if (stylesheet !== undefined) {
       webFrame.removeInsertedCSS(stylesheet);

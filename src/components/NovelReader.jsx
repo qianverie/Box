@@ -23,6 +23,30 @@ const READER_THEMES = [
   { id: 'paper', label: '暖调纸感', bg: 'bg-[#f4ecd8]', text: 'text-[#2b241d]', border: 'border-amber-900/20' },
 ];
 
+// Speech consent belongs to this installation, not the exported reader
+// settings. An existing online voice preference is not consent to upload text.
+const SPEECH_MODE = 'interlude.novel.speech-mode.v1';
+function savedSpeechMode() {
+  try {
+    const mode = window.localStorage.getItem(SPEECH_MODE);
+    if (mode === 'local' || mode === 'online') return mode;
+  } catch { /* Ask again if browser storage is unavailable. */ }
+  return '';
+}
+
+function* speechParts(start, paragraphs) {
+  for (let i=start;i<paragraphs.length;i++) {
+    const paragraph = paragraphs[i];
+    for (let offset=0;offset<paragraph.length;) {
+      let end = Math.min(offset + 1200,paragraph.length);
+      if (end < paragraph.length && /[\uD800-\uDBFF]/.test(paragraph[end-1])) end--;
+      const text = paragraph.slice(offset,end).trim();
+      if (text) yield [i,text];
+      offset = end;
+    }
+  }
+}
+
 export default function NovelReader({
   novelItem,
   moreCandidates,
@@ -99,6 +123,8 @@ export default function NovelReader({
 
   // TTS Audiobook state
   const [voices, setVoices] = useState([]);
+  const [ttsMode, setTtsMode] = useState(savedSpeechMode);
+  const [ttsError, setTtsError] = useState('');
   const [ttsVoice, setTtsVoice] = useState(settings?.ttsVoice || 'zh-CN-XiaoxiaoNeural');
   const [ttsRate, setTtsRate] = useState(settings?.ttsRate || '+0%');
   const [ttsSpeaking, setTtsSpeaking] = useState(false);
@@ -144,7 +170,16 @@ export default function NovelReader({
   useEffect(() => {
     window.animeBox?.tts.voices().then((v) => setVoices(v || []));
     const unsubBoss = window.animeBox?.appEvents.onBossHide(() => stopTts());
+    const changed = event => {
+      if (event.key !== SPEECH_MODE && event.key !== null) return;
+      stopTts();
+      setTtsMode(savedSpeechMode());
+      setTtsError('');
+      setPanel(previous => previous === 'speech' ? null : previous);
+    };
+    window.addEventListener('storage',changed);
     return () => {
+      window.removeEventListener('storage',changed);
       unsubBoss?.();
       stopTts();
     };
@@ -382,45 +417,53 @@ export default function NovelReader({
     setActiveParaIdx(-1);
   };
 
-  const playParagraphLoop = async (startIdx, paras) => {
+  const playParagraphLoop = async (startIdx, paras, mode = ttsMode) => {
+    if (!mode) { setPanel('speech'); return; }
     interruptSpeech();
     const run = speechRun.current;
+    setTtsError('');
     setTtsSpeaking(true);
     onAudioPlaybackStarted?.();
 
-    for (let i = startIdx; i < paras.length; i += 1) {
+    for (const [i,text] of speechParts(startIdx,paras)) {
       if (run !== speechRun.current) return;
       setActiveParaIdx(i);
-      const text = paras[i];
       try {
-        const res = await window.animeBox.tts.synthesize({ text, voice: ttsVoice, rate: ttsRate });
+        const res = await window.animeBox.tts.synthesize({ text, mode, voice:ttsVoice, rate:ttsRate });
         if (run !== speechRun.current) return;
 
         if (res?.ok && res?.dataUrl) {
-          await new Promise((resolve) => {
+          await new Promise((resolve,reject) => {
             finishSegment.current = resolve;
             const audio = ttsAudioRef.current || new Audio();
             ttsAudioRef.current = audio;
             audio.src = res.dataUrl;
             audio.onended = resolve;
-            audio.onerror = resolve;
-            audio.play().catch(resolve);
+            audio.onerror = reject;
+            audio.play().catch(reject);
           });
-        } else if (res?.fallbackWebSpeech && window.speechSynthesis) {
-          await new Promise((resolve) => {
+        } else if (mode === 'online' && res?.fallbackWebSpeech && window.speechSynthesis) {
+          const voice = window.speechSynthesis.getVoices().find(v => v.localService && /^zh/i.test(v.lang));
+          if (!voice) throw Error('No local speech voice');
+          await new Promise((resolve,reject) => {
             finishSegment.current = resolve;
-            const u = new SpeechSynthesisUtterance(text);
-            u.lang = 'zh-CN';
+            const u = new window.SpeechSynthesisUtterance(text);
+            u.voice = voice;
+            u.lang = voice.lang;
             u.onend = resolve;
-            u.onerror = resolve;
+            u.onerror = reject;
             window.speechSynthesis.speak(u);
           });
         } else {
+          setTtsError(res?.error || '语音合成失败，请在阅读设置中检查听书方式。');
           stopTts();
           return;
         }
       } catch {
-        if (run === speechRun.current) stopTts();
+        if (run === speechRun.current) {
+          setTtsError('听书暂不可用，请在阅读设置中检查听书方式。');
+          stopTts();
+        }
         return;
       }
     }
@@ -451,12 +494,33 @@ export default function NovelReader({
   }, [loaded, chapterIndex, loadingText, textError, ttsSpeaking, activeParaIdx]);
 
   const handleToggleTts = () => {
+    if (!ttsMode) { togglePanel('speech'); return; }
+    setPanel(null);
     if (ttsSpeaking) {
       stopTts();
     } else if (paragraphs.length > 0) {
       playParagraphLoop(0, paragraphs);
     }
   };
+
+  const chooseSpeech = (mode, start = false) => {
+    if (mode !== ttsMode) stopTts();
+    setTtsError('');
+    setTtsMode(mode);
+    try { window.localStorage.setItem(SPEECH_MODE,mode); } catch { /* Current reader only. */ }
+    if (start) {
+      setPanel(null);
+      if (!loadingText && !loadingDetail && paragraphs.length) playParagraphLoop(0,paragraphs,mode);
+    }
+  };
+  const speechChoices = start => <div className="flex flex-wrap gap-2">
+    <button type="button" aria-pressed={ttsMode==='local'} onClick={()=>chooseSpeech('local',start)}>
+      Windows 本机听书
+    </button>
+    <button type="button" aria-pressed={ttsMode==='online'} onClick={()=>chooseSpeech('online',start)}>
+      在线听书
+    </button>
+  </div>;
 
   const handleExport = async (format) => {
     if (!chapters.length) return;
@@ -531,6 +595,7 @@ export default function NovelReader({
           </button>
 
           <button
+            data-reader-trigger aria-haspopup={ttsMode ? undefined : 'dialog'} aria-expanded={panel==='speech'}
             onClick={handleToggleTts}
             disabled={loadingText || loadingDetail || !paragraphs.length}
             className={`px-3 py-1.5 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 ${
@@ -578,6 +643,17 @@ export default function NovelReader({
       </div>
 
       {/* Typography & TTS Drawer */}
+      {ttsError && <div role="alert" className="text-sm">{ttsError}</div>}
+      {panel === 'speech' && <ReaderPanel title="选择听书方式" kind="speech" close={() => setPanel(null)}>
+        <div className="il-reader-options">
+          <div className="space-y-2">
+            <p>Windows 本机听书使用系统语音，合成时不联网。</p>
+            <p>在线听书会把当前和后续朗读的正文分段发送给微软，失败时尝试本机语音。</p>
+            <p className="text-xs">选择后开始朗读。此选择仅保存在本机，可在阅读设置中更改。</p>
+          </div>
+          {speechChoices(true)}
+        </div>
+      </ReaderPanel>}
       {panel === 'settings' && <ReaderPanel title="阅读设置" kind="settings" close={() => setPanel(null)}>
         <div className="il-reader-options">
           <div className="space-y-2.5">
@@ -658,18 +734,21 @@ export default function NovelReader({
           </div>
 
           <div className="space-y-2.5">
-            <div className="text-zinc-400 font-semibold">听书音色与语速</div>
+            <div className="text-zinc-400 font-semibold">听书方式、音色与语速</div>
+            {speechChoices(false)}
+            <div className="text-xs">本机合成不联网。在线听书会将分段正文发送给微软。</div>
             <div className="flex flex-wrap gap-2">
               <select
                 aria-label="听书音色"
-                value={ttsVoice}
+                disabled={ttsMode==='local'}
+                value={ttsMode==='local' ? 'windows' : ttsVoice}
                 onChange={(e) => {
                   setTtsVoice(e.target.value);
                   onUpdateSettings?.({ ttsVoice: e.target.value });
                 }}
                 className="flex-1 h-9 px-3 rounded-xl bg-[#07080c] border border-white/[0.08] text-white"
               >
-                {voices.map((v) => (
+                {ttsMode==='local' ? <option value="windows">Windows 默认语音</option> : voices.map((v) => (
                   <option key={v.id} value={v.id}>{v.label}</option>
                 ))}
               </select>

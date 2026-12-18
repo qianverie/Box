@@ -1,7 +1,11 @@
 {
   "name": "interlude",
   "productName": "Interlude",
-  "version": "1.1.0-rc.17",
+  "version": "1.1.0-rc.18",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "description": "Interlude 个人桌面娱乐平台",
   "main": "electron/main.cjs",
   "scripts": {
@@ -13,6 +17,7 @@
     "start": "vite build && electron .",
     "test": "node --test --test-concurrency=2 \"tests/*.test.*\"",
     "test:desktop": "node scripts/desktop-check.cjs",
+    "test:credentials": "node scripts/credentials-check.cjs",
     "verify": "node scripts/verify.cjs",
     "package:win": "node scripts/verify.cjs --package"
   },
@@ -43,6 +48,7 @@
     }
   },
   "dependencies": {
+    "acorn": "8.19.2",
     "iconv-lite": "^0.6.3",
     "jsdom": "^25.0.1",
     "music-metadata": "11.16.1",
@@ -53,7 +59,7 @@
     "@tailwindcss/vite": "^4.0.0",
     "@vitejs/plugin-react": "^4.3.4",
     "concurrently": "^9.1.0",
-    "electron": "^33.2.1",
+    "electron": "45.8.2",
     "hls.js": "^1.5.18",
     "lucide-react": "^0.468.0",
     "react": "^18.3.1",

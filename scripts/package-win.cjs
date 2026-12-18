@@ -7,6 +7,8 @@ const {spawnSync} = require('node:child_process');
 const {createHash} = require('node:crypto');
 const assert = require('node:assert/strict');
 const {brandWindows,verifyWindowsBrand} = require('./windows-brand.cjs');
+const {copyApp,copyRuntime,checkRelease,privateName} = require('./release-files.cjs');
+const {writeNotices} = require('./third-party-notices.cjs');
 const root = path.resolve(__dirname,'..');
 const meta = require('../package.json');
 const lock = require('../package-lock.json');
@@ -32,7 +34,7 @@ const target = path.join(stage,'resources','app');
 const cp = (from,to) => fs.cpSync(from,to,{
   recursive:true, errorOnExist:true, force:false,
   filter(source) {
-    if (path.basename(source)==='node_modules' || path.basename(source)==='default_app.asar') return false;
+    if (path.basename(source)==='node_modules' || privateName(path.basename(source))) return false;
     assert.ok(!fs.lstatSync(source).isSymbolicLink(),'Unexpected link: '+source);
     return true;
   }
@@ -44,23 +46,13 @@ function run(command,args,env=process.env) {
 }
 console.log('Staging',stage);
 fs.mkdirSync(stage);
-for (const file of fs.readdirSync(runtime)) {
-  cp(path.join(runtime,file),path.join(stage,file==='electron.exe'?'Interlude.exe':file));
-}
+copyRuntime(runtime,stage);
 const stagedExe=path.join(stage,'Interlude.exe');
 const iconPath=path.join(root,'build','icon.ico');
 brandWindows(stagedExe,iconPath);
 fs.mkdirSync(target,{recursive:true});
-for(const file of ['dist','electron','build']) cp(path.join(root,file),path.join(target,file));
-for(const file of ['MAINTENANCE.md','RELEASE_NOTES.md','VIDEO_RULES.md','READING_RULES.md','SOURCE_SUBSCRIPTIONS.md']) {
-  cp(path.join(root,file),path.join(stage,file));
-}
-// The renderer is already bundled. Retain its third-party notices without
-// shipping extra copies of whole browser libraries in the desktop package.
-fs.mkdirSync(path.join(stage,'licenses'));
-for(const library of ['react','react-dom','scheduler','lucide-react','hls.js','tailwindcss']) {
-  cp(path.join(root,'node_modules',library,'LICENSE'),path.join(stage,'licenses',library+'.txt'));
-}
+copyApp(root,target,stage);
+writeNotices(root,stage);
 fs.writeFileSync(path.join(target,'package.json'),JSON.stringify({
   name:meta.name,productName:meta.productName,version,main:meta.main,description:meta.description,dependencies:meta.dependencies
 },null,2));
@@ -75,6 +67,7 @@ for(const [p,dep] of Object.entries(lock.packages)) {
   count++;
 }
 console.log('Locked production dependencies:',count);
+const stagedCount=checkRelease(stage);
 run('tar.exe',['-a','-c','-f',zip,'-C',work,name]);
 const sha256 = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const digest = sha256(zip);
@@ -84,6 +77,8 @@ const temp=fs.mkdtempSync(path.join(tmp,'interlude-check-'));
 try {
   run('tar.exe',['-xf',zip,'-C',temp]);
   const unpack=path.join(temp,name);
+  assert.equal(checkRelease(unpack),stagedCount);
+  console.log(JSON.stringify({event:'FILES_PASS',stagedCount,dependencies:count}));
   const env={...process.env,NODE_ENV:'production'};
   delete env.ELECTRON_RUN_AS_NODE;
   const exe=path.join(unpack,'Interlude.exe');

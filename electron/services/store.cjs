@@ -1,6 +1,7 @@
 const { readData, backupChanges, recoverFiles, commitFiles } = require('./dataFiles.cjs');
 const { recover } = require('./progressJournal.cjs');
 const { identify } = require('./workIdentity.cjs');
+const { createNeteaseCredentials } = require('./neteaseCredentials.cjs');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -34,7 +35,8 @@ const DEFAULT_SETTINGS = {
 };
 
 class AppStore {
-  constructor(userDataDir) {
+  #credentials;
+  constructor(userDataDir, {safeStorage} = {}) {
     this.dataDir = path.join(userDataDir, 'anime-box-data');
     fs.mkdirSync(this.dataDir, { recursive: true });
     this.files = {
@@ -60,12 +62,14 @@ class AppStore {
       usageStats: path.join(this.dataDir, 'usage-stats.json'),
     };
     this.fileKeys = new Map(Object.entries(this.files).map(([key,file])=>[file,key]));
+    this.#credentials = createNeteaseCredentials(this.files.neteaseAuth, safeStorage);
     recoverFiles(this);
     recover(this);
     this._initDefaults();
   }
 
   _readJson(filePath, fallback) {
+    if (filePath === this.files.neteaseAuth) throw Error('网易云登录必须通过凭据服务读取');
     return readData(filePath, this.fileKeys.get(filePath), fallback);
   }
 
@@ -74,6 +78,7 @@ class AppStore {
   }
 
   _writeJson(filePath, data) {
+    if (filePath === this.files.neteaseAuth) throw Error('网易云登录必须通过凭据服务保存');
     if (this.dataLocked) throw Error('数据写入已暂停，请重启恢复');
     if (this.progressLocked && [this.files.history, this.files.favorites, this.files.animePrefs].includes(filePath))
       throw new Error('进度写入已暂停，请重启恢复');
@@ -278,18 +283,24 @@ class AppStore {
     return list;
   }
 
-  getNeteaseAuth() {
-    return this._readJson(this.files.neteaseAuth, null);
+  prepareNeteaseAuth() {
+    return this.#credentials.prepare();
   }
 
-  saveNeteaseAuth(auth) {
-    this._writeJson(this.files.neteaseAuth, auth || null);
-    return auth || null;
+  getNeteaseAuthStatus() {
+    return this.#credentials.status();
+  }
+
+  getNeteaseAuth() {
+    return this.#credentials.get();
+  }
+
+  saveNeteaseAuth(auth, current) {
+    return this.#credentials.save(auth, current);
   }
 
   clearNeteaseAuth() {
-    this._writeJson(this.files.neteaseAuth, null);
-    return null;
+    return this.#credentials.clear();
   }
 
   _localDateKey(d = new Date()) {

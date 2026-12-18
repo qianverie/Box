@@ -522,6 +522,26 @@ test('release tracking never uploads a favorite without a selection and dismisse
   assert.equal(ui.document.querySelector('.il-releases'),null);
 });
 
+test('locked login is retained until explicit confirmation and does not initiate a QR request',async t=>{
+  const ui=mount(t);
+  let cleared=0;
+  ui.music.neteaseStatus=async()=>({loggedIn:false,profile:null,credentialMode:'locked',credentialWarning:'原文件已保留'});
+  ui.music.neteaseLogout=async()=>{cleared++;return {ok:true}};
+  const button=label=>[...ui.document.querySelectorAll('button')].find(b=>b.textContent===label);
+  await ui.show('flow');
+  await act(async()=>button('管理登录').click());
+  assert.equal(button('内置扫码'),undefined);
+  await act(async()=>button('清除旧登录').click());
+  assert.equal(cleared,0);
+  await act(async()=>button('保留并关闭').click());
+  await act(async()=>button('管理登录').click());
+  await act(async()=>button('清除旧登录').click());
+  await act(async()=>button('确认清除本机登录').click());
+  assert.equal(cleared,1);
+  assert.ok(button('内置扫码'));
+  assert.equal(ui.document.querySelector('.il-session-warning'),null);
+});
+
 test('a cancelled login draft does not survive in a retained music page', async t => {
   const ui = mount(t);
   ui.music.neteaseStatus = async () => ({loggedIn:false});

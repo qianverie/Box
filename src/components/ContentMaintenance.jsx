@@ -1,4 +1,4 @@
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useEffect, useId, useRef, useState} from 'react';
 import {Check, Plus, RotateCcw, X} from 'lucide-react';
 import './contentMaintenance.css';
 
@@ -18,6 +18,7 @@ export default function ContentMaintenance() {
   const [label,name] = useState('');
   const [url,address] = useState('');
   const [message,report] = useState('');
+  const discoveryNote = useId();
   const serial = useRef(0);
   useEffect(()=>{
     const refresh = async () => {
@@ -50,9 +51,10 @@ export default function ContentMaintenance() {
     } finally { setBusy(''); }
   }
   const running = !!busy || state?.running;
-  const toggle = (type,text) => <div className="il-pref-row">
+  const toggle = (type,text,note) => <div className="il-pref-row">
     <span>{text}</span><button className="il-toggle" aria-label={text} role="switch"
-      aria-checked={state[type]} disabled={!!busy} onClick={()=>act(type,!state[type])}><i/></button>
+      aria-describedby={note} aria-checked={state[type]===true} disabled={!!busy}
+      onClick={()=>act(type,state[type]!==true)}><i/></button>
   </div>;
 
   return <section className="il-content-care" aria-label="内容维护" aria-busy={!!running}>
@@ -63,7 +65,10 @@ export default function ContentMaintenance() {
         <div key={domain}><span>{labels[domain]} · 已启用</span><strong>{count}</strong></div>)}
       </div>
       {toggle('automatic','定期检查与修复')}
-      {toggle('discover','接入验证通过的新内容源')}
+      {toggle('discover','接入验证通过的新内容源',discoveryNote)}
+      <p id={discoveryNote}>{state.discover===true
+        ? '检查时会启用验证通过的新来源。它们会参与后续搜索，收到相关搜索词。'
+        : '当前只维护已有规则。开启后，新来源通过验证即可参与搜索并收到相关搜索词。'}</p>
       <div className="il-pref-row">
         <span aria-live="polite">{running ? '检查中' : summary(state.last) || '尚未检查'}</span>
         <button type="button" disabled={running} onClick={()=>act('run')}>立即检查</button>

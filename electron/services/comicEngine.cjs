@@ -1,4 +1,4 @@
-const vm = require('vm');
+const {batchUrls,inlineUrls} = require('./comicPageData.cjs');
 const crypto = require('crypto');
 const { checkRequest, managedLoad, publicLink } = require('./subscriptionTransport.cjs');
 const { JSDOM } = require('jsdom');
@@ -258,17 +258,6 @@ function extractBgStyleUrl(styleStr, base) {
 function wrapCover(url, referer, streamProxy) {
   if (!url || (checkRequest.getStore() && !publicLink(url))) return '';
   return streamProxy ? streamProxy.buildImageProxyUrl(url, referer) : url;
-}
-
-function unpackPackerCode(html) {
-  const match = String(html || '').match(/eval\((function\(p,a,c,k,e,d\)[\s\S]*?)\)\s*<\/script>/);
-  if (!match) return '';
-  try {
-    const out = vm.runInNewContext(`(${match[1]})`, {}, { timeout: 500 });
-    return String(out || '');
-  } catch {
-    return '';
-  }
 }
 
 const searchSingleComicSource = managedLoad(readSearchResults);
@@ -756,14 +745,7 @@ async function fetchComicPages(source, chapter, streamProxy) {
       let batch;
       try {
         const packed = (await fetchText(ashxUrl, { Referer: chapter.url })).trim();
-        if (!packed.startsWith('eval(')) break;
-        const inner = packed.replace(/^eval\(/, '').replace(/\);?\s*$/, '');
-        const decoded = vm.runInNewContext(`(${inner})`, {}, { timeout: 500 });
-        batch = vm.runInNewContext(
-          `(function(){ ${decoded}; return typeof d !== 'undefined' ? d : []; })()`,
-          {},
-          { timeout: 500 }
-        );
+        batch = batchUrls(packed);
       } catch {
         break;
       }
@@ -806,20 +788,7 @@ async function fetchComicPages(source, chapter, streamProxy) {
       targetUrl = targetUrl.replace(/https?:\/\/(?:www\.)?dm5\.com/i, 'https://www.manhuaren.com');
     }
     const html = await fetchText(targetUrl, { Referer: 'https://www.manhuaren.com/' });
-    const unpacked = unpackPackerCode(html);
-    let urls = [];
-    const arrMatch = unpacked.match(/newImgs\s*=\s*(\[[^\]]+\])/);
-    if (arrMatch) {
-      try {
-        urls = JSON.parse(arrMatch[1].replace(/'/g, '"'));
-      } catch {
-        // fallback regex
-      }
-    }
-    if (!urls.length) {
-      const mAll = unpacked.match(/https?:\/\/[^'"\s]+?\.(?:jpg|jpeg|png|webp)[^'"\s]*/gi);
-      if (mAll) urls = mAll;
-    }
+    const urls = inlineUrls(html);
     return {
       ok: urls.length > 0,
       referer: targetUrl,

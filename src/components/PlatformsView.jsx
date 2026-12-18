@@ -46,27 +46,36 @@ function PlatformGuest({ platform, active, theme, views, urls, positions, onPage
       } catch { /* The initial document may not be ready yet. */ }
     };
     const attached = () => {
+      // Attachment and navigation events can still arrive when a tab is
+      // being evicted. The ready event retries early attachment on Electron.
+      if (!el.isConnected || ref.current !== el) return false;
+      try {
+        guestId.current = el.getWebContentsId();
+      } catch { return false; }
       views.current[platform.id] = el;
-      guestId.current = el.getWebContentsId();
-      describe();
+      return true;
     };
     const remember = e => {
       if (/^https?:\/\//i.test(e.url) && e.isMainFrame !== false) urls.current[platform.id] = e.url;
       if (e.isMainFrame !== false) describe();
     };
     const ready = () => {
-      guestId.current = el.getWebContentsId();
-      views.current[platform.id] = el;
+      if (!attached()) return;
+      el.dataset.ready = 'true';
       const at = positions.current[platform.id];
-      el.send('platforms:viewport', at?.url === el.getURL() ? at : null).catch(() => {});
+      try {
+        el.send('platforms:viewport', at?.url === el.getURL() ? at : null).catch(() => {});
+      } catch { return; }
       describe();
       setPage(n => n + 1);
     };
     const rememberScroll = event => {
-      if (event.channel !== 'platforms:scroll') return;
+      if (event.channel !== 'platforms:scroll' || !el.isConnected || ref.current !== el) return;
       const [url, top] = event.args;
-      if (Number.isSafeInteger(top) && top >= 0 && top <= 40000000 && url === el.getURL() &&
-          /^https?:\/\//i.test(url)) positions.current[platform.id] = { url, top };
+      if (!Number.isSafeInteger(top) || top < 0 || top > 40000000 || !/^https?:\/\//i.test(url)) return;
+      try {
+        if (url === el.getURL()) positions.current[platform.id] = { url, top };
+      } catch { /* Discard late scroll reports after the frame is detached. */ }
     };
     const play = () => {
       if (callbacks.current.active) callbacks.current.onPlaybackStarted?.();
@@ -83,7 +92,7 @@ function PlatformGuest({ platform, active, theme, views, urls, positions, onPage
     return () => {
       for (const [name,fn] of Object.entries(listeners)) el.removeEventListener(name,fn);
       guestId.current = null;
-      delete views.current[platform.id];
+      if (views.current[platform.id] === el) delete views.current[platform.id];
     };
   }, [platform.id, views, urls, positions, failed]);
 
@@ -97,7 +106,10 @@ function PlatformGuest({ platform, active, theme, views, urls, positions, onPage
   }, [page, muted, active]);
 
   useEffect(() => {
-    if (page && ref.current) ref.current.send('platforms:appearance', theme).catch(() => {});
+    const el=ref.current;
+    if (!page || !el?.isConnected) return;
+    try { el.send('platforms:appearance', theme).catch(() => {}); }
+    catch { /* Applied again when the replacement guest becomes ready. */ }
   }, [page, theme]);
 
   if (failed) return active ? (
@@ -244,14 +256,17 @@ export default function PlatformsView({ onPlaybackStarted }) {
   const selectedId = recent.find(id => pages.some(p => p.id === id)) || activePlat?.id;
   const resident = residentTabs(selectedId, visited, tabs, protectedIds, saving);
   useEffect(() => { if (selectedId) selectTab(selectedId); }, [selectedId]);
-  const activeView = () => webviewRefs.current[selectedId];
+  const activeView = () => {
+    const el = webviewRefs.current[selectedId];
+    return el?.isConnected && el.dataset.ready ? el : null;
+  };
   function openBookmark() {
     const { id, url } = activePlat;
     delete savedUrls.current[id];
     delete positions.current[id];
     selectTab(id);
     const root = webviewRefs.current[id];
-    if (root && root.getURL() !== url) root.loadURL(url).catch(() => {});
+    if (root?.isConnected && root.dataset.ready && root.getURL() !== url) root.loadURL(url).catch(() => {});
   }
   useEffect(() => {
     tabStrip.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });

@@ -24,10 +24,17 @@ function list(store,domain) {
   return [...stored, ...defaults(domain).filter(s=>!stored.some(t=>t.id===s.id))];
 }
 
+function maintenancePreferences(saved) {
+  // Old clients also wrote discover:true during routine maintenance. That
+  // value alone cannot distinguish consent from the former default.
+  const discover = saved?.discover === true && saved.discoverOptIn === true;
+  return {automatic:saved?.automatic !== false,discover,discoverOptIn:discover};
+}
+
 function initial(store) {
   const saved = readData(store.files.sourceMaintenance,'sourceMaintenance',null);
   return {
-    automatic:saved?.automatic !== false, discover:saved?.discover !== false,
+    ...maintenancePreferences(saved),
     feeds:Array.isArray(saved?.feeds) ? saved.feeds.slice(0,6) : [],
     managed:saved?.managed || {}, issues:saved?.issues || {},
     checked:saved?.checked || 0, discovered:saved?.discovered || 0,
@@ -109,7 +116,10 @@ class SourceMaintenance {
     if ((type==='automatic'||type==='discover') && typeof value==='boolean') {
       next[type] = value;
       if (value) next.checked = 0;
-      if (type==='discover' && value) next.discovered = 0;
+      if (type==='discover') {
+        next.discoverOptIn = value;
+        if (value) next.discovered = 0;
+      }
     } else if (type==='add') {
       const url = this.subscriptions.validateSubscriptionUrl(value);
       const label = String(options.label || '').trim();
@@ -276,8 +286,10 @@ class SourceMaintenance {
       const rows = snapshot[domain];
       if (!rows || (metadata.category==='movie' && this.store.getSettings().enableMovieSources===false)) return;
       const current = rows.find(s=>owner===builtin ? s.name===metadata.name && (s.category||'anime')==='anime' : s.id===metadata.id);
-      if (!current && !discover) return;
       const key = stableKey(domain,current?.id || metadata.id || metadata.name);
+      // A cancelled feed leaves disabled rows behind for shelf links.
+      // Subscribing again must not silently re-enable them with discovery off.
+      if (!discover && (!current || (current.enabled === false && managed[key]?.detached))) return;
       if (seen.has(key)) return;
       try { if (!canUse(current,metadata,domain,owner,managed[key])) return; }
       catch { summary.skipped++; return; }
@@ -385,4 +397,4 @@ class SourceMaintenance {
   }
 }
 
-module.exports = {SourceMaintenance};
+module.exports = {SourceMaintenance, maintenancePreferences};

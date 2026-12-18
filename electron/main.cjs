@@ -1,6 +1,6 @@
 const path = require('path');
 const fs = require('fs');
-const { app, nativeTheme, screen, BrowserWindow, webContents, ipcMain, session, shell, dialog, Tray, Menu, nativeImage, globalShortcut } = require('electron');
+const { app, nativeTheme, screen, BrowserWindow, webContents, ipcMain, session, shell, dialog, Tray, Menu, nativeImage, globalShortcut, safeStorage } = require('electron');
 const { AppStore } = require('./services/store.cjs');
 const { createImageDisk } = require('./services/imageDisk.cjs');
 const { CacheManager } = require('./services/cacheManager.cjs');
@@ -347,7 +347,8 @@ function syncAudio(nextState) {
 }
 
 async function startHost() {
-  store = new AppStore(app.getPath('userData'));
+  store = new AppStore(app.getPath('userData'),{safeStorage});
+  await store.prepareNeteaseAuth();
   nativeFrame = process.platform === 'win32' && store.getSettings().nativeTitleBar === true;
   modules = new ModulePreferences(store);
   nativeTheme.themeSource = store.getSettings().theme === 'light' ? 'light' : 'dark';
@@ -370,18 +371,14 @@ async function startHost() {
   attachAdBlocker(animeSession, adBlockEnabled);
   const platformSession = session.fromPartition('persist:media-platforms');
   const scrollbars = fs.readFileSync(path.join(__dirname, 'scrollbars.css'), 'utf8');
-  // @scope drops scrollbar state selectors (:horizontal, :hover) in Chromium
-  // 130. Keep specificity low so a site can still hide individual scrollbars.
+  // Keep specificity low so a site can still hide individual scrollbars.
   const platformScrollbars = scrollbars.replaceAll('::-webkit-scrollbar',
     ':is(html:where([data-interlude-scrollbars]), html:where([data-interlude-scrollbars]) *)::-webkit-scrollbar');
   const platformFilter = createPlatformFilter(platformSession, store);
   // Only platform tabs and their sign-in windows share these sandboxed preloads.
-  platformSession.setPreloads([
-    ...platformSession.getPreloads(),
-    path.join(__dirname, 'platformTheme.cjs'),
-    path.join(__dirname, 'platformZoomPreload.cjs'),
-    path.join(__dirname, 'platformFilter.cjs'),
-  ]);
+  for (const file of ['platformTheme.cjs','platformZoomPreload.cjs','platformFilter.cjs']) {
+    platformSession.registerPreloadScript({type:'frame', filePath:path.join(__dirname,file)});
+  }
   // Chromium may defer media query changes on hidden tabs until they are painted again.
   nativeTheme.on('updated', () => {
     for (const page of webContents.getAllWebContents()) {

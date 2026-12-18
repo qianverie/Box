@@ -1,4 +1,9 @@
 /* The recommendation groups occupy the same viewport, with independent pages. */
+.il-session-warning {position:fixed;z-index:49;top:64px;right:24px;max-width:min(540px,85vw);padding:14px 20px;
+  display:flex;gap:14px;align-items:center;background:#f3f2ed;color:#0b0b0c;border:1px solid #898982;
+  clip-path:polygon(0 0,100% 0,100% calc(100% - 10px),calc(100% - 10px) 100%,0 100%);}
+:root[data-theme=light] .il-session-warning {background:#0b0b0c;color:#f3f2ed}
+.il-session-warning button {white-space:nowrap;text-decoration:underline;min-height:32px}
 main[data-section=music][data-view=discover] > .anim-page:has(>.il-discovery) {height:100%;min-height:0}
 .il-discovery {height:100%;max-width:1600px;padding:clamp(12px,2.8vh,32px) var(--gutter);display:flex;flex-direction:column;gap:clamp(10px,1.9vh,20px)}
 .il-discovery>.mp-recommend {gap:clamp(4px,1.3vw,24px)}

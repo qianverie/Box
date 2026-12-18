@@ -45,6 +45,80 @@ const makeVideo = (name,version='1')=>({name,id:'kazumi-'+name,version,baseURL:'
   title:name,category:'anime',enabled:true,priority:99});
 const bad = sourceId=>({sourceId,issue:'timeout',items:[]});
 
+test('new installs maintain existing sources only, even during a manual check after subscribing',async t=>{
+  const ctx=fixture(t), {manager:m,rows,store}=ctx;
+  rows.push(makeVideo('DM84','1.6'),makeVideo('extra'));
+  assert.equal(m.status().automatic,true);
+  assert.equal(m.status().discover,false);
+  const first=await m.run(false);
+  assert.equal(first.last.updated,1);
+  assert.equal(first.last.added,0);
+  assert.equal(store.getSources().find(row=>row.id==='DM84').version,'1.6');
+  assert.equal(ctx.tests.length,1);
+  m.command(feed);
+  ctx.tests.length=0;
+  assert.equal((await m.run()).last.added,0);
+  assert.deepEqual(ctx.tests,[]);
+  assert.ok(!store.getSources().some(row=>row.name==='extra'));
+  m.command({type:'automatic',value:false});
+  m.command({type:'discover',value:true});
+  ctx.reset();
+  assert.equal(ctx.manager.status().automatic,false);
+  assert.equal(ctx.manager.status().discover,true);
+  await ctx.manager.run(false);
+  assert.deepEqual(ctx.tests,[]);
+  assert.equal((await ctx.manager.run()).last.added,4);
+  ctx.manager.command({type:'discover',value:false});
+  ctx.pack=pack('2');
+  rows.push(makeVideo('another'));
+  const later=await ctx.manager.run();
+  assert.deepEqual([later.last.updated,later.last.added],[3,0]);
+});
+
+test('an old persisted true, missing data or a non-boolean flag cannot silently opt into new sources',async t=>{
+  const ctx=fixture(t),{store,rows}=ctx;
+  rows.push(makeVideo('extra'));
+  for (const saved of [{},{discover:true},{discover:'true',discoverOptIn:true},
+    {discover:true,discoverOptIn:1},{discover:false,discoverOptIn:true}]) {
+    store._writeJson(store.files.sourceMaintenance,{...saved,automatic:false});
+    ctx.reset();
+    const state=await ctx.manager.run();
+    assert.equal(state.automatic,false);
+    assert.equal(state.discover,false);
+    assert.equal(state.last.added,0);
+  }
+  assert.deepEqual(ctx.tests,[]);
+  ctx.manager.command({type:'discover',value:true});
+  ctx.reset();
+  assert.equal((await ctx.manager.run()).last.added,1);
+  const installed=store.getSources().find(s=>s.name==='extra');
+  const legacy=JSON.parse(fs.readFileSync(store.files.sourceMaintenance,'utf8'));
+  delete legacy.discoverOptIn;
+  store._writeJson(store.files.sourceMaintenance,legacy);
+  ctx.reset();
+  rows[0]=makeVideo('extra','2');
+  rows.push(makeVideo('other'));
+  const migrated=await ctx.manager.run();
+  assert.deepEqual([migrated.discover,migrated.last.updated,migrated.last.added],[false,1,0]);
+  assert.equal(store.getSources().find(s=>s.id===installed.id).enabled,true);
+});
+
+test('switching off while a candidate is being verified cancels the late installation',async t=>{
+  const ctx=fixture(t),{manager:m,rows,store}=ctx;
+  rows.push(makeVideo('extra'));
+  m.command({type:'discover',value:true});
+  let release;
+  ctx.decide=()=>new Promise(resolve=>{release=resolve;});
+  const running=m.run();
+  await new Promise(resolve=>setImmediate(resolve));
+  m.command({type:'discover',value:false});
+  release(true);
+  assert.equal((await running).discover,false);
+  assert.ok(!store.getSources().some(s=>s.name==='extra'));
+  ctx.reset();
+  assert.equal(ctx.manager.status().discover,false);
+});
+
 test('subscribed sources must match the query and parse a full public catalogue, without reading the work', async()=>{
   const data = parseSubscription(pack());
   for (const domain of ['video','novel','comic']) {
@@ -76,6 +150,7 @@ test('only verified entries are added, disabled modules stay untouched, rollback
   rows.push(makeVideo('legacy','2'),makeVideo('DM84','1.6'),makeVideo('extra'),makeVideo('failed'));
   ctx.decide=(_,s)=>s.name!=='failed';
   ctx.disabled.add('comic');
+  m.command({type:'discover',value:true});
   m.command(feed);
   const state=await m.run();
   assert.deepEqual([state.last.added,state.last.updated,state.last.skipped,state.last.failed],[3,1,1,0]);
@@ -97,6 +172,7 @@ test('only verified entries are added, disabled modules stay untouched, rollback
 
 test('custom subscription upgrades, deactivation and reactivation never break a saved book or keep sending searches after removal',async t=>{
   const ctx=fixture(t), {manager:m,store}=ctx;
+  m.command({type:'discover',value:true});
   m.command(feed);
   assert.equal((await m.run()).last.added,3);
   const first = store.getJsonList('novelSources',[]).find(s=>s.mode==='legado');
@@ -111,7 +187,12 @@ test('custom subscription upgrades, deactivation and reactivation never break a 
   ctx.tests.length=0;
   await m.run();
   assert.equal(ctx.tests.length,0);
+  m.command({type:'discover',value:false});
   m.command(feed);
+  await m.run();
+  assert.equal(current().enabled,false);
+  assert.equal(ctx.tests.length,0);
+  m.command({type:'discover',value:true});
   await m.run();
   assert.equal(current().enabled,true);
   m.undo();
@@ -120,6 +201,7 @@ test('custom subscription upgrades, deactivation and reactivation never break a 
 
 test('new version outranks failed-source recheck, then rollback requires an independently working previous version',async t=>{
   const ctx=fixture(t), {manager:m,store}=ctx;
+  m.command({type:'discover',value:true});
   m.command(feed);
   await m.run();
   const source=()=>store.getSources().find(s=>s.name==='movies');
@@ -153,6 +235,7 @@ test('preserves existing manual changes and prevents installation if a user edit
 
 test('auto-discovery has a separate cadence, can be disabled, and yields to activity',async t=>{
   const ctx=fixture(t), {manager:m,rows}=ctx;
+  m.command({type:'discover',value:true});
   await m.run(false);
   rows.push(makeVideo('extra'));
   ctx.time+=DAY;
