@@ -1,6 +1,7 @@
 import {useMusicDesk,PlaylistActions,Tools,RadioStatus} from '../modules/music/MusicDesk.jsx';
 import {MusicAssets} from '../modules/music/MusicAssets.jsx';
-import {MusicSearch,TrackList,Credits} from '../modules/music/Catalogue.jsx';
+import {UpdatesEntry} from '../modules/music/ReleaseFeed.jsx';
+import {MusicSearch,TrackList,Credits,Pager,usePanelRows} from '../modules/music/Catalogue.jsx';
 import FlowPlayer from '../modules/music/flow/FlowPlayer.jsx';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { usePageState } from '../core/ViewFrame.jsx';
@@ -31,6 +32,53 @@ import {
 } from 'lucide-react';
 import { parseLrc, lyricIndex } from '../modules/music/lyrics.mjs';
 import CrossMediaBar from './CrossMediaBar.jsx';
+
+function Recommendations({sections,discover,ctx,openPlaylist}) {
+  const [section,select]=usePageState('discoverySection','daily');
+  const [anchor,pick]=usePageState('discoveryPlaylist',0);
+  const [grid,size]=usePanelRows(70,12,'',226,2);
+  const selected=sections.find(s=>s.key===section)||sections[0];
+  const tracks=selected?.items||[];
+  const {charts=[],playlists=[]}=discover;
+  const at=Math.min(Math.floor(anchor/size),Math.max(0,Math.ceil(playlists.length/size)-1));
+  if (!tracks.length && !charts.length && !playlists.length) return null;
+  return <div className="il-recommendations">
+    {tracks.length>0 && <section className="il-recommended-songs">
+      <div className="mp-strip">
+        <div className="mp-tabs">
+          {sections.map(s=><button key={s.key} aria-pressed={s===selected} onClick={()=>select(s.key)}
+            title={s.title}>{({daily:'每日推荐',hot:'热歌榜',acg:'ACG 热门'})[s.key]||s.title}</button>)}
+        </div>
+        <button className="mp-primary" onClick={()=>ctx.play(tracks[0],tracks,0)}>
+          <Play size={14} fill="currentColor"/>立即连播</button>
+      </div>
+      <TrackList key={selected.key} tracks={tracks} ctx={ctx} fit/>
+    </section>}
+    {(charts.length>0 || playlists.length>0) && <section className="il-recommended-lists">
+      {charts.length>0 && <>
+        <h2>官方实时榜单</h2>
+        <div className="il-music-charts">
+          {charts.map(chart=><button key={chart.id} data-playlist={chart.id} onClick={()=>openPlaylist(chart.id)}
+            title={[chart.name,chart.updateFrequency,...(chart.previewTracks||[])].filter(Boolean).join('\n')}>
+            <MusicCover src={chart.cover} size={220} alt=""/><strong>{chart.name}</strong>
+          </button>)}
+        </div>
+      </>}
+      {playlists.length>0 && <div className="mp-strip">
+        <h2>精选歌单</h2>
+        <Pager page={at} count={playlists.length} more={(at+1)*size<playlists.length} change={n=>pick(n*size)}/>
+      </div>}
+      <div className="il-music-picks" ref={grid}>
+        {playlists.slice(at*size,(at+1)*size).map(pl=>
+          <button key={pl.id} title={[pl.name,pl.creator,pl.playCount>0?formatCount(pl.playCount)+' 播放':''].filter(Boolean).join(' · ')}
+            data-playlist={pl.id} onClick={()=>openPlaylist(pl.id)}>
+            <MusicCover src={pl.cover} size={160} alt=""/>
+            <span><strong>{pl.name}</strong><span>{pl.creator}</span></span>
+          </button>)}
+      </div>
+    </section>}
+  </div>;
+}
 
 function formatCount(n) {
   const num = Number(n || 0);
@@ -711,9 +759,11 @@ export default function MusicView({
     syncLists.current=refreshLists;
     return ()=>{syncLists.current=null};
   });
+  const favorite=track=>onToggleFavorite(track,false,
+    canReadCloud(neteaseStatus) ? String(neteaseStatus.profile.userId) : null);
   const desk = useMusicDesk({
     active, transport, account:neteaseStatus, accountPending, online:userNeteasePlaylists, local:playlists, favorites,
-    play:onPlayTrack, favorite:onToggleFavorite, activeTrack, playing, queue:audioQueue, audioIndex,
+    play:onPlayTrack, favorite, activeTrack, playing, queue:audioQueue, audioIndex,
     enqueue:onQueueNext, resolved:resolvedTrack, search:kw=>onJumpCrossMedia('music',kw),
     login:()=>setLoginModalOpen(true),
     setLocal:rows=>{localRevision.current++;setPlaylists(rows);setLocalReady(true)},
@@ -810,7 +860,7 @@ export default function MusicView({
       <FlowPlayer key={neteaseStatus.profile?.userId || 'guest'}
         active={active} place={flowPlace}
         transport={transport} queue={audioQueue} index={audioIndex} resolved={resolvedTrack}
-        onPlay={onPlayTrack} onNext={onQueueNext} onFavorite={onToggleFavorite}
+        onPlay={onPlayTrack} onNext={onQueueNext} onFavorite={favorite}
         account={neteaseStatus} online={userNeteasePlaylists} local={playlists} favorites={favorites}
         loading={accountPending || !localReady} queueReady={playing !== undefined}
         error={accountError} refresh={loadAccountAndUserPlaylists}
@@ -932,18 +982,14 @@ export default function MusicView({
   if (subPage === 'discover') {
     const daily = dailyForAccount(discover,neteaseStatus);
     const notice = dailyNotice(discover,neteaseStatus);
-    const sections = (discover.sections || []).filter(s => s.key !== 'daily' || s === daily);
-    const heroSection = daily || (notice ? null : sections.find(s => ['acg','hot'].includes(s.key)));
-    const heroTracks = heroSection?.items || [];
-    const leadTrack = heroTracks[0];
-    const heroCover = leadTrack?.cover || '';
+    const sections = (discover.sections || []).filter(s => s.items?.length && (s.key !== 'daily' || s === daily));
     const refresh = () => {
       loadAccountAndUserPlaylists();
       loadDiscover(true);
     };
 
     return (
-      <div ref={playlistRoot} className="max-w-6xl mx-auto px-6 sm:px-10 py-8 space-y-9 pb-20">
+      <div ref={playlistRoot} className="il-discovery mx-auto">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-2xl font-bold text-white flex items-center gap-2.5 tracking-tight">
@@ -969,6 +1015,7 @@ export default function MusicView({
           <button onClick={()=>open({kind:'heartbeat'})}>心动模式</button>
           <button onClick={()=>open({kind:'radar'})}>私人雷达</button>
           <button onClick={()=>open({kind:'recent'})}>最近播放</button>
+          <UpdatesEntry ctx={ctx}/>
         </div>
         <RadioStatus ctx={ctx}/>
         {actionStatus && (
@@ -982,7 +1029,7 @@ export default function MusicView({
             <Loader2 className="w-7 h-7 animate-spin text-white" />
           </div>
         ) : (
-          <div className="space-y-10">
+          <>
             {notice && (
               <section role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-white/[0.04] p-5">
                 <div>
@@ -998,153 +1045,8 @@ export default function MusicView({
                 </div>
               </section>
             )}
-            {heroTracks.length > 0 && (
-              <section className="il-daily anim-hero">
-                <div className="relative z-10 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
-                  <div className="lg:col-span-6 flex items-center gap-5">
-                    {heroCover ? (
-                      <div className="il-album"><MusicCover loading="eager" size={540}
-                        src={heroCover}
-                        alt={heroSection?.title}
-                        className="object-cover"
-                      /></div>
-                    ) : (
-                      <div className="w-28 h-28 sm:w-36 sm:h-36 rounded-2xl bg-white/[0.06] border border-white/10 flex items-center justify-center shrink-0">
-                        <Disc3 className="w-12 h-12 text-zinc-400" />
-                      </div>
-                    )}
-                    <div className="space-y-2.5 min-w-0">
-                      <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight truncate">
-                        {heroSection?.title} <span className="font-normal text-sm text-zinc-400">{heroTracks.length} 首</span>
-                      </h2>
-                      <div className="flex flex-wrap items-center gap-2 pt-1">
-                        <button
-                          onClick={() => onPlayTrack(heroTracks[0], heroTracks, 0)}
-                          className="px-4 py-2 rounded-full bg-white text-black hover:bg-zinc-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Play className="w-3.5 h-3.5 fill-black" />
-                          立即连播
-                        </button>
-                        {!neteaseStatus.loggedIn && (
-                          <button
-                            onClick={() => setLoginModalOpen(true)}
-                            className="px-3.5 py-2 rounded-full bg-white/[0.07] hover:bg-white/[0.14] border border-white/[0.12] text-xs text-zinc-200 cursor-pointer"
-                          >
-                            扫码同步我的日推
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="il-daily-list lg:col-span-6">
-                    <TrackList tracks={heroTracks} limit={4} compact ctx={ctx}/>
-                  </div>
-                </div>
-              </section>
-            )}
-
-            {/* Official NetEase Charts */}
-            {discover.charts?.length > 0 && (
-              <section className="space-y-3.5">
-                <h2 className="text-base font-bold text-white">官方实时榜单</h2>
-                <div className="anim-stagger grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-4">
-                  {discover.charts.map((chart) => (
-                    <button
-                      key={chart.id}
-                      data-playlist={chart.id}
-                      onClick={() => openNeteasePlaylist(chart.id)}
-                      className="group card-sheen card-elevate text-left rounded-2xl border border-white/[0.07] bg-[#111218]/90 hover:border-white/[0.22] overflow-hidden cursor-pointer"
-                    >
-                      <div className="relative aspect-square overflow-hidden bg-white/[0.04]">
-                        {chart.cover && (
-                          <MusicCover
-                            src={chart.cover}
-                            alt={chart.name}
-                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                          />
-                        )}
-                        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/10 to-transparent" />
-                        {chart.updateFrequency && (
-                          <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded bg-black/60 backdrop-blur-md text-[10px] text-zinc-200">
-                            {chart.updateFrequency}
-                          </span>
-                        )}
-                        <div className="absolute bottom-2.5 left-2.5 right-2.5">
-                          <div className="text-xs font-bold text-white truncate">{chart.name}</div>
-                        </div>
-                      </div>
-                      {!!chart.previewTracks?.length && (
-                        <div className="p-2.5 space-y-1">
-                          {chart.previewTracks.slice(0, 2).map((line, idx) => (
-                            <div key={idx} className="text-[10px] text-zinc-400 truncate">
-                              {idx + 1}. {line}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </button>
-                  ))}
-                </div>
-              </section>
-            )}
-
-            {/* Track Sections (Daily Recommend / ACG Top / Hot) */}
-            {sections.map((sec) => (
-              <section key={sec.key} className="space-y-3">
-                <div className="flex items-baseline justify-between">
-                  <h2 className="text-base font-bold text-white">{sec.title}</h2>
-                  <button
-                    onClick={() => sec.items?.[0] && onPlayTrack(sec.items[0], sec.items, 0)}
-                    className="text-xs text-zinc-300 hover:text-white inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <Play className="w-3 h-3 fill-current" />
-                    连播全部
-                  </button>
-                </div>
-                <div>
-                  <TrackList tracks={sec.items} ctx={ctx}/>
-                </div>
-              </section>
-            ))}
-
-            {/* Curated ACG & JP Playlists */}
-            {discover.playlists?.length > 0 && (
-              <section className="space-y-3.5">
-                <h2 className="text-base font-bold text-white">精选 ACG 与日语歌单</h2>
-                <div className="anim-stagger grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
-                  {discover.playlists.map((pl) => (
-                    <button
-                      key={pl.id}
-                      data-playlist={pl.id}
-                      onClick={() => openNeteasePlaylist(pl.id)}
-                      className="group card-sheen card-elevate text-left rounded-2xl border border-white/[0.07] bg-[#111218]/90 hover:border-white/[0.22] overflow-hidden cursor-pointer"
-                    >
-                      <div className="relative aspect-square overflow-hidden bg-white/[0.04]">
-                        {pl.cover && (
-                          <MusicCover
-                            src={pl.cover}
-                            alt={pl.name}
-                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                          />
-                        )}
-                        <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
-                        {pl.playCount > 0 && (
-                          <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded bg-black/60 backdrop-blur-md text-[10px] text-zinc-200">
-                            {formatCount(pl.playCount)}
-                          </span>
-                        )}
-                      </div>
-                      <div className="p-2.5 space-y-1">
-                        <div className="text-xs font-semibold text-white line-clamp-2 leading-snug">{pl.name}</div>
-                        <div className="text-[10px] text-zinc-500 truncate">by {pl.creator}</div>
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              </section>
-            )}
-          </div>
+            <Recommendations sections={sections} discover={discover} ctx={ctx} openPlaylist={openNeteasePlaylist}/>
+          </>
         )}
         {desk.overlay}{renderLoginModal()}
       </div>
@@ -1161,7 +1063,7 @@ export default function MusicView({
 
   if (subPage === 'library') {
     return (
-      <div ref={playlistRoot} className="max-w-6xl mx-auto px-6 sm:px-10 py-8 space-y-8 pb-20">
+      <div ref={playlistRoot} className="mp-library max-w-6xl mx-auto px-6 sm:px-10 py-8 space-y-8 pb-20">
         <MusicAssets ctx={ctx} onPage={onChangePage}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>

@@ -8,12 +8,14 @@ import * as memory from '../src/modules/music/playbackMemory.mjs';
 import * as lyrics from '../src/modules/music/lyrics.mjs';
 import * as transport from '../src/modules/music/transport.mjs';
 import * as latest from '../src/core/resolveLatest.mjs';
+import * as listening from '../src/modules/music/listeningClock.mjs';
 
 // Exercise the real hooks and <audio> handlers without opening Electron or contacting a provider.
 const {useAudioQueue} = load('core/useAudioQueue.js', {
   '../modules/music/playbackMemory.mjs':memory, './resolveLatest.mjs':latest,
 });
 const Bar = load('components/GlobalAudioBar.jsx', {
+  '../modules/music/listeningClock.mjs':listening,
   '../modules/music/playbackMemory.mjs':memory, '../modules/music/lyrics.mjs':lyrics,
   '../modules/music/CompactPlayer':() => null,
 }).default;
@@ -762,4 +764,82 @@ test('a stale local index read cannot invalidate a different song selected later
   assert.equal(box.current,replacement.id);
   assert.equal(box.player.audioQueue[0].unavailable,undefined);
   assert.equal(box.audio().paused,false);
+});
+
+test('the audio owner reports one confirmed listen across seeking, background, pause and sleep timer',async t => {
+  const box = mount(t);
+  const reports = [];
+  let now = Date.now(), deadline;
+  t.mock.method(Date,'now',()=>now);
+  t.mock.method(globalThis.performance,'now',()=>now);
+  box.music.statsRecord = data => {reports.push(data);};
+  const delta = (ms,seconds=ms/1000) => {
+    now += ms;
+    box.audio().currentTime += seconds;
+    box.emit('timeupdate');
+  };
+  await act(async () => box.player.playMusicTrack({id:'301',title:'测试'}));
+  act(() => delta(1200));
+  assert.equal(reports.length,0);
+  act(() => { box.emit('playing');delta(1500); });
+  act(() => {
+    box.player.transport.dispatch('seek',80);
+    box.emit('seeking');
+    box.emit('seeked');
+    delta(1200);
+    document.dispatchEvent(new window.Event('visibilitychange'));
+    delta(2000);
+    box.emit('waiting');
+    delta(6000,0);
+    box.emit('playing');
+    delta(1000);
+    box.tray('toggle');
+  });
+  assert.equal(reports.reduce((sum,r)=>sum+r.endMs-r.startMs,0),5700);
+  t.mock.method(globalThis,'setInterval',fn=>{deadline=fn;return 1;});
+  t.mock.method(globalThis,'clearInterval',()=>{});
+  act(() => {
+    box.tray('toggle');
+    box.emit('playing');
+    box.player.transport.dispatch('sleep');
+  });
+  act(() => {delta(1800);now+=16*60000;deadline();});
+  assert.equal(box.audio().paused,true);
+  assert.equal(reports.reduce((sum,r)=>sum+r.endMs-r.startMs,0),7500);
+  assert.equal(new Set(reports.map(r=>r.sessionId)).size,1);
+  act(() => window.dispatchEvent(new window.Event('pagehide')));
+  assert.equal(reports.reduce((sum,r)=>sum+r.endMs-r.startMs,0),7500);
+});
+
+test('before-quit waits for both an earlier heartbeat and the last fraction of a second, exactly once',async t=>{
+  const box = mount(t);
+  let now = Date.now();
+  t.mock.method(Date,'now',()=>now);
+  t.mock.method(globalThis.performance,'now',()=>now);
+  const reports = [], tasks = [];
+  box.music.statsRecord = payload => new Promise(resolve=>reports.push({payload,resolve}));
+  await act(async()=>box.player.playMusicTrack({id:'314',title:'退出结算'}));
+  act(()=>{
+    box.emit('playing');
+    now += 1300;
+    box.audio().currentTime = 1.3;
+    box.emit('timeupdate');
+    now += 500;
+    box.audio().currentTime = 1.8;
+    window.dispatchEvent(new window.CustomEvent('interlude:listen-flush',{
+      detail:{waitUntil:promise=>tasks.push(promise)},
+    }));
+    window.dispatchEvent(new window.Event('beforeunload'));
+    window.dispatchEvent(new window.Event('pagehide'));
+  });
+  assert.deepEqual(reports.map(({payload:p})=>p.endMs-p.startMs),[1300,500]);
+  assert.equal(tasks.length,1);
+  let complete = false;
+  const done = Promise.allSettled(tasks).then(()=>{complete = true;});
+  reports[1].resolve();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(complete,false);
+  reports[0].resolve();
+  await done;
+  assert.equal(complete,true);
 });

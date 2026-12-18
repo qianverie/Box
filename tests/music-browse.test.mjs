@@ -36,9 +36,17 @@ const catalogue=load('modules/music/Catalogue.jsx',{
   '../../core/ViewFrame.jsx':frame, './flow/library.mjs':library, './MusicCover.jsx':()=>null,
 });
 const assets=load('modules/music/MusicAssets.jsx',{
+  './HeartSync.jsx':()=>null,'./ListeningStats.jsx':()=>null,
   './Catalogue.jsx':catalogue, './firstScreen.mjs':firstScreen,'../../core/ViewFrame.jsx':frame,
 });
+const releaseFeed=load('modules/music/ReleaseFeed.jsx',{
+  './Catalogue.jsx':catalogue,'./firstScreen.mjs':firstScreen,'./MusicCover.jsx':()=>null,
+});
+const comments=load('modules/music/Comments.jsx',{
+  './Catalogue.jsx':catalogue,'./MusicCover.jsx':()=>null,
+});
 const desk=load('modules/music/MusicDesk.jsx',{
+  './Comments.jsx':comments,'./ReleaseFeed.jsx':releaseFeed,
   './MusicAssets.jsx':assets,
   './flow/library.mjs':library,
   '../../components/Overlay.jsx':load('components/Overlay.jsx').default,
@@ -49,6 +57,7 @@ const desk=load('modules/music/MusicDesk.jsx',{
   './Catalogue.jsx':catalogue, './firstScreen.mjs':firstScreen,
 });
 const Music = load('components/MusicView.jsx', {
+  '../modules/music/ReleaseFeed.jsx':releaseFeed,
   '../modules/music/MusicAssets.jsx':assets,
   '../modules/music/MusicDesk.jsx':desk, '../modules/music/Catalogue.jsx':catalogue,
   '../core/ViewFrame.jsx':frame, '../modules/music/flow/FlowPlayer.jsx':Flow,
@@ -448,6 +457,69 @@ test('local songs offer playback and local management but no cloud actions or re
   await act(async()=>ui.$('#trackMore').click());
   assert.match(ui.main.textContent,/本地音乐/);
   assert.doesNotMatch(ui.main.textContent,/网易云|收录歌单|心动模式/);
+});
+
+test('comments use real per-sort cursors, restore parent replies and never interrupt the queue',async t=>{
+  const ui=mount(t);
+  const calls=[];
+  const title='首条内容 <img onerror=bad>';
+  ui.props.audioIndex=1;
+  ui.props.onPlayTrack=()=>assert.fail('browsing comments started playback');
+  ui.music.cloud=async()=>({ok:true,ids:[]});
+  let late;
+  ui.music.comments=async params=>{
+    calls.push(params);
+    if(params.sort==='new')return new Promise(resolve=>{late=resolve});
+    return {
+      items:[{id:'10',nickname:'甲',content:params.parentId?'子回复':params.offset?'第二页':title,replies:1}],
+      total:2,more:!params.offset,cursor:'normalHot#1',
+    };
+  };
+  const hit=async node=>act(async()=>node.click());
+  const here='.mp-body:not([hidden]) ';
+  const node=s=>ui.document.querySelector(here+s);
+  await ui.show('flow');
+  await hit(ui.$('#trackMore'));
+  await hit([...ui.document.querySelectorAll('.mp-menu button')].find(b=>b.textContent==='评论'));
+  assert.equal(node('.il-comment p').textContent,title);
+  assert.equal(node('.il-comment p img'),null);
+  await hit(node('.il-comment footer button'));
+  assert.equal(node('.il-comment:last-child p:not(.il-comment-parent p)').textContent,'子回复');
+  assert.equal(calls.at(-1).parentId,'10');
+  await hit(ui.document.querySelector('[aria-label="返回上一级"]'));
+  await hit(node('[aria-label=下一页]'));
+  assert.equal(calls.at(-1).cursor,'normalHot#1');
+  assert.equal(calls.at(-1).offset,1);
+  assert.equal(node('.il-comment p').textContent,'第二页');
+  await hit(node('.mp-tabs button:last-child'));
+  await hit(node('.mp-tabs button:first-child'));
+  await act(async()=>late({items:[],total:0}));
+  assert.equal(node('.il-comment p').textContent,title);
+  assert.equal(calls[0].id,'1');
+});
+
+test('release tracking never uploads a favorite without a selection and dismisses stale account data',async t=>{
+  const ui=mount(t);
+  const requests=[];
+  const feed={items:[],unread:0,keywords:[],pending:0};
+  ui.props.favorites=[{mediaType:'video',category:'anime',title:'番剧甲'},{mediaType:'novel',title:'小说乙'}];
+  ui.music.updates=async data=>{
+    requests.push(data);
+    if(data.action==='follow') feed.keywords=[data.keyword];
+    return {...feed};
+  };
+  ui.music.discover=async()=>({sections:[],charts:[],playlists:[]});
+  await ui.show('discover');
+  await act(async()=>ui.document.querySelector('.il-release-entry').click());
+  await act(async()=>ui.document.querySelector('.il-releases [aria-pressed=false]').click());
+  assert.doesNotMatch(JSON.stringify(requests),/番剧甲|小说乙/);
+  const option=ui.document.querySelector('.il-release-keywords button');
+  assert.equal(option.textContent,'番剧甲');
+  await act(async()=>option.click());
+  assert.equal(requests.at(-2).keyword,'番剧甲');
+  assert.equal(requests.at(-1).action,'refresh');
+  act(()=>ui.resetAccount());
+  assert.equal(ui.document.querySelector('.il-releases'),null);
 });
 
 test('a cancelled login draft does not survive in a retained music page', async t => {

@@ -20,6 +20,7 @@ import {
 
 import CompactPlayer from '../modules/music/CompactPlayer';
 import { parseLrc, lyricIndex } from '../modules/music/lyrics.mjs';
+import { createListeningClock } from '../modules/music/listeningClock.mjs';
 
 function formatSec(sec) {
   if (!sec || !Number.isFinite(sec)) return '00:00';
@@ -41,15 +42,40 @@ export default function GlobalAudioBar({
   onProgressTick, onPlayingChange,
 }) {
   const audioRef = useRef(null);
+  const [clock] = useState(() => createListeningClock(data => window.animeBox?.music?.statsRecord?.(data)));
   const assignAudio = React.useCallback(node => {
     const previous = audioRef.current;
     audioRef.current = node;
     if (!previous || previous === node) return;
+    clock.hold(previous);
     previous.pause();
     previous.removeAttribute('src');
     previous.load();
     transport?.spectrum.release(previous);
-  }, [transport]);
+  }, [transport,clock]);
+  useEffect(() => {
+    const checkpoint = () => clock.checkpoint(audioRef.current);
+    const finish = event => {
+      const pending = clock.finish(audioRef.current);
+      event.detail?.waitUntil?.(pending);
+    };
+    const off = window.animeBox?.windows?.onEvent?.(({type}) => {
+      if (type === 'music-stats-changed') clock.cleared(audioRef.current);
+    });
+    document.addEventListener('visibilitychange',checkpoint);
+    window.addEventListener('pagehide',finish);
+    window.addEventListener('beforeunload',finish);
+    window.addEventListener('interlude:listen-refresh',checkpoint);
+    window.addEventListener('interlude:listen-flush',finish);
+    return () => {
+      off?.();
+      document.removeEventListener('visibilitychange',checkpoint);
+      window.removeEventListener('pagehide',finish);
+      window.removeEventListener('beforeunload',finish);
+      window.removeEventListener('interlude:listen-refresh',checkpoint);
+      window.removeEventListener('interlude:listen-flush',finish);
+    };
+  }, [clock]);
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -205,6 +231,7 @@ export default function GlobalAudioBar({
       setPlaying(false);
       return;
     }
+    clock.load(track,resolvedTrack.switching || resumeAt > 0);
     audio.volume = volume;
     audio.muted = muted;
     setDuration(0);
@@ -223,6 +250,7 @@ export default function GlobalAudioBar({
       if (resumeAt) start();
     };
     const pause = () => {
+      clock.hold(audio);
       audio.removeEventListener('loadedmetadata', ready);
       audio.pause();
       setPlaying(false);
@@ -232,6 +260,7 @@ export default function GlobalAudioBar({
     audio.src = playUrl;
     if (!resumeAt) start();
     return () => {
+      clock.hold(audio);
       externalPauseSignal?.removeEventListener('pause', pause);
       audio.removeEventListener('loadedmetadata', ready);
     };
@@ -331,6 +360,7 @@ export default function GlobalAudioBar({
       case 'sleep': cycleSleep(); break;
       case 'seek':
         if (audio && playUrl && Number.isFinite(value) && Number.isFinite(audio.duration)) {
+          clock.hold(audio);
           audio.currentTime = Math.max(0, Math.min(value,audio.duration));
           setCurrentTime(audio.currentTime);
         }
@@ -401,20 +431,28 @@ export default function GlobalAudioBar({
         onError={e => {
           const audio = e.currentTarget;
           if (playUrl && audio.error && audio.getAttribute('src') === playUrl) {
+            clock.hold(audio);
             setPlaying(false);
             onPlaybackFailure(playUrl, audio.currentTime, audio.error.code === 2 ? 'network' : 'media');
           }
         }}
         onPlay={() => setPlaying(true)}
-        onPause={() => { setPlaying(false); persist(); }}
-        onSeeked={persist}
+        onPause={e => { clock.hold(e.currentTarget); setPlaying(false); persist(); }}
+        onWaiting={e => clock.hold(e.currentTarget)}
+        onStalled={e => clock.checkpoint(e.currentTarget)}
+        onVolumeChange={e => clock.checkpoint(e.currentTarget)}
+        onRateChange={e => clock.checkpoint(e.currentTarget)}
+        onSeeking={() => clock.hold()}
+        onSeeked={e => { clock.seeked(e.currentTarget); persist(); }}
         onPlaying={e => {
           const audio = e.currentTarget;
           if (!playUrl || audio.paused || audio.getAttribute('src') !== playUrl) return;
+          clock.playing(audio);
           transport?.confirmPlayback?.(track);
           persist();
         }}
         onTimeUpdate={() => {
+          clock.tick(audioRef.current);
           const t = audioRef.current?.currentTime || 0;
           const d = audioRef.current?.duration || 0;
           setCurrentTime(t);
@@ -422,6 +460,7 @@ export default function GlobalAudioBar({
           if (Date.now() - lastWrite.current >= 5000) persist();
         }}
         onEnded={() => {
+          clock.ended(audioRef.current);
           const next = queue[currentIndex+1];
           if (loopMode === 'one' && !transport.snapshot()?.radioActive && !track.unavailable &&
               !(next?.queuedNext && !next.unavailable) && audioRef.current) {
@@ -543,7 +582,10 @@ export default function GlobalAudioBar({
                 value={currentTime}
                 onChange={(e) => {
                   const val = Number(e.target.value);
-                  if (audioRef.current) audioRef.current.currentTime = val;
+                  if (audioRef.current) {
+                    clock.hold(audioRef.current);
+                    audioRef.current.currentTime = val;
+                  }
                   setCurrentTime(val);
                 }}
                 className="il-slider flex-1"

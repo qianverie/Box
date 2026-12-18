@@ -1,29 +1,43 @@
 import React,{useEffect,useMemo,useRef,useState} from 'react';
 import {FileMusic, FolderPlus, RefreshCw, HardDrive, Library, Mic2, Disc3, Download} from 'lucide-react';
-import {Cards,Pager,StartList,Status,TrackList,useRead} from './Catalogue.jsx';
+import {Cards,Pager,StartList,Status,TrackList,useRead,usePanelRows} from './Catalogue.jsx';
 import {canReadCloud} from './firstScreen.mjs';
 import {usePageState} from '../../core/ViewFrame.jsx';
+import ListeningStats from './ListeningStats.jsx';
+import HeartSync from './HeartSync.jsx';
+import {ChartNoAxesColumn,Heart} from 'lucide-react';
 
-const sections=[['library','歌单',Library],['local','本地音乐',HardDrive],['albums','收藏专辑',Disc3],['artists','关注歌手',Mic2]];
+const sections=[['library','歌单',Library],['local','本地音乐',HardDrive],['albums','收藏专辑',Disc3],
+  ['artists','关注歌手',Mic2],['stats','听歌统计',ChartNoAxesColumn],['sync','红心同步',Heart]];
 const reason=e=>e?.message?.replace(/^Error invoking remote method '[^']+': (Error: )?/,'')||'本地音乐暂不可用';
 
 export function SavedMusic({kind,ctx}) {
   const [page,setPage]=useState(0);
+  const [anchor,setAnchor]=useState(0);
+  const [box,size]=usePanelRows(80,20,'',255,5);
   const userId=canReadCloud(ctx.account)?ctx.account.profile.userId:null;
   const query=useRead(userId?JSON.stringify([kind,userId,page,ctx.cloudVersion]):'',
     ()=>window.animeBox.music.saved({kind,userId,offset:page*20,limit:20}));
   if (!userId && ctx.accountPending) return <div className="mp-status" role="status">正在读取账号…</div>;
   if (!userId) return <button className="mp-primary" onClick={ctx.login}>登录网易云音乐</button>;
-  if (!query.value) return <Status read={query}/>;
-  const {items,total,more}=query.value;
-  return <>
+  const {items=[],total,more}=query.value||{};
+  const at=Math.floor(Math.min(anchor,Math.max(0,items.length-1))/size);
+  const number=page*Math.ceil(20/size)+at;
+  function go(n) {
+    if (n<number && at===0) {setAnchor(19);setPage(page-1);}
+    else if (n>number && (at+1)*size>=items.length) {setAnchor(0);setPage(page+1);}
+    else setAnchor((at+(n<number?-1:1))*size);
+  }
+  return <div className="mp-saved">
     <div className="mp-strip">
       <button className="mp-link" onClick={query.retry} title="刷新"><RefreshCw size={16}/>刷新</button>
-      <Pager page={page} more={more} count={total} change={setPage}/>
+      {query.value && <Pager page={number} more={more||(at+1)*size<items.length} count={total} change={go}/>}
     </div>
-    {items.length?<Cards kind={kind} items={items} open={ctx.open}/>:
-      <p className="mp-status">{page?'本页暂无内容':kind==='album'?'还没有收藏专辑':'还没有关注歌手'}</p>}
-  </>;
+    <div className="mp-saved-grid" ref={box}>
+      {!query.value?<Status read={query}/>:items.length?<Cards kind={kind} items={items.slice(at*size,(at+1)*size)} open={ctx.open}/>:
+        <p className="mp-status">{page?'本页暂无内容':kind==='album'?'还没有收藏专辑':'还没有关注歌手'}</p>}
+    </div>
+  </div>;
 }
 
 export function LocalLibrary({ctx}) {
@@ -91,7 +105,7 @@ export function LocalLibrary({ctx}) {
       </select></label>
       <span>{rows.length} 首</span>
     </div>}
-    {rows.length>0 ? <TrackList key={sort+':'+filter} tracks={rows} ctx={ctx} locked={busy}
+    {rows.length>0 ? <TrackList key={sort+':'+filter} tracks={rows} ctx={ctx} locked={busy} fit
       onRemoveLocal={selected=>run('remove',selected.map(s=>s.id))}/> :
       !busy && !message && <div className="mp-status">{filter?'没有匹配的歌曲':'尚未导入本地音乐'}</div>}
   </div>;
@@ -111,7 +125,9 @@ export function MusicAssets({children,ctx,onPage}) {
       </button>
     </div>
     {active==='library' ? children : <div className="mp-asset-view">
-      {active==='local'?<LocalLibrary ctx={ctx}/>:
+      {active==='stats'?<ListeningStats key={ctx.account.profile?.userId||'guest'} ctx={ctx}/>:
+        active==='sync'?<HeartSync key={ctx.account.profile?.userId||'guest'} ctx={ctx}/>:
+        active==='local'?<LocalLibrary ctx={ctx}/>:
         <SavedMusic key={active+':'+(ctx.account.profile?.userId||'')} kind={active==='albums'?'album':'artist'} ctx={ctx}/>}
     </div>}
   </div>;

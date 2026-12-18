@@ -129,8 +129,8 @@ contextBridge.exposeInMainWorld('animeBox', {
   },
   favorites: {
     list: () => ipcRenderer.invoke('favorites:list'),
-    upsert: (item) => ipcRenderer.invoke('favorites:upsert', item),
-    remove: (key) => ipcRenderer.invoke('favorites:remove', key),
+    upsert: (item,musicUser) => ipcRenderer.invoke('favorites:upsert', musicUser===undefined?item:{musicUser,item}),
+    remove: (key,musicUser) => ipcRenderer.invoke('favorites:remove', musicUser===undefined?key:{musicUser,key}),
     checkUpdates: () => ipcRenderer.invoke('favorites:checkUpdates'),
   },
   animePrefs: {
@@ -251,6 +251,13 @@ contextBridge.exposeInMainWorld('animeBox', {
     resolve: id => ipcRenderer.invoke('localMusic:resolve', id),
   },
   music: {
+    updates: params => ipcRenderer.invoke('music:updates', params),
+    comments: params => ipcRenderer.invoke('music:comments', params),
+    hearts: params => ipcRenderer.invoke('music:hearts', params),
+    statsRecord: data => ipcRenderer.invoke('music:statsRecord', data),
+    statsSummary: params => ipcRenderer.invoke('music:statsSummary', params),
+    statsClear: () => ipcRenderer.invoke('music:statsClear'),
+    statsRank: params => ipcRenderer.invoke('music:statsRank', params),
     sourcesList: () => ipcRenderer.invoke('music:sourcesList'),
     openOfficial: track => ipcRenderer.invoke('music:openOfficial', track),
     discover: (opts) => ipcRenderer.invoke('music:discover', opts),

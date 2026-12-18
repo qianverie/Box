@@ -17,12 +17,12 @@ const {
 } = require('../services/musicEngine.cjs');
 
 function register(handle, {
-  store, streamProxy, shell, session, modules, localMusic, dialog,
+  store, streamProxy, shell, session, modules, localMusic, dialog, windows, musicTasks,
   BrowserWindow, getWindow, getAppIconPath,
 }) {
   require('./localMusic.cjs').register(handle, {localMusic, getWindow, dialog});
   // The latest login attempt or logout supersedes all outstanding account requests.
-  let revision = 0, qrKey, expiry;
+  let revision = 0, qrKey, expiry, stopping = false;
   function endQr() {
     clearTimeout(expiry);
     if (qrKey) cancelNeteaseQr(qrKey);
@@ -36,9 +36,11 @@ function register(handle, {
   // Check both the login generation and the stored credentials. Recheck before
   // every write so a logout during an ownership lookup cannot commit a change.
   async function withAccount(task) {
+    if (stopping) throw Error('客户端正在关闭');
     const auth = store.getNeteaseAuth();
     const generation = revision, cookie = auth?.cookie, uid = auth?.profile?.userId;
     const checkCurrent = () => {
+      if (stopping) throw Error('客户端正在关闭');
       const current = store.getNeteaseAuth();
       if (generation !== revision || cookie !== current?.cookie || uid !== current?.profile?.userId) {
         throw Error('网易云账号已切换，请刷新后重新操作');
@@ -75,16 +77,27 @@ function register(handle, {
   handle('music:related', params => withAccount((auth, check) =>
     fetchMusicRelated(params, streamProxy, auth, check)));
   let writing = false;
-  handle('music:cloud', async change => {
-    const apply = (auth, check) => manageMusicCloud(change, auth, check);
-    if (change?.action === 'likes') return withAccount(apply);
+  const exclusive = async work => {
     if (writing) throw Error('上一项网易云更改尚未完成，请稍候');
     writing = true;
     try {
-      return await withAccount(apply);
+      return await work();
     } finally {
       writing = false;
     }
+  };
+  const tasks = require('./musicActivity.cjs').register(handle,{
+    store,streamProxy,modules,getWindow,windows,withAccount,exclusive,isWriting:()=>writing,
+  });
+  if(musicTasks) Object.assign(musicTasks,tasks,{stop(){stopping=true;tasks.stop();}});
+  handle('music:cloud', async change => {
+    const apply = (auth, check) => manageMusicCloud(change, auth, check);
+    if (change?.action === 'likes') return withAccount(apply);
+    return exclusive(async()=>{
+      const result=await withAccount(apply);
+      if(change?.action==='like' && result?.ok) tasks.note({side:'cloud',id:change.id,liked:change.liked});
+      return result;
+    });
   });
   handle('music:trackInfo', (track) => {
     const id = songId(track);

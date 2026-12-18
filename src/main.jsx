@@ -10,6 +10,9 @@ import './components/reader-panel.css';
 import './components/motion.css';
 import './modules/music/music-desk.css';
 import './modules/music/collections.css';
+import './modules/music/music-activity.css';
+import './modules/music/listening-stats.css';
+import './modules/music/heart-sync.css';
 import { command } from './core/useWorkspace';
 
 async function start() {

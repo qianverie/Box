@@ -8,9 +8,13 @@ import {Cards,Credits,Pager,Results,StartList,Status,TrackList,useRead} from './
 import {canReadCloud} from './firstScreen.mjs';
 import {isCloudSong,isLocalSong} from './flow/library.mjs';
 import {LocalLibrary} from './MusicAssets.jsx';
+import Comments from './Comments.jsx';
+import {ReleaseFeed} from './ReleaseFeed.jsx';
+import {MessageCircle} from 'lucide-react';
 
 const titles={artist:'歌手',album:'专辑',playlist:'歌单',track:'歌曲',sound:'听觉设置',collections:'管理歌单',
   local:'本地音乐',radio:'私人漫游',keys:'音乐快捷键',
+  comments:'歌曲评论',replies:'评论回复',fullComment:'评论全文',updates:'新作追踪',
   similar:'相似歌曲',playlists:'收录歌单',fm:'私人漫游',heartbeat:'心动模式',radar:'私人雷达',recent:'播放记录',queue:'播放队列'};
 const cloudOnly=new Set(['fm','heartbeat','radar']);
 const music=()=>window.animeBox.music;
@@ -129,6 +133,7 @@ function TrackMenu({track,ctx}) {
       <button onClick={()=>{transport.dispatch('queueAppend',item);report('已加入队列')}}><Plus size={17}/>加入队列</button>
       <button onClick={()=>open({kind:'collections',track:item})}><Music2 size={17}/>添加到歌单</button>
       {local ? <button onClick={()=>open({kind:'local'})}><Disc3 size={17}/>本地音乐</button> : <>
+      <button onClick={()=>open({kind:'comments',track:item})}><MessageCircle size={17}/>评论</button>
       <button onClick={()=>open({kind:'similar',id:item.id})}><AudioLines size={17}/>相似歌曲</button>
       <button onClick={()=>open({kind:'playlists',id:item.id})}><Disc3 size={17}/>收录歌单</button>
       <button onClick={()=>open({kind:'heartbeat',id:item.id,playlistId:fav?.id})}><Radio size={17}/>心动模式</button>
@@ -223,6 +228,8 @@ function Detail({route,ctx}) {
 }
 function Content({route,ctx}) {
   switch(route.kind){
+    case 'comments':case 'replies':case 'fullComment':return <Comments route={route} ctx={ctx}/>;
+    case 'updates':return <ReleaseFeed ctx={ctx}/>;
     case 'local':return <LocalLibrary ctx={ctx}/>;
     case 'radio':return <><RadioStatus ctx={ctx} standalone/><Tools open={ctx.open}/></>;
     case 'keys':return <dl className="mp-keys">{[

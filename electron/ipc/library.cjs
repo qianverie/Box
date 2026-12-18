@@ -1,7 +1,7 @@
 const { createProgress } = require('../services/progress.cjs');
 const { acknowledgeVideoEpisode, checkFavoritesUpdates } = require('../services/updater.cjs');
 
-function register(handle, { store, filterClean, localMusic }, invoke) {
+function register(handle, { store, filterClean, localMusic, musicTasks }, invoke) {
   const progress = createProgress(store, invoke);
   const library = () => ({ favorites: filterClean(store.getFavorites()), history: filterClean(store.getHistory()) });
   handle('progress:canUndo', progress.canUndo);
@@ -17,7 +17,9 @@ function register(handle, { store, filterClean, localMusic }, invoke) {
   });
 
   handle('favorites:list', () => filterClean(store.getFavorites()));
-  handle('favorites:upsert', (item) => {
+  handle('favorites:upsert', payload => {
+    const wrapped=payload && Object.hasOwn(payload,'musicUser') && payload.item;
+    let item=wrapped ? payload.item : payload;
     if (item?.mediaType==='music' && (item.sourceId==='local' || item.provider==='local')) {
       const track=localMusic?.lookup(item.id);
       if (!track) throw Error('本地歌曲已移除，请重新导入');
@@ -25,9 +27,17 @@ function register(handle, { store, filterClean, localMusic }, invoke) {
       item={id,title,artist,album,durationSec,provider:'local',sourceId:'local',
         mediaType:'music',category:'music',key:'music::local::'+id};
     }
-    return filterClean(item?.watchedEpisode ? acknowledgeVideoEpisode(store, item) : store.upsertFavorite(item));
+    const rows=item?.watchedEpisode ? acknowledgeVideoEpisode(store, item) : store.upsertFavorite(item);
+    if (item?.mediaType==='music') musicTasks?.note?.({side:'local',liked:true,item,userId:wrapped?payload.musicUser:null});
+    return filterClean(rows);
   });
-  handle('favorites:remove', (key) => filterClean(store.removeFavorite(key)));
+  handle('favorites:remove', payload => {
+    const key=typeof payload==='string'?payload:payload?.key;
+    const item=store.getFavorites().find(row=>row.key===key);
+    const rows=store.removeFavorite(key);
+    if (item?.mediaType==='music') musicTasks?.note?.({side:'local',liked:false,item,userId:payload?.musicUser});
+    return filterClean(rows);
+  });
   handle('favorites:checkUpdates', async () => {
     const res = await checkFavoritesUpdates(store);
     return {

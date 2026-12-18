@@ -361,14 +361,17 @@ class BackupService {
       createdAt: point?.createdAt, kind: point?.kind };
   }
 
-  restore(token, owner) {
+  restore(token, owner, beforeCommit) {
     const pending = this.previews.get(owner);
     if (!pending || pending.token !== token || pending.expires < this.now()) throw Error('恢复预览已过期，请重新预览');
     this.previews.delete(owner);
     const plan = this.plan(pending.source);
     if (plan.signature !== pending.signature) throw Error('备份或本地数据已变化，请重新预览');
     if (!fs.existsSync(this.dir)) fs.mkdirSync(this.dir, { mode: 0o700 });
-    const point = this.savePoint(plan.state, 'before', plan.snapshot, () => this.store.commitFiles(plan.changes));
+    const point = this.savePoint(plan.state, 'before', plan.snapshot, () => {
+      beforeCommit?.(Object.keys(plan.changes));
+      this.store.commitFiles(plan.changes);
+    });
     return { ok: true, restorePoint: point.id, changed:Object.keys(plan.changes) };
   }
 }

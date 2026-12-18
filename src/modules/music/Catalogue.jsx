@@ -19,10 +19,14 @@ export function Credits({track, open}) {
   </div>;
 }
 
-export function TrackList({tracks,ctx,children,compact=false,offset=0,limit=60,onMove,onRemoveMany,
+export function TrackList({tracks,ctx,children,compact=false,offset=0,limit:requested=60,fit=false,onMove,onRemoveMany,
   onRemoveLocal,onSelecting,locked=false}) {
   const {open,play,favorite,activeTrack,playing,favorites,enqueue,search} = ctx;
-  const [page,setPage]=useState(0);
+  const [box,rows]=usePanelRows(64,requested,'.il-select-tools');
+  const limit=fit ? rows : requested;
+  const [anchor,setAnchor]=useState(0);
+  const page=Math.floor(anchor/limit);
+  const setPage=n=>setAnchor(n*limit);
   const [queued,setQueued]=useState(null);
   const selection=useSelection(tracks);
   const selecting=selection.active;
@@ -46,7 +50,7 @@ export function TrackList({tracks,ctx,children,compact=false,offset=0,limit=60,o
     const at=playable.length===tracks.length?i:playable.indexOf(t);
     play(t,playable,at);
   }
-  return <div className={'mp-list'+(compact?' mp-tight':'')}>
+  return <div ref={fit?box:null} className={'mp-list'+(compact?' mp-tight':'')+(fit?' mp-fit':'')}>
     {!compact && tracks.length>0 && <div className={'il-select-tools'+(selecting?' is-selecting':'')}>
       {(!locked || selection.busy) && <SelectionBar selection={selection} open={open} transport={ctx.transport} queue={queue}
         onRemove={onRemoveLocal ? songs=>onRemoveLocal(songs) : onRemoveMany} removeLabel={onRemoveLocal ? '从本地音乐移除' : '移出队列'}
@@ -87,6 +91,30 @@ export function TrackList({tracks,ctx,children,compact=false,offset=0,limit=60,o
       </div>;
     })}
   </div>;
+}
+
+// Measure only the space left after headings and controls have wrapped.
+export function usePanelRows(height,max=20,tools='',columnWidth=0,maxCols=1) {
+  const [node,attach]=useState(null);
+  const [rows,setRows]=useState(4);
+  React.useLayoutEffect(()=>{
+    if (!node) return;
+    const toolbar=tools && node.querySelector(tools);
+    const measure=()=>{
+      if (!node.clientHeight) return;
+      const available=node.clientHeight-(toolbar?.offsetHeight || 0);
+      const columns=columnWidth ? Math.max(1,Math.min(maxCols,Math.floor(node.clientWidth/columnWidth))) : 1;
+      if(columnWidth) node.style.setProperty('--panel-columns',String(columns));
+      setRows(Math.min(max,Math.max(1,Math.floor(available/height))*columns));
+    };
+    measure();
+    if (typeof ResizeObserver==='undefined') return;
+    const observer=new ResizeObserver(measure);
+    observer.observe(node);
+    if(toolbar) observer.observe(toolbar);
+    return ()=>observer.disconnect();
+  },[node,height,max,tools,columnWidth,maxCols]);
+  return [attach,rows];
 }
 
 export function Pager({page,more,change,count}) {

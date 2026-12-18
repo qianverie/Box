@@ -242,6 +242,10 @@ function createMainWindow() {
       e.preventDefault();
       mainWindow.hide();
       mainWindow.webContents.send('app:hiddenToTray');
+    } else {
+      // Keep the renderer alive until the final listening slice is acknowledged.
+      e.preventDefault();
+      app.quit();
     }
   });
 
@@ -500,15 +504,24 @@ if (hasInstanceLock) app.whenReady().then(startHost).catch(() => {
 
 app.on('before-quit', event => {
   isQuitting = true;
-  if (!cleanupFinished && (draining || downloadManager?.pending.size)) {
+  unmountIpc?.stopMusic?.();
+  const player=mainWindow && !mainWindow.isDestroyed() && !isSmokeTest && audioStatus.hasTrack
+    ? mainWindow.webContents : null;
+  if (!cleanupFinished && (draining || downloadManager?.pending.size || player)) {
     event.preventDefault();
     if (draining) return;
     draining = true;
     cancelActiveSniff();
-    // Give stream pipelines time to close file handles and remove their own partial files.
+    // New cloud writes are already stopped. Allow the owner to finish its
+    // local record before unregistering IPC, bounded by the shutdown deadline.
+    const jobs=[];
+    if(downloadManager?.pending.size) jobs.push(downloadManager.shutdown());
+    if(player && !player.isDestroyed() && !player.isCrashed()) {
+      jobs.push(player.executeJavaScript("(()=>{const tasks=[];window.dispatchEvent(new CustomEvent('interlude:listen-flush',{detail:{waitUntil:p=>tasks.push(p)}}));return Promise.allSettled(tasks).then(()=>true)})()"));
+    }
     let deadline;
     Promise.race([
-      downloadManager.shutdown(),
+      Promise.allSettled(jobs),
       new Promise(resolve => { deadline = setTimeout(resolve, 2500); }),
     ]).finally(() => {
       clearTimeout(deadline);

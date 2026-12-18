@@ -43,7 +43,8 @@ if (!process.versions.electron) {
   const cold = process.argv.includes('--cold');
   const start = Number(process.env.INTERLUDE_LAUNCH);
   const problems = [];
-  let main, showRequests=0, railPosition;
+  let main, showRequests=0;
+  const railPositions=new Map();
   const fail = error => {console.error(error); app.exit(1)};
   dialog.showErrorBox=(title,message)=>fail(new Error(title+' '+message));
   dialog.showMessageBox=async()=>{throw Error('unexpected prompt');};
@@ -68,9 +69,20 @@ if (!process.versions.electron) {
     album:album.name,albumId:album.id,sourceId:'netease-web',provider:'netease',durationSec:90};
   const songs=Array.from({length:10},(_,i)=>({...demo,id:String(i+1),title:'测试曲目'+(i+1)}));
   const queries=[];
+  const releases={keywords:[],unread:1,lastCheck:Date.now(),pending:0,items:[{
+    key:'album-256',kind:'album',source:'artist',new:true,time:Date.now(),id:album.id,name:album.name,
+    artist:album.artist,reason:'发行新专辑',
+  }]};
+  for(let i=1;i<20;i++) releases.items.push({...releases.items[0],key:'album-'+i,name:'新作样本 '+i,new:false});
+  releases.keywords=Array.from({length:30},(_,i)=>'动画 '+(i+1));
   let radioBatches=0;
   const fixed = {
-    'music:discover':{}, 'music:resolveTrack':{ok:true,playUrl,format:'WAV',lyric:'[00:00.00]本地静音验证'},
+    'music:discover':{dailyStatus:'ready',account:{userId:'1000'},sections:[
+      {key:'daily',title:'网易云每日推荐',items:songs},
+      {key:'acg',title:'ACG 热门',items:songs.slice().reverse()},
+    ],charts:['飙升榜','新歌榜','热歌榜','日语榜','古典榜','电音榜'].map((name,i)=>({name,id:String(i+1)})),
+      playlists:Array.from({length:12},(_,i)=>({id:String(200+i),name:'精选歌单 '+(i+1),creator:'测试听众'}))},
+    'music:resolveTrack':{ok:true,playUrl,format:'WAV',lyric:'[00:00.00]本地静音验证'},
     'music:neteaseStatus':{loggedIn:true,profile:{userId:'1000'}},
     'music:neteaseUserPlaylists':[{id:'1001',name:'列表一',specialType:5},{id:'1002',name:'列表二',creatorId:'1000'}],
     'music:neteasePlaylistDetail':{ok:true,tracks:songs,playlist:{id:'1002',name:'列表二',creatorId:'1000'}},
@@ -113,7 +125,24 @@ if (!process.versions.electron) {
     if (recording) atHome.add(name);
     if (name.startsWith('music:')) queries.push([name,p]);
     if(name==='music:cloud') {assert.equal(p.action,'likes');return {ok:true,ids:[]};}
-    if(name==='music:saved')return p.id?{saved:true}:{items:[p.kind==='artist'?artists[1]:album],total:1,more:false};
+    if(name==='music:comments')return {items:Array.from({length:20},(_,i)=>({
+      id:String(600+i),nickname:'测试听众 '+(i+1),likes:8,time:Date.now(),replies:p.parentId?0:1,
+      content:p.parentId?'测试回复':p.sort==='hot'?'这段间奏很适合傍晚回家的路。'.repeat(i?1:240):'最新评论样本',
+    })),total:20,more:false};
+    if(name==='music:updates'){
+      if (p.action==='read') {releases.items[0].new=false;releases.unread=0;}
+      return releases;
+    }
+    if(name==='music:hearts'){
+      assert.ok(['status','preview','cancel'].includes(p.action),'no cloud mutation during desktop checks');
+      const status={enabled:false,needsConfirmation:false};
+      return p.action==='preview' ? {...status,token:'fixture',preview:{
+        localCount:12,cloudCount:40,addCloud:2,addLocal:30,removeLocal:0,removeCloud:0,excluded:0,
+      }} : status;
+    }
+    if(name==='music:statsRank') return {period:p.period,items:[{track:demo,playCount:7,score:100}]};
+    if(name==='music:saved')return p.id?{saved:true}:{items:Array.from({length:20},(_,i)=>
+      ({...(p.kind==='artist'?artists[1]:album),...(i?{id:String(400+i),name:'音乐样本 '+i}:{})})),total:20,more:false};
     if(name==='music:related' && p.kind==='fm'){
       const at=radioBatches++*2;
       if(listen) return {tracks:[0,1].map(i=>({...demo,id:String(at+i+1),title:'漫游样本'+(at+i+1)})),playlists:[]};
@@ -174,6 +203,30 @@ if (!process.versions.electron) {
   }
   const check=(query,win=main)=>wait(()=>js('Boolean('+query+')',win),query);
   const click=async(sel,win=main)=>{await check(q(sel),win); await js(q(sel)+'.click()',win)};
+  async function fits(selector) {
+    const el=q(selector);
+    await check(el+'?.clientHeight>0 && '+el+'.scrollHeight<='+el+'.clientHeight+1 && '+el+'.scrollWidth<='+el+'.clientWidth+1');
+  }
+  async function assertRail() {
+    // The module rail is vertically centered. On fractional Windows scaling a
+    // native resize can change the restored viewport size by a physical pixel.
+    const {viewport,rail}=await js("({viewport:innerWidth+'x'+innerHeight,rail:[...document.querySelectorAll('[data-entry]')].map(el=>Math.round(el.getBoundingClientRect().top))})");
+    if (railPositions.has(viewport)) assert.deepEqual(rail,railPositions.get(viewport),'module rail shifted at '+viewport);
+    else railPositions.set(viewport,rail);
+  }
+  async function atTwoSizes(selector,name,children=[]) {
+    const initial=main.getBounds();
+    for (const compact of [false,true]) {
+      if(compact) main.setSize(1020,680);
+      await delay(260);
+      await assertRail();
+      for (const id of [selector,...children]) await fits(id);
+      if(name) await capture(name+(compact?'-compact':''));
+    }
+    main.setBounds(initial);
+    await delay(240);
+    await assertRail();
+  }
   async function capture(name, contents=main.webContents) {
     if (!process.env.INTERLUDE_CONTROL_SHOTS) return;
     // A hidden window can still hold the previous compositor frame.
@@ -360,9 +413,7 @@ if (!process.versions.electron) {
     await click('[data-entry="'+id+'"]');
     await check(q(target[id]));
     if (id==='music' || id==='platforms') {
-      const rail=await js("[...document.querySelectorAll('[data-entry]')].map(el=>Math.round(el.getBoundingClientRect().top))");
-      if (railPosition) assert.deepEqual(rail,railPosition,'module rail shifted');
-      else railPosition=rail;
+      await assertRail();
     }
   }
   async function platformBarCheck() {
@@ -659,6 +710,27 @@ if (!process.versions.electron) {
     await click(view+'.mp-menu button:nth-child(3)');
     await check(q(view+'.il-collections'));
     await close();
+    await hit('#trackMore');
+    await js('[...document.querySelectorAll(".mp-menu button")].find(b=>b.textContent==="评论").click()');
+    await check(q(view+'.il-comment p')+'?.textContent.includes("间奏")');
+    await check(q(view+'.il-comment-expand'));
+    await fits('.mp-body:not([hidden])');
+    await fits(view+'.il-comment-list');
+    await atTwoSizes('.mp-body:not([hidden])','music-comments',[view+'.il-comment-list']);
+    await click(view+'.il-comment-expand');
+    await click(view+'.il-comment-reader [aria-label=下一页]');
+    await check(q(view+'.il-comment-full')+'.scrollLeft>0');
+    await back();
+    await click(view+'.il-comments-paging [aria-label=下一页]');
+    await check(q(view+'.il-comment header strong')+'.textContent!=="测试听众 1"');
+    await click(view+'.il-comments-paging [aria-label=上一页]');
+    await click(view+'.il-comment footer button');
+    await check(q(view+'.il-comments')+'?.innerText.includes("测试回复")');
+    await fits(view+'.il-comment-list');
+    await back();
+    await click(view+'.mp-tabs button:last-child');
+    await check(q(view+'.il-comment p')+'?.textContent==="最新评论样本"');
+    await close();
     await hit('[data-action=sound]');
     await check(q(view+'.mp-bands input'));
     await click(view+'.mp-offset button:nth-of-type(2)');
@@ -688,6 +760,26 @@ if (!process.versions.electron) {
     }
     await click('.il-top nav button:nth-of-type(2)');
     await check(q('.mp-recommend'));
+    await check(q('.il-recommendations .mp-row'));
+    await atTwoSizes('main[data-section=music][data-view=discover]','music-discovery',['.il-music-picks','.il-recommendations .mp-list']);
+    await click('.il-recommendations .mp-tabs button:last-child');
+    await check(q('.il-recommendations .mp-title')+'?.textContent==="测试曲目10"');
+    await click('.il-release-entry');
+    await check(q('.il-release-row[data-unread]'));
+    await fits('.mp-body:not([hidden])');
+    await fits('.il-release-items');
+    await click('.il-release-state [aria-label=下一页]');
+    await check('!document.querySelector(".il-release-row[data-unread]")');
+    await click('.il-release-state [aria-label=上一页]');
+    await click('.il-releases .mp-link[aria-pressed]');
+    await fits('.il-release-keywords');
+    await click('.il-releases .mp-link[aria-pressed]');
+    await atTwoSizes('.mp-body:not([hidden])','music-updates',['.il-release-items']);
+    await click('.il-release-row button');
+    await check(q('.mp-body:not([hidden]) h2')+'?.textContent==="Original Soundtrack"');
+    await click('[aria-label="返回上一级"]');
+    await check('!document.querySelector(".il-release-row[data-unread]")');
+    await click('[aria-label="关闭音乐面板"]');
     for(const [i,kind] of ['fm','heartbeat','radar'].entries()) {
       await click('.mp-recommend button:nth-of-type('+(i+1)+')');
       await check(q('.mp-body .mp-row'));
@@ -748,8 +840,34 @@ if (!process.versions.electron) {
     };
     await click('.il-top nav button:nth-of-type(4)');
     await check(q('.mp-assets'));
+    await button('.mp-assets','听歌统计');
+    await check(q('.ls-summary'));
+    await wait(()=>queries.some(([name])=>name==='music:statsRecord'),'no player clock records');
+    await check(q('.ls-rank .ls-row'));
+    await fits('main[data-section=music][data-view=library]');
+    await fits('.il-listening-stats');
+    await atTwoSizes('main[data-section=music][data-view=library]','music-stats',['.il-listening-stats']);
+    await button('.ls-options','年');
+    await check(q('.ls-recap'));
+    await fits('.il-listening-stats');
+    await button('.ls-source','网易云排行');
+    await check(q('.ls-rank .ls-row'));
+    await fits('.il-listening-stats');
+    await button('.mp-assets','红心同步');
+    await check(q('.il-heart-actions .mp-primary'));
+    await button('.il-heart-actions','预览合并');
+    await check(q('.il-heart-sync table'));
+    await fits('main[data-section=music][data-view=library]');
+    await fits('.il-heart-sync');
+    await atTwoSizes('main[data-section=music][data-view=library]','music-sync-preview',['.il-heart-sync']);
+    await button('.il-heart-actions','取消');
+    await check('!document.querySelector(".il-heart-sync table")');
+    assert.ok(!queries.some(([name,p])=>name==='music:hearts' && p.action==='enable'));
+    log('musicActivity',{comments:true,updates:true,stats:true,cloudRank:true,previewOnly:true,singleScreen:true});
     for (const [label,kind] of [['收藏专辑','album'],['关注歌手','artist']]){
       await button('.mp-assets',label);
+      await check(q('.mp-asset-view .mp-cards button'));
+      await fits('.mp-saved-grid');
       await click('.mp-asset-view .mp-cards button');
       await check(q('.mp-body .mp-row'));
       await check(q('.mp-body .mp-actions [aria-pressed=true]'));

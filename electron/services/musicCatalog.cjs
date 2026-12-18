@@ -30,6 +30,7 @@ function normalizeTrack(raw, sourceId, sourceName, provider, streamProxy = null)
     id, title:text(raw.name) || text(raw.title) || '未知曲目',
     artist:artists.map(person => person.name).join(' / ') || '未知歌手', artists,
     album:text(album?.name ?? album), albumId, ...(mvId && {mvId}),
+    ...(count(raw.publishTime || album?.publishTime) && {publishTime:count(raw.publishTime || album?.publishTime)}),
     picId:picId ? String(picId) : '',
     cover:wrapImg(cover, streamProxy), rawCover:cover,
     urlId:id, lyricId:id, durationSec:duration ? Math.round(duration / 1000) : count(raw.durationSec),

@@ -19,6 +19,7 @@ const providers = [
 
 function mountIpc(ipc, context, modules = providers) {
   const routes = new Map();
+  const musicTasks = {};
   const ids = new Set();
   const maintenance = context.store?.files?.sourceMaintenance && modules.some(m => m.id === 'settings')
     ? new SourceMaintenance(context.store, {
@@ -36,7 +37,7 @@ function mountIpc(ipc, context, modules = providers) {
     if (!id || ids.has(id)) throw new Error('重复或无效的后台模块 ' + id);
     ids.add(id);
     const proxy = ['comic','novel','music'].includes(id) && context.streamProxy?.forModule?.(id);
-    const provider = { ...context, backups, searches, maintenance, streamProxy:proxy || context.streamProxy,
+    const provider = { ...context, backups, searches, maintenance, musicTasks, streamProxy:proxy || context.streamProxy,
       registerSearch:(domain, plan) => {
         if (id !== domain) throw Error('搜索模块不匹配');
         searches.register(id, plan);
@@ -89,6 +90,7 @@ function mountIpc(ipc, context, modules = providers) {
           (['music:neteaseLogout','music:neteaseLoginCookie','music:neteaseOpenWebLogin'].includes(channel) && value?.ok)) {
         windows.broadcast('windows:event', {type:'netease-changed'}, sender);
         windows.broadcast('windows:event', {type:'refresh-audio-access'});
+        musicTasks.accountChanged?.();
       }
       if (channel === 'backup:restore' && value?.ok) {
         windows.broadcast('windows:event', {type:'backup-applied', changed:value.changed});
@@ -107,11 +109,15 @@ function mountIpc(ipc, context, modules = providers) {
   const installed = [];
   const unmount = () => {
     searches.reset();
+    musicTasks.stop?.();
     maintenance?.stop();
     context.cache?.stop();
     backups?.stop();
     while (installed.length) ipc.removeHandler(installed.pop());
   };
+  // Downloads can still be draining after before-quit. Stop sync before
+  // that grace period without removing the download IPC handlers yet.
+  unmount.stopMusic = () => musicTasks.stop?.();
   try {
     for (const channel of routes.keys()) {
       const failed = error => {
@@ -128,7 +134,10 @@ function mountIpc(ipc, context, modules = providers) {
     }
     backups?.start();
     context.cache?.start();
-    if (context.backgroundMaintenance) maintenance?.start();
+    if (context.backgroundMaintenance) {
+      maintenance?.start();
+      musicTasks.start?.();
+    }
   } catch (error) {
     unmount();
     throw error;

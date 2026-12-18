@@ -1,7 +1,7 @@
 const { writeAtomic } = require('../services/backups.cjs');
 
 function register(handle, {
-  store, backups, cache, maintenance, windows, getWindow, dialog, nativeTheme, report,
+  store, backups, cache, maintenance, windows, getWindow, dialog, nativeTheme, report, musicTasks,
   refreshTrayMenu, registerBossShortcut, refreshPlatformFilters,
 }) {
   handle('maintenance:status', () => maintenance.status());
@@ -43,7 +43,9 @@ function register(handle, {
   });
 
   handle('backup:restore', (token, sender) => {
-    const result = backups.restore(token, sender?.id);
+    const result = backups.restore(token, sender?.id, changes=>{
+      if(changes.includes('favorites')) musicTasks?.invalidate?.();
+    });
     try {
       refreshPlatformFilters?.();
       refreshTrayMenu?.();

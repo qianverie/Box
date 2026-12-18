@@ -241,11 +241,11 @@ function Workspace({ boot }) {
 
   const handleResumeHistory = item => openItem(item.mediaType || 'video', item, item);
 
-  const handleToggleFavorite = async (item, forceUpsert = false) => {
+  const handleToggleFavorite = async (item, forceUpsert = false, musicUser) => {
     const exists = favorites.some((f) => f.key === item.key);
     try {
       const api = window.animeBox.favorites;
-      const next = exists && !forceUpsert ? await api.remove(item.key) : await api.upsert(item);
+      const next = exists && !forceUpsert ? await api.remove(item.key,musicUser) : await api.upsert(item,musicUser);
       setFavorites(next);
       return true;
     } catch {
